@@ -1,2 +1,49 @@
-# ORB
-Operational Relay Board
+<p align="center">
+  <img src="assets/orb-logo.png" alt="ORB — Operational Relay Board" width="240" />
+</p>
+
+# ORB — Operational Relay Board
+
+A lightweight Star Citizen telemetry system split into two parts:
+
+* **In-game Client & HUD:** Ultra-lightweight desktop app that reads local telemetry and displays a minimal overlay for fleet-wide communications and alerts.
+* **Remote Backend & Fleetview:** A restricted web dashboard for fleet management, ship tracking, crimestat monitoring, and automated contract/share splitting, featuring a Discord login system, allowing only users with a defined role on a server access.
+
+---
+
+## 1. Client Architecture (Desktop)
+
+* **Stack:** **Rust** with `tonic` (gRPC) and `egui` (immediate-mode GUI).
+* **Performance:** Targets **15–30 MB RAM** and near-0% idle CPU. Uses event-driven rendering (redrawing only when new data arrives instead of a fixed 60/144 FPS loop).
+* **Anti-Cheat Safe Overlay:** Uses a standard external borderless window with Win32 flags (`WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT`) and a hotkey to toggle mouse interaction. No DirectX/Vulkan hooking (requires Star Citizen in *Borderless Windowed* mode).
+* **Data Flow & Throttling:** Reads the local Star Citizen gRPC stream (20–30 Hz), downsamples continuous telemetry (HP, shields, position) to **5 Hz**, and sends discrete events (crimestat, ship changes, contracts) immediately on-change. Includes auto-reconnect (exponential backoff) and token-based authentication.
+
+---
+
+## 2. Backend & Web Dashboard (Fleetview)
+
+* **Protocols:**
+  * *Star Citizen → Client:* Local gRPC (20–30 Hz).
+  * *Client → Remote Server:* Bidirectional gRPC (reusing `tonic`) or WebSocket over TLS, at 5 Hz for position updates, 1 Hz for the rest.
+  * *Remote Server → Browser:* **WebSockets** (browsers do not support native bidirectional gRPC). Payloads can be JSON or binary Protobuf (`ArrayBuffer`).
+* **UI Plan:** A 3D full Star Citizen Universe map (similar to [loot-verse.com/map](https://loot-verse.com/map/?game=live)) for fleet tracking, ship status, crimestat monitoring, and contract/share splitting.
+
+---
+
+## 3. Repository Structure
+
+```text
+ORB/
+├── assets/         # Brand logos & icons (all rights reserved)
+├── proto/          # .proto definitions (client <-> server)
+├── client/         # Rust desktop app (tonic + egui) -> Release .exe
+├── server/         # Go backend / WebSocket / DB -> Go / Docker
+└── web/            # Fleetview dashboard -> Docker / Static
+```
+
+---
+
+## License
+
+* **Source Code:** Licensed under the **GNU Affero General Public License v3.0 (AGPLv3)** — see [LICENSE](LICENSE) for details.
+* **Name & Logo:** The **ORB** / **Operational Relay Board** name, logo, and all associated brand assets (including files in `assets/` and `web/public/`) are **not** included under the AGPLv3 license. **All rights are reserved.**

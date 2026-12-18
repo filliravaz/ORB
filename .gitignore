@@ -1,0 +1,18 @@
+# Rust
+/client/target/
+
+# Node / Web
+/web/node_modules/
+/web/dist/
+.env
+.env.*
+
+# Go / Server
+/server/bin/
+*.exe
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
