@@ -9,6 +9,7 @@ pub enum LinkStatus {
     Disconnected,
     Connecting,
     Connected,
+    Unauthenticated,
     Error(String),
 }
 
@@ -18,6 +19,7 @@ impl LinkStatus {
             Self::Disconnected => "OFFLINE",
             Self::Connecting => "CONNECTING",
             Self::Connected => "ONLINE",
+            Self::Unauthenticated => "AUTH",
             Self::Error(_) => "ERR",
         }
     }
@@ -38,6 +40,10 @@ pub struct TelemetryView {
     pub is_landed: bool,
     pub qdrv_spooled: bool,
     pub crew_role: String,
+    pub crime_stat: u32,
+    pub location: String,
+    pub contract_title: String,
+    pub qt_destination: String,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +73,7 @@ impl From<FleetAlert> for AlertItem {
 
 pub struct HudState {
     pub sc_status: LinkStatus,
+    pub sc_auth_error: Option<String>,
     pub relay_status: LinkStatus,
     pub online_pilots: u32,
     pub interactive: bool,
@@ -75,12 +82,14 @@ pub struct HudState {
     pub alerts: VecDeque<AlertItem>,
     pub last_notice: Option<String>,
     pub draft_message: String,
+    pub sc_passphrase_draft: String,
 }
 
 impl Default for HudState {
     fn default() -> Self {
         Self {
             sc_status: LinkStatus::Disconnected,
+            sc_auth_error: None,
             relay_status: LinkStatus::Disconnected,
             online_pilots: 0,
             interactive: false,
@@ -89,6 +98,7 @@ impl Default for HudState {
             alerts: VecDeque::with_capacity(32),
             last_notice: None,
             draft_message: String::new(),
+            sc_passphrase_draft: String::new(),
         }
     }
 }

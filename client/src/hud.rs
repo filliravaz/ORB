@@ -10,6 +10,7 @@ pub struct OrbHudApp {
     config: ClientConfig,
     hud_state: SharedHudState,
     relay_tx: mpsc::Sender<ClientPacket>,
+    passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
     hwnd: Option<isize>,
     last_click_through: Option<bool>,
@@ -21,12 +22,14 @@ impl OrbHudApp {
         config: ClientConfig,
         hud_state: SharedHudState,
         relay_tx: mpsc::Sender<ClientPacket>,
+        passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
     ) -> Self {
         Self {
             config,
             hud_state,
             relay_tx,
+            passphrase_tx,
             egui_ctx_tx,
             hwnd: None,
             last_click_through: None,
@@ -62,12 +65,23 @@ impl eframe::App for OrbHudApp {
             self.hwnd = win32_overlay::extract_hwnd(frame);
         }
 
-        let (visible, interactive, sc_status, relay_status, online_pilots, telemetry, alerts, last_notice) = {
+        let (
+            visible,
+            interactive,
+            sc_status,
+            sc_auth_error,
+            relay_status,
+            online_pilots,
+            telemetry,
+            alerts,
+            last_notice,
+        ) = {
             let guard = self.hud_state.lock().unwrap();
             (
                 guard.visible,
                 guard.interactive,
                 guard.sc_status.clone(),
+                guard.sc_auth_error.clone(),
                 guard.relay_status.clone(),
                 guard.online_pilots,
                 guard.telemetry.clone(),
@@ -145,6 +159,30 @@ impl eframe::App for OrbHudApp {
 
                     ui.separator();
 
+                    // Telemetry passphrase prompt when unauthenticated
+                    if sc_status == LinkStatus::Unauthenticated {
+                        ui.label(
+                            egui::RichText::new(
+                                sc_auth_error
+                                    .as_deref()
+                                    .unwrap_or("SC telemetry passphrase required"),
+                            )
+                            .size(10.5)
+                            .color(egui::Color32::from_rgb(251, 146, 60)),
+                        );
+                        if !interactive {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Press [{}] to paste passphrase from SC Options",
+                                    self.config.hotkeys.toggle_interact
+                                ))
+                                .size(10.5)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                        }
+                        ui.separator();
+                    }
+
                     // Telemetry strip
                     if !telemetry.ship_name.is_empty() {
                         ui.horizontal(|ui| {
@@ -161,6 +199,14 @@ impl eframe::App for OrbHudApp {
                                         .color(egui::Color32::from_rgb(56, 189, 248)),
                                 );
                             }
+                            if telemetry.crime_stat > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("CS {}", telemetry.crime_stat))
+                                        .strong()
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                                );
+                            }
                         });
                         ui.horizontal(|ui| {
                             ui.label(
@@ -175,6 +221,20 @@ impl eframe::App for OrbHudApp {
                                 .color(egui::Color32::from_rgb(186, 200, 216)),
                             );
                         });
+                        if !telemetry.location.is_empty() || !telemetry.contract_title.is_empty() {
+                            let mut parts = Vec::new();
+                            if !telemetry.location.is_empty() {
+                                parts.push(telemetry.location.as_str());
+                            }
+                            if !telemetry.contract_title.is_empty() {
+                                parts.push(telemetry.contract_title.as_str());
+                            }
+                            ui.label(
+                                egui::RichText::new(parts.join("  |  "))
+                                    .size(10.5)
+                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                        }
                         ui.separator();
                     }
 
@@ -273,8 +333,34 @@ impl eframe::App for OrbHudApp {
                         );
                     }
 
-                    // Interactive Comms Input
+                    // Interactive Comms & Passphrase Input
                     if interactive {
+                        if sc_status == LinkStatus::Unauthenticated
+                            || sc_status == LinkStatus::Disconnected
+                        {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let mut pass = {
+                                    let guard = self.hud_state.lock().unwrap();
+                                    guard.sc_passphrase_draft.clone()
+                                };
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut pass)
+                                        .password(true)
+                                        .hint_text("SC telemetry passphrase...")
+                                        .desired_width(220.0),
+                                );
+                                let submit = ui.button("LINK SC").clicked()
+                                    || (resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                if submit && !pass.trim().is_empty() {
+                                    let _ = self.passphrase_tx.send(pass.trim().to_string());
+                                    pass.clear();
+                                }
+                                self.hud_state.lock().unwrap().sc_passphrase_draft = pass;
+                            });
+                        }
+
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             let mut draft = {
@@ -313,6 +399,7 @@ fn status_pill(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {
         LinkStatus::Connected => egui::Color32::from_rgb(74, 222, 128),
         LinkStatus::Connecting => egui::Color32::from_rgb(250, 204, 21),
         LinkStatus::Disconnected => egui::Color32::from_rgb(148, 163, 184),
+        LinkStatus::Unauthenticated => egui::Color32::from_rgb(251, 146, 60),
         LinkStatus::Error(_) => egui::Color32::from_rgb(248, 113, 113),
     };
     ui.label(

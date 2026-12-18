@@ -32,6 +32,7 @@ fn main() -> eframe::Result<()> {
     let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
 
     let (relay_tx, relay_rx) = mpsc::channel::<ClientPacket>(128);
+    let (passphrase_tx, passphrase_rx) = mpsc::unbounded_channel::<String>();
     let (egui_ctx_tx, egui_ctx_rx) = watch::channel::<Option<egui::Context>>(None);
     let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
 
@@ -51,10 +52,12 @@ fn main() -> eframe::Result<()> {
         );
         rt.spawn(sc_client::run_sc_telemetry_loop(
             config.sc_grpc_addr.clone(),
+            config.sc_passphrase.clone(),
             config.mock_sc,
             Arc::clone(&hud_state),
             throttler,
             egui_ctx_rx.clone(),
+            passphrase_rx,
         ));
     }
 
@@ -156,6 +159,14 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ORB HUD",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(OrbHudApp::new(config, hud_state, relay_tx, egui_ctx_tx)))),
+        Box::new(move |_cc| {
+            Ok(Box::new(OrbHudApp::new(
+                config,
+                hud_state,
+                relay_tx,
+                passphrase_tx,
+                egui_ctx_tx,
+            )))
+        }),
     )
 }

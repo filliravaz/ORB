@@ -26,7 +26,7 @@ impl Default for HotkeyConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
-    /// Local Star Citizen gRPC endpoint
+    /// Local Star Citizen gRPC endpoint (default: 127.0.0.1:2942)
     pub sc_grpc_addr: String,
     /// Remote ORB Relay gRPC-over-TLS endpoint (e.g. https://orb.example.com:8443)
     pub server_grpc_addr: String,
@@ -41,12 +41,16 @@ pub struct ClientConfig {
     /// Run with simulated Star Citizen telemetry when the game is not running
     pub mock_sc: bool,
     pub hotkeys: HotkeyConfig,
+    /// Star Citizen telemetry passphrase (loaded from ORB_SC_PASSPHRASE or HUD input;
+    /// never persisted to orb-client.toml in plaintext).
+    #[serde(skip)]
+    pub sc_passphrase: Option<String>,
 }
 
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
-            sc_grpc_addr: "http://127.0.0.1:18999".to_string(),
+            sc_grpc_addr: "127.0.0.1:2942".to_string(),
             server_grpc_addr: "https://127.0.0.1:8443".to_string(),
             auth_token: String::new(),
             callsign: "Pilot".to_string(),
@@ -54,6 +58,7 @@ impl Default for ClientConfig {
             tls_domain_name: None,
             mock_sc: false,
             hotkeys: HotkeyConfig::default(),
+            sc_passphrase: None,
         }
     }
 }
@@ -76,6 +81,12 @@ impl ClientConfig {
 
         if let Ok(v) = std::env::var("ORB_SC_ADDR") {
             cfg.sc_grpc_addr = v;
+        }
+        if let Ok(v) = std::env::var("ORB_SC_PASSPHRASE") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                cfg.sc_passphrase = Some(trimmed.to_string());
+            }
         }
         if let Ok(v) = std::env::var("ORB_SERVER_ADDR") {
             cfg.server_grpc_addr = v;
