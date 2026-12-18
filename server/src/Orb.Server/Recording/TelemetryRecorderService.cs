@@ -202,8 +202,58 @@ public sealed class TelemetryRecorderService(
         return entity;
     }
 
+    public async Task<int> RecoverInterruptedSessionsAsync(CancellationToken ct = default)
+    {
+        var queued = 0;
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            var pending = await db.RecordingSessions
+                .Where(r => r.Status == RecordingStatus.Recording || r.Status == RecordingStatus.Finalizing)
+                .ToListAsync(ct);
+
+            foreach (var session in pending)
+            {
+                var index = await recordingStore.ReadIndexAsync(session.Id, ct);
+                if (index is null || index.Chunks.Count == 0)
+                {
+                    session.EndedAt ??= DateTimeOffset.UtcNow;
+                    session.Status = RecordingStatus.Failed;
+                    session.ErrorMessage = "Interrupted before any chunks were written.";
+                    continue;
+                }
+
+                if (session.Status == RecordingStatus.Recording)
+                {
+                    session.EndedAt ??= DateTimeOffset.UtcNow;
+                    session.DurationMs = Math.Max(session.DurationMs, index.DurationMs);
+                    session.FileSizeBytes = recordingStore.CalculateDirectorySize(recordingStore.GetSessionDirectory(session.Id));
+                    session.Status = RecordingStatus.Finalizing;
+                }
+
+                _compressionQueue.Writer.TryWrite(session.Id);
+                queued++;
+            }
+
+            if (pending.Count > 0)
+            {
+                await db.SaveChangesAsync(ct);
+                logger.LogInformation("Recovered {Count} interrupted recording(s) on startup ({Queued} queued for compression)", pending.Count, queued);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not scan PostgreSQL for interrupted recordings on startup.");
+        }
+
+        return queued;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await RecoverInterruptedSessionsAsync(stoppingToken);
+
         // Background post-session compressor worker
         await foreach (var sessionId in _compressionQueue.Reader.ReadAllAsync(stoppingToken))
         {

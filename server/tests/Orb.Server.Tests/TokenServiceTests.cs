@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -6,6 +7,7 @@ using Orb.Server.Auth;
 using Orb.Server.Configuration;
 using Orb.Server.Data;
 using Orb.Server.Data.Entities;
+using Orb.Server.WebSockets;
 using Xunit;
 
 namespace Orb.Server.Tests;
@@ -84,5 +86,22 @@ public sealed class TokenServiceTests
             var second = service.ConsumeWsTicket(ticket);
             Assert.Null(second);
         }
+    }
+
+    [Fact]
+    public void IsAllowedOrigin_EnforcesConfiguredOrigins()
+    {
+        var opts = new ServerOptions { AllowedOrigins = ["https://fleet.orb.gg"] };
+
+        var allowedCtx = new DefaultHttpContext();
+        allowedCtx.Request.Headers.Origin = "https://fleet.orb.gg/";
+        Assert.True(AdminWebSocketHandler.IsAllowedOrigin(allowedCtx, opts));
+
+        var evilCtx = new DefaultHttpContext();
+        evilCtx.Request.Headers.Origin = "https://evil.example";
+        Assert.False(AdminWebSocketHandler.IsAllowedOrigin(evilCtx, opts));
+
+        var nonBrowserCtx = new DefaultHttpContext();
+        Assert.True(AdminWebSocketHandler.IsAllowedOrigin(nonBrowserCtx, opts));
     }
 }

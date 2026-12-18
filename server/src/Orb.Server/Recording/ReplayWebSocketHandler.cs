@@ -2,7 +2,9 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using Microsoft.Extensions.Options;
 using Orb.Server.Auth;
+using Orb.Server.Configuration;
 using Orb.Server.WebSockets;
 
 namespace Orb.Server.Recording;
@@ -17,6 +19,7 @@ public static class ReplayWebSocketHandler
             Guid id,
             HttpContext context,
             ITokenService tokenService,
+            IOptions<ServerOptions> serverOptions,
             RecordingStore store,
             ILoggerFactory loggerFactory) =>
         {
@@ -26,7 +29,8 @@ public static class ReplayWebSocketHandler
                 return;
             }
 
-            if (!AdminWebSocketHandler.IsAuthorizedAdmin(context, tokenService))
+            if (!AdminWebSocketHandler.IsAllowedOrigin(context, serverOptions.Value)
+                || !AdminWebSocketHandler.IsAuthorizedAdmin(context, tokenService))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -71,7 +75,7 @@ public static class ReplayWebSocketHandler
                     catch { /* ignore */ }
                 }
             }
-        });
+        }).RequireRateLimiting("ws");
     }
 
     private static async Task RunReplaySessionAsync(

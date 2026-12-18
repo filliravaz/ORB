@@ -16,7 +16,7 @@ public static class AuthEndpoints
 {
     public static void MapAuthEndpoints(this WebApplication app)
     {
-        var authGroup = app.MapGroup("/api/auth");
+        var authGroup = app.MapGroup("/api/auth").RequireRateLimiting("auth");
 
         authGroup.MapGet("/login", (
             IExternalAuthProvider provider,
@@ -83,7 +83,7 @@ public static class AuthEndpoints
         }).RequireAuthorization();
 
         // Relay token management (for verified users)
-        var tokenGroup = app.MapGroup("/api/tokens").RequireAuthorization("VerifiedUser");
+        var tokenGroup = app.MapGroup("/api/tokens").RequireAuthorization("VerifiedUser").RequireRateLimiting("auth");
 
         tokenGroup.MapGet("/", async (ClaimsPrincipal principal, ITokenService tokens, CancellationToken ct) =>
         {
@@ -147,7 +147,7 @@ public static class AuthEndpoints
             var role = principal.IsInRole(nameof(UserRole.Admin)) ? UserRole.Admin : UserRole.Member;
             var ticket = tokens.IssueWsTicket(userId, callsign, role);
             return Results.Ok(new { ticket, expiresInSeconds = 30 });
-        }).RequireAuthorization("AdminOnly");
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
 
         // Development-only helper to sign in as a seeded Admin and optionally mint a relay token
         // without needing live Discord OAuth credentials.

@@ -1,3 +1,4 @@
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
@@ -99,6 +100,29 @@ builder.Services.AddCors(options =>
     });
 });
 
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+    options.AddPolicy("ws", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
+
 // Fleet state, gRPC, and async telemetry recording
 builder.Services.AddSingleton<FleetStateStore>();
 builder.Services.AddSingleton<FleetBroadcaster>();
@@ -114,7 +138,7 @@ builder.Services.AddGrpc(options =>
 
 var app = builder.Build();
 
-// Ensure PostgreSQL schema is created/migrated on startup when using Npgsql
+// Apply EF Core migrations on startup when using PostgreSQL
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
@@ -122,16 +146,17 @@ using (var scope = app.Services.CreateScope())
     {
         try
         {
-            db.Database.EnsureCreated();
+            db.Database.Migrate();
         }
         catch (Exception ex)
         {
-            app.Logger.LogWarning(ex, "Could not connect to PostgreSQL on startup to ensure schema.");
+            app.Logger.LogWarning(ex, "Could not connect to PostgreSQL on startup to apply migrations.");
         }
     }
 }
 
 app.UseCors();
+app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(20)

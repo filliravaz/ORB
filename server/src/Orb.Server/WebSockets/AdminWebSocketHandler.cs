@@ -1,7 +1,11 @@
 using System.Net.WebSockets;
+using System.Security.Claims;
 using System.Text;
+using Microsoft.Extensions.Options;
 using Orb.Server.Auth;
+using Orb.Server.Configuration;
 using Orb.Server.Data.Entities;
+using Orb.Server.Protos.Relay.V1;
 using Orb.Server.State;
 
 namespace Orb.Server.WebSockets;
@@ -13,6 +17,7 @@ public static class AdminWebSocketHandler
         app.Map("/ws/fleet", async (
             HttpContext context,
             ITokenService tokenService,
+            IOptions<ServerOptions> serverOptions,
             FleetStateStore stateStore,
             FleetBroadcaster broadcaster,
             ILoggerFactory loggerFactory) =>
@@ -23,7 +28,7 @@ public static class AdminWebSocketHandler
                 return;
             }
 
-            if (!IsAuthorizedAdmin(context, tokenService))
+            if (!IsAllowedOrigin(context, serverOptions.Value) || !IsAuthorizedAdmin(context, tokenService))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -82,8 +87,72 @@ public static class AdminWebSocketHandler
                     catch { /* ignore */ }
                 }
             }
-        });
+        }).RequireRateLimiting("ws");
+
+        // Admin-initiated fleet alerts / HUD notices broadcast to all pilots and admin maps
+        app.MapPost("/api/fleet/alerts", (
+            AdminAlertRequest req,
+            ClaimsPrincipal principal,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Message))
+            {
+                return Results.BadRequest(new { error = "Message is required." });
+            }
+
+            var sender = principal.FindFirstValue(ClaimTypes.Name) ?? "Command";
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            if (string.Equals(req.Mode, "notice", StringComparison.OrdinalIgnoreCase))
+            {
+                var level = string.IsNullOrWhiteSpace(req.Level) ? "info" : req.Level.Trim().ToLowerInvariant();
+                broadcaster.BroadcastToGrpcClients(new ServerPacket
+                {
+                    TimestampMs = (ulong)ts,
+                    Notice = new ServerNotice { Level = level, Message = req.Message.Trim() }
+                });
+                return Results.Ok(new { sent = "notice", level, message = req.Message.Trim(), ts });
+            }
+
+            var kind = Enum.TryParse<AlertKind>(req.Kind, ignoreCase: true, out var parsed)
+                && parsed != AlertKind.Unspecified
+                ? parsed
+                : AlertKind.Comms;
+
+            var alert = stateStore.AddAlert(sender, kind.ToString(), req.Message.Trim(), req.ShipName ?? "COMMAND", ts);
+            broadcaster.BroadcastToAdmins(new WsEnvelope("alert", ts, Data: alert));
+            broadcaster.BroadcastToGrpcClients(new ServerPacket
+            {
+                TimestampMs = (ulong)ts,
+                Alert = new FleetAlert
+                {
+                    AlertId = alert.AlertId,
+                    Sender = alert.Sender,
+                    Kind = kind,
+                    Message = alert.Message,
+                    ShipName = alert.ShipName,
+                    TimestampMs = (ulong)alert.TimestampMs
+                }
+            });
+
+            return Results.Created($"/api/fleet/alerts/{alert.AlertId}", alert);
+        }).RequireAuthorization("AdminOnly");
     }
+
+    public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)
+    {
+        var origin = context.Request.Headers.Origin.ToString().TrimEnd('/');
+        if (string.IsNullOrEmpty(origin))
+        {
+            return true; // Non-browser clients do not send Origin
+        }
+
+        return options.AllowedOrigins.Any(allowed =>
+            string.Equals(allowed.TrimEnd('/'), origin, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public sealed record AdminAlertRequest(string Message, string? Kind = null, string? ShipName = null, string? Mode = null, string? Level = null);
 
     public static bool IsAuthorizedAdmin(HttpContext context, ITokenService tokenService)
     {

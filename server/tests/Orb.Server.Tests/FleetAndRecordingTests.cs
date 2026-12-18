@@ -114,4 +114,67 @@ public sealed class FleetAndRecordingTests
             }
         }
     }
+
+    [Fact]
+    public async Task RecoverInterruptedSessions_QueuesRawChunksAndFailsEmptyOnes()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"orb_rec_recover_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var dbName = $"orb_rec_recover_{Guid.NewGuid():N}";
+            var services = new ServiceCollection();
+            services.AddDbContext<OrbDbContext>(opt => opt.UseInMemoryDatabase(dbName));
+            using var sp = services.BuildServiceProvider();
+
+            var recOptions = Options.Create(new RecordingOptions { StoragePath = tempDir });
+            var store = new RecordingStore(recOptions, NullLogger<RecordingStore>.Instance);
+            var recorder = new TelemetryRecorderService(
+                new FleetStateStore(),
+                new FleetBroadcaster(),
+                store,
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                recOptions,
+                NullLogger<TelemetryRecorderService>.Instance);
+
+            var withChunksId = Guid.NewGuid();
+            var emptyId = Guid.NewGuid();
+
+            // Write an index + raw chunk for withChunksId to simulate a crash mid-recording
+            var dir = store.EnsureSessionDirectory(withChunksId);
+            await File.WriteAllTextAsync(Path.Combine(dir, "chunk_000000.ndjson"), "0\t{\"type\":\"snapshot\"}\n");
+            await store.WriteIndexAsync(withChunksId, new RecordingIndex(
+                withChunksId, "Crashed Op", 1000, 5000,
+                [new RecordingChunkInfo(0, "chunk_000000.ndjson", 0, 5000, 1, false)]));
+
+            using (var scope = sp.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+                db.RecordingSessions.Add(new RecordingSession { Id = withChunksId, Name = "Crashed Op", Status = RecordingStatus.Recording, StorageRelativePath = withChunksId.ToString("N") });
+                db.RecordingSessions.Add(new RecordingSession { Id = emptyId, Name = "Empty Op", Status = RecordingStatus.Recording, StorageRelativePath = emptyId.ToString("N") });
+                await db.SaveChangesAsync();
+            }
+
+            var queued = await recorder.RecoverInterruptedSessionsAsync();
+            Assert.Equal(1, queued);
+
+            using (var scope = sp.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+                var recovered = await db.RecordingSessions.FindAsync(withChunksId);
+                var failed = await db.RecordingSessions.FindAsync(emptyId);
+                Assert.Equal(RecordingStatus.Finalizing, recovered!.Status);
+                Assert.Equal(5000, recovered.DurationMs);
+                Assert.Equal(RecordingStatus.Failed, failed!.Status);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }
