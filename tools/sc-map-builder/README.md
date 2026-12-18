@@ -1,0 +1,204 @@
+# ORB SC Map Builder (`tools/sc-map-builder`)
+
+Standalone, operator-run CLI that compiles locally extracted Star Citizen data (or custom community/synthetic JSONs) into a lightweight, self-hosted `map-assets/` pack for the ORB tactical dashboard.
+
+## 1. Legal Notice
+
+**ORB never distributes, bundles, or hosts Star Citizen game assets.**
+
+- Never commit `.p4k`, `.dds`, `.cgf`, extracted CIG data files, or compiled `map-assets/` packs to Git (`.gitignore` already ignores `map-assets/` and `web/public/map-assets/`).
+- Operators who want real system geometry, planet textures, or detailed POI layouts must generate their own pack locally from their own licensed installation of Star Citizen.
+- Without a `map-assets/` pack, ORB automatically falls back to its built-in synthetic demo system and POI.
+
+---
+
+## 2. Requirements & Setup
+
+- Node.js **>= 20**
+
+```powershell
+cd tools/sc-map-builder
+npm install
+```
+
+Optional (only needed if you want automatic texture resizing and WebP conversion for `--textures low|standard` or `--planet-res 512|2048`):
+
+```powershell
+npm install --no-save sharp
+```
+
+Basic JSON compilation and geometry-only GLB optimization (`--textures none`) work cleanly without `sharp`.
+
+---
+
+## 3. Extraction Workflow (Community Tools)
+
+1. **Initialize a clean staging directory:**
+
+   ```powershell
+   node src/build-pack.mjs --init-template C:\orb-staging
+   ```
+
+   This creates empty folders: `universe/`, `planets/`, `pois/`, and `raw-modules/`.
+
+2. **Extract DataForge & `.socpak` layouts (`scdatatools` / `unp4k`):**
+   - Locate your local Star Citizen `Data.p4k` (read-only).
+   - Use [`scdatatools`](https://github.com/StarCitizenTools/scdatatools) or `unp4k` to extract starmap DataForge records (system/body hierarchy, radii, orbits, reference frame names) and `.socpak` Object Container layouts (module transforms, positions, quaternions, scales).
+   - Convert the extracted records into:
+     - `universe/<system-id>.json` matching `UniverseSystemData` in [`web/src/types/assets.ts`](../../web/src/types/assets.ts) (optional fields supported by the renderer: `referenceFrameAliases`, `texturePath`, `textures.{lowRes,standard}`, `innerRadiusMeters`, `outerRadiusMeters`, `inclinationDeg`).
+     - `pois/<poi-id>/manifest.json` matching `PoiManifest` in [`web/src/types/assets.ts`](../../web/src/types/assets.ts).
+     - Optional `pois/<poi-id>/terrain.bin` (raw little-endian `Uint16Array` heightmap) paired with `manifest.terrain`:
+       ```json
+       "terrain": {
+         "path": "pois/my-outpost/terrain.bin",
+         "width": 256,
+         "height": 256,
+         "sizeMeters": 200,
+         "minHeight": -20,
+         "maxHeight": 20
+       }
+       ```
+
+3. **Convert `.cgf` meshes to `.glb` (`cgf-converter`):**
+   - Use `cgf-converter` to convert the building/interior `.cgf`/`.cga` geometry referenced by your `.socpak` layouts into `.glb` or `.gltf` files.
+   - Place the converted modules under `raw-modules/` (preserving subfolders is supported, e.g. `raw-modules/station/hab_block_a.glb`).
+   - Reference them inside each POI's `manifest.json` via `modules[].assetPath` (e.g. `"station/hab_block_a.glb"`).
+
+4. **Convert planet `.dds` textures (optional, `planets` tier):**
+   - Convert equirectangular planet/moon `.dds` maps to `.png`, `.jpg`, or `.webp` before staging them in `planets/`.
+   - Any `.dds` files left in `planets/` are skipped with a warning.
+
+---
+
+## 4. Build & Validate Your Pack
+
+### Fast Holo / Clay Pack (Recommended — `--textures none`)
+
+Strips all embedded textures, UV attributes, and extra materials, then runs `dedup`, `prune`, `weld`, `quantize`, and `meshopt` compression. Typical output is **1–4 MB per POI**, deduplicated across POIs into `modules/<sha256-12>.glb`:
+
+```powershell
+node src/build-pack.mjs `
+  --input C:\orb-staging `
+  --output ..\..\map-assets `
+  --game-version "4.0-custom" `
+  --textures none
+```
+
+### Optional Low-Res / Standard Textured Pack
+
+Keeps materials and UVs. When optional `sharp` is installed, module textures are resized and WebP-encoded (512 px for `low`, 1024 px for `standard`), and planet textures are resized to `--planet-res` (`512` or `2048`):
+
+```powershell
+node src/build-pack.mjs `
+  --input C:\orb-staging `
+  --output ..\..\map-assets `
+  --game-version "4.0-custom" `
+  --tiers universe,planets,pois `
+  --textures low `
+  --planet-res 512
+```
+
+### Standalone Single-Module Optimization
+
+```powershell
+node src/optimize-glb.mjs C:\orb-staging\raw-modules\hab_a.glb ..\..\map-assets --textures none
+```
+
+### Validate a Compiled Pack
+
+Verifies `catalog.json`, every `universe/*.json`, every `pois/*/manifest.json`, all referenced `.glb` modules, optional LODs, and optional `terrain.bin` (`Uint16Array`) byte lengths. Exits non-zero on any error:
+
+```powershell
+node src/build-pack.mjs --validate ..\..\map-assets
+```
+
+### Output Structure
+
+```text
+map-assets/
+├── catalog.json                  # Generated index (version, generatedAt, gameVersion, tiers, systems, pois)
+├── universe/
+│   └── <system-id>.json          # UniverseSystemData
+├── planets/
+│   └── <texture>.webp            # Optional equirectangular maps (planets tier)
+├── modules/
+│   └── <12-char-sha256>.glb      # Content-hashed, meshopt-compressed, deduplicated modules
+└── pois/
+    └── <poi-id>/
+        ├── manifest.json         # PoiManifest with rewritten assetPath -> modules/<hash>.glb
+        └── terrain.bin           # Optional raw Uint16Array heightmap
+```
+
+### CLI Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--input <dir>` | — | Staging directory (`universe/`, `planets/`, `pois/`, `raw-modules/`) |
+| `--output <dir>` | `../../map-assets` | Output pack directory |
+| `--game-version <str>` | `"custom"` | Build label written to `catalog.json` |
+| `--tiers <csv>` | `"universe,planets,pois"` | Subset of tiers to compile |
+| `--textures <none\|low\|standard>` | `"none"` | Strip textures (`none`) or retain/compress (`low`, `standard`) |
+| `--planet-res <512\|2048>` | `512` | Max equirectangular width for planet textures (with `sharp`) |
+| `--validate <dir>` | — | Validate an existing pack and exit non-zero on errors |
+| `--init-template <dir>` | — | Create an empty staging folder structure with README |
+
+---
+
+## 5. Hosting Options
+
+### Option A: Docker Read-Only Nginx Mount (Same Origin)
+
+[`web/nginx.conf`](../../web/nginx.conf) is preconfigured with `.glb` / `.bin` / `.webp` MIME types, `no-cache` revalidation for `catalog.json`, and 1-year `immutable` caching for content-hashed binaries.
+
+Mount your compiled `map-assets/` folder read-only into the web container:
+
+```yaml
+services:
+  orb-web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    volumes:
+      - ./map-assets:/usr/share/nginx/html/map-assets:ro
+```
+
+**Optional Nginx `auth_request` gating** (for private/org-only packs):
+
+```nginx
+location /map-assets/ {
+    auth_request /_orb_auth;
+    add_header Cache-Control "private, max-age=31536000, immutable";
+    try_files $uri =404;
+}
+
+location = /map-assets/catalog.json {
+    auth_request /_orb_auth;
+    add_header Cache-Control "private, no-cache, must-revalidate";
+    try_files $uri =404;
+}
+
+location = /_orb_auth {
+    internal;
+    proxy_pass http://orb-server:8080/api/auth/me;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+}
+```
+
+### Option B: External S3 / Cloudflare R2 / MinIO Bucket
+
+Upload the contents of `map-assets/` to your bucket (with CORS allowing your ORB web origin and `Cache-Control: public, max-age=31536000, immutable` on `modules/*.glb` and `no-cache` on `catalog.json`), then point the web container at it via `MAP_ASSETS_URL` (injected into `/config.json` by [`web/docker-entrypoint.sh`](../../web/docker-entrypoint.sh)):
+
+```yaml
+services:
+  orb-web:
+    environment:
+      MAP_ASSETS_URL: "https://assets.example.com/orb-map-assets"
+```
+
+### Option C: Zero-Host Local Folder Mode (Browser Only)
+
+No server upload required. Open the ORB **Detailed** view and select your local `map-assets/` directory with the **Load Local Folder** picker. `PoiAssetLoader.loadFromLocal()` reads `catalog.json` (or auto-discovers `pois/*/manifest.json`), meshopt-compressed `modules/*.glb`, and optional `terrain.bin` files straight from disk in the browser.

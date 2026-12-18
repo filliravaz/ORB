@@ -1,0 +1,24 @@
+{
+  "name": "orb-sc-map-builder",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Standalone operator CLI that compiles locally extracted Star Citizen data into a lightweight, self-hosted ORB map-assets pack.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "sc-map-builder": "./src/build-pack.mjs"
+  },
+  "scripts": {
+    "build-pack": "node src/build-pack.mjs",
+    "validate": "node src/build-pack.mjs --validate",
+    "init-template": "node src/build-pack.mjs --init-template"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^1.3.0"
+  }
+}

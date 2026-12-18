@@ -19,3 +19,7 @@
 Thumbs.db
 .vscode/
 .idea/
+
+# Map Assets
+map-assets/
+web/public/map-assets/

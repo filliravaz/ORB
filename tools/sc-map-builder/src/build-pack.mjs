@@ -1,0 +1,953 @@
+#!/usr/bin/env node
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  loadOptionalSharp,
+  optimizeGlbFile,
+  TEXTURE_MODES,
+} from './optimize-glb.mjs';
+import {
+  isSafeRelativePath,
+  VALID_TIERS,
+  validateCatalog,
+  validatePoiManifest,
+  validateUniverseSystem,
+} from './schemas.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const TOOL_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_OUTPUT_DIR = path.resolve(TOOL_ROOT, '../../map-assets');
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const MODEL_EXTS = new Set(['.glb', '.gltf']);
+const VALID_PLANET_RES = new Set([512, 2048]);
+
+function toPosix(relPath) {
+  return relPath.split(path.sep).join('/');
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+async function exists(targetPath) {
+  try {
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function walkFiles(dir) {
+  if (!(await exists(dir))) return [];
+  const results = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await walkFiles(full)));
+    } else if (entry.isFile()) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+async function readJsonFile(filePath) {
+  const raw = await fs.readFile(filePath, 'utf8');
+  return JSON.parse(raw);
+}
+
+async function writeJsonFile(filePath, data) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
+
+function isWithinDir(baseDir, targetPath) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function parseTiers(raw) {
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error('--tiers must specify at least one tier: universe, planets, pois');
+  }
+  const tiers = new Set();
+  for (const token of tokens) {
+    if (!VALID_TIERS.has(token)) {
+      throw new Error(
+        `Invalid tier "${token}". Expected a comma-separated subset of: universe, planets, pois`,
+      );
+    }
+    tiers.add(token);
+  }
+  return tiers;
+}
+
+function printHelp() {
+  console.log(`ORB SC Map Builder (standalone operator CLI)
+
+Usage:
+  node src/build-pack.mjs --input <stagingDir> [options]
+  node src/build-pack.mjs --validate <packDir>
+  node src/build-pack.mjs --init-template <stagingDir>
+
+Options:
+  --input <dir>           Extracted staging folder (universe/, planets/, pois/, raw-modules/)
+  --output <dir>          Output pack directory (default: ../../map-assets)
+  --game-version <str>    Star Citizen build tag recorded in catalog.json (default: "custom")
+  --tiers <csv>           Comma-separated tiers: universe,planets,pois (default: "universe,planets,pois")
+  --textures <mode>       Module texture mode: none | low | standard (default: "none")
+  --planet-res <px>       Planet equirectangular max width: 512 | 2048 (default: 512)
+  --validate <dir>        Validate an existing map-assets/ pack and exit non-zero on errors
+  --init-template <dir>   Create an empty staging folder structure with README.md
+  -h, --help              Show this help text
+`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    input: null,
+    output: DEFAULT_OUTPUT_DIR,
+    gameVersion: 'custom',
+    tiers: 'universe,planets,pois',
+    textures: 'none',
+    planetRes: 512,
+    validate: null,
+    initTemplate: null,
+    help: false,
+  };
+
+  const readValue = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (val === undefined || val.startsWith('--')) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      opts.help = true;
+    } else if (arg === '--input') {
+      opts.input = readValue(arg, i++);
+    } else if (arg.startsWith('--input=')) {
+      opts.input = arg.slice('--input='.length);
+    } else if (arg === '--output') {
+      opts.output = readValue(arg, i++);
+    } else if (arg.startsWith('--output=')) {
+      opts.output = arg.slice('--output='.length);
+    } else if (arg === '--game-version') {
+      opts.gameVersion = readValue(arg, i++);
+    } else if (arg.startsWith('--game-version=')) {
+      opts.gameVersion = arg.slice('--game-version='.length);
+    } else if (arg === '--tiers') {
+      opts.tiers = readValue(arg, i++);
+    } else if (arg.startsWith('--tiers=')) {
+      opts.tiers = arg.slice('--tiers='.length);
+    } else if (arg === '--textures') {
+      opts.textures = readValue(arg, i++);
+    } else if (arg.startsWith('--textures=')) {
+      opts.textures = arg.slice('--textures='.length);
+    } else if (arg === '--planet-res') {
+      opts.planetRes = Number(readValue(arg, i++));
+    } else if (arg.startsWith('--planet-res=')) {
+      opts.planetRes = Number(arg.slice('--planet-res='.length));
+    } else if (arg === '--validate') {
+      opts.validate = readValue(arg, i++);
+    } else if (arg.startsWith('--validate=')) {
+      opts.validate = arg.slice('--validate='.length);
+    } else if (arg === '--init-template') {
+      opts.initTemplate = readValue(arg, i++);
+    } else if (arg.startsWith('--init-template=')) {
+      opts.initTemplate = arg.slice('--init-template='.length);
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+
+  return opts;
+}
+
+/**
+ * Initializes an empty operator staging directory with README instructions.
+ * Never writes any Star Citizen or third-party assets.
+ */
+export async function initTemplate(targetDir) {
+  const root = path.resolve(targetDir);
+  const dirs = ['universe', 'planets', 'pois', 'raw-modules'];
+  await Promise.all(dirs.map((d) => fs.mkdir(path.join(root, d), { recursive: true })));
+
+  const readme = `# ORB Map Builder Staging Folder
+
+Place locally extracted files from your own copy of Star Citizen (or your own
+custom synthetic test data) into the folders below. Never commit these files to
+the ORB repository.
+
+## Folder Layout
+
+- \`universe/<system-id>.json\`
+  System hierarchy JSON matching \`UniverseSystemData\` in \`web/src/types/assets.ts\`:
+  - \`id\`, \`name\`, optional \`scaleUnitMeters\`, optional \`star\`
+  - \`bodies[]\`: planets, moons, stations, jumpPoints, asteroidBelts
+  - \`pois[]\`: optional summary markers linking to detailed manifests
+
+- \`planets/<relative-path>.png|.jpg|.webp\`
+  Optional equirectangular planet/moon textures (convert \`.dds\` to \`.png\`/\`.webp\`
+  first). Referenced from \`bodies[].texturePath\`, \`bodies[].textureUrl\`, or
+  \`bodies[].textures.{lowRes,standard}\`.
+
+- \`raw-modules/<relative-path>.glb|.gltf\`
+  Reusable building/interior meshes converted from \`.cgf\` via \`cgf-converter\`.
+  \`sc-map-builder\` deduplicates, welds, quantizes, compresses with meshopt, and
+  writes each unique file to \`<output>/modules/<sha256-12>.glb\`.
+
+- \`pois/<poi-id>/manifest.json\`
+  POI layout manifest matching \`PoiManifest\` in \`web/src/types/assets.ts\`:
+  - \`id\`, \`name\`, \`systemId\`, optional \`referenceFrame\`
+  - \`origin: { x, y, z }\`, \`boundingRadiusMeters\`, optional \`bounds\`
+  - \`modules[]\`: instances with \`id\`, \`assetPath\`, \`position: [x, y, z]\`,
+    optional \`rotationQuat: [x, y, z, w]\` or \`rotationEuler: [x, y, z]\`, \`scale\`
+  - Optional \`terrain\`: \`{ path, width, height, sizeMeters, minHeight, maxHeight }\`
+    paired with a raw little-endian \`Uint16Array\` file at \`pois/<poi-id>/terrain.bin\`.
+
+  Each \`module.assetPath\` can reference a file relative to \`raw-modules/\`
+  (e.g. \`station/hab_a.glb\`), relative to the POI folder, or an already-hashed
+  \`modules/<hash>.glb\` staged in \`modules/\`.
+
+## Build & Validate
+
+\`\`\`bash
+# Fast geometry-only Holo/Clay pack (default: --textures none)
+node src/build-pack.mjs --input "${toPosix(root)}" --output ../../map-assets
+
+# Validate the compiled pack
+node src/build-pack.mjs --validate ../../map-assets
+\`\`\`
+`;
+
+  await fs.writeFile(path.join(root, 'README.md'), readme, 'utf8');
+  return root;
+}
+
+function rewriteBodyTextureRefs(body, planetPathMap) {
+  const mapRef = (val) => {
+    if (typeof val !== 'string') return val;
+    const norm = val.replace(/\\/g, '/').replace(/^\/+/, '');
+    return planetPathMap.get(norm) ?? planetPathMap.get(norm.toLowerCase()) ?? val;
+  };
+
+  if (body.texturePath) body.texturePath = mapRef(body.texturePath);
+  if (body.textureUrl) body.textureUrl = mapRef(body.textureUrl);
+  if (body.textures && typeof body.textures === 'object') {
+    if (body.textures.lowRes) body.textures.lowRes = mapRef(body.textures.lowRes);
+    if (body.textures.standard) body.textures.standard = mapRef(body.textures.standard);
+  }
+}
+
+/**
+ * Builds a self-hosted `map-assets/` pack from a local operator staging folder.
+ */
+export async function buildPack({
+  inputDir,
+  outputDir = DEFAULT_OUTPUT_DIR,
+  gameVersion = 'custom',
+  tiers: tiersArg = 'universe,planets,pois',
+  textures = 'none',
+  planetRes = 512,
+}) {
+  const inputRoot = path.resolve(inputDir);
+  const outputRoot = path.resolve(outputDir);
+  const enabledTiers =
+    tiersArg instanceof Set ? tiersArg : parseTiers(String(tiersArg));
+
+  if (!TEXTURE_MODES.has(textures)) {
+    throw new Error(
+      `Invalid --textures mode "${textures}". Expected one of: none, low, standard`,
+    );
+  }
+  if (!VALID_PLANET_RES.has(planetRes)) {
+    throw new Error(`Invalid --planet-res "${planetRes}". Expected 512 or 2048`);
+  }
+  if (!(await exists(inputRoot))) {
+    throw new Error(`Input staging directory not found: ${inputRoot}`);
+  }
+
+  await fs.mkdir(outputRoot, { recursive: true });
+
+  const warnings = new Set();
+  const warn = (msg) => {
+    if (!warnings.has(msg)) {
+      warnings.add(msg);
+      console.warn(`[warn] ${msg}`);
+    }
+  };
+
+  const sharp =
+    textures !== 'none' || enabledTiers.has('planets')
+      ? await loadOptionalSharp()
+      : null;
+
+  const stats = {
+    rawModulesSeen: 0,
+    uniqueModules: 0,
+    deduplicatedModules: 0,
+    originalModuleBytes: 0,
+    optimizedModuleBytes: 0,
+    planetTextures: 0,
+    systems: 0,
+    pois: 0,
+  };
+
+  const producedTiers = [];
+  const planetPathMap = new Map();
+  const modulePathMap = new Map(); // normalized lookup key -> "modules/<hash>.glb"
+  const optimizedByAbsPath = new Map(); // absolute source path -> optimize result
+  const uniqueHashes = new Set();
+  const basenameCounts = new Map();
+  const basenameToAsset = new Map();
+
+  const registerModuleMapping = (key, assetPath) => {
+    const norm = toPosix(key).replace(/^\.?\//, '');
+    modulePathMap.set(norm, assetPath);
+    modulePathMap.set(norm.toLowerCase(), assetPath);
+  };
+
+  const optimizeAndTrack = async (absSourcePath, keyAliases = []) => {
+    const resolved = path.resolve(absSourcePath);
+    if (optimizedByAbsPath.has(resolved)) {
+      const existing = optimizedByAbsPath.get(resolved);
+      for (const alias of keyAliases) registerModuleMapping(alias, existing.assetPath);
+      return existing;
+    }
+
+    const res = await optimizeGlbFile(resolved, outputRoot, {
+      textures,
+      sharp,
+      onWarning: warn,
+    });
+    optimizedByAbsPath.set(resolved, res);
+    stats.rawModulesSeen += 1;
+    stats.originalModuleBytes += res.originalBytes;
+    if (uniqueHashes.has(res.hash) || res.deduplicated) {
+      stats.deduplicatedModules += 1;
+    }
+    if (!uniqueHashes.has(res.hash)) {
+      uniqueHashes.add(res.hash);
+      stats.uniqueModules += 1;
+      stats.optimizedModuleBytes += res.optimizedBytes;
+    }
+
+    for (const alias of keyAliases) registerModuleMapping(alias, res.assetPath);
+    return res;
+  };
+
+  // --- Tier: planets (equirectangular texture assets) ---
+  if (enabledTiers.has('planets')) {
+    const planetsDir = path.join(inputRoot, 'planets');
+    const files = await walkFiles(planetsDir);
+    let wroteAnyPlanet = false;
+
+    for (const filePath of files) {
+      const ext = path.extname(filePath).toLowerCase();
+      const rel = toPosix(path.relative(planetsDir, filePath));
+
+      if (ext === '.dds') {
+        warn(
+          `Skipping unsupported .dds texture "${rel}". Convert DDS files to .png or .webp before running sc-map-builder.`,
+        );
+        continue;
+      }
+      if (!IMAGE_EXTS.has(ext)) continue;
+
+      const origRelAsset = `planets/${rel}`;
+      if (sharp) {
+        const relWebp = `${rel.slice(0, rel.length - ext.length)}.webp`;
+        const outAsset = `planets/${relWebp}`;
+        const outAbs = path.join(outputRoot, 'planets', relWebp);
+        await fs.mkdir(path.dirname(outAbs), { recursive: true });
+        await sharp(filePath)
+          .resize({
+            width: planetRes,
+            height: Math.round(planetRes / 2),
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .webp({ quality: planetRes >= 2048 ? 84 : 76 })
+          .toFile(outAbs);
+        planetPathMap.set(origRelAsset, outAsset);
+        planetPathMap.set(origRelAsset.toLowerCase(), outAsset);
+      } else {
+        if (!wroteAnyPlanet) {
+          warn(
+            `Optional dependency "sharp" is not installed; copying planet textures without resizing to --planet-res ${planetRes}. Install it with "npm install --no-save sharp" in tools/sc-map-builder/.`,
+          );
+        }
+        const outAbs = path.join(outputRoot, 'planets', rel);
+        await fs.mkdir(path.dirname(outAbs), { recursive: true });
+        await fs.copyFile(filePath, outAbs);
+      }
+
+      wroteAnyPlanet = true;
+      stats.planetTextures += 1;
+    }
+
+    if (wroteAnyPlanet) {
+      producedTiers.push('planets');
+    }
+  }
+
+  // --- Tier: pois (optimize raw-modules first for cross-POI deduplication) ---
+  const poiEntries = [];
+  const poiCategoryById = new Map();
+  const detailedPoiManifestById = new Map();
+
+  if (enabledTiers.has('pois')) {
+    const rawModulesDir = path.join(inputRoot, 'raw-modules');
+    const rawModuleFiles = (await walkFiles(rawModulesDir)).filter((f) =>
+      MODEL_EXTS.has(path.extname(f).toLowerCase()),
+    );
+
+    for (const filePath of rawModuleFiles) {
+      const rel = toPosix(path.relative(rawModulesDir, filePath));
+      const base = path.posix.basename(rel).toLowerCase();
+      basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
+      const res = await optimizeAndTrack(filePath, [rel, `raw-modules/${rel}`]);
+      basenameToAsset.set(base, res.assetPath);
+    }
+
+    const poisInputDir = path.join(inputRoot, 'pois');
+    const manifestFiles = (await walkFiles(poisInputDir)).filter(
+      (f) => path.basename(f).toLowerCase() === 'manifest.json',
+    );
+
+    for (const manifestFile of manifestFiles) {
+      const poiDir = path.dirname(manifestFile);
+      const relFromPois = toPosix(path.relative(poisInputDir, manifestFile));
+      const relFolder = path.posix.dirname(relFromPois);
+      const manifest = await readJsonFile(manifestFile);
+
+      if (!manifest || typeof manifest !== 'object') {
+        throw new Error(`Invalid POI manifest JSON: ${manifestFile}`);
+      }
+      if (!Array.isArray(manifest.modules)) {
+        throw new Error(`POI manifest is missing modules[]: ${manifestFile}`);
+      }
+
+      const outPoiRelDir = relFolder === '.' ? `pois/${manifest.id}` : `pois/${relFolder}`;
+      const outManifestRel = `${outPoiRelDir}/manifest.json`;
+
+      for (const mod of manifest.modules) {
+        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
+          throw new Error(
+            `POI "${manifest.id ?? relFromPois}" contains a module without assetPath`,
+          );
+        }
+        const rawRef = mod.assetPath.replace(/\\/g, '/').replace(/^\.?\//, '');
+        const lowerRef = rawRef.toLowerCase();
+
+        if (modulePathMap.has(rawRef)) {
+          mod.assetPath = modulePathMap.get(rawRef);
+          continue;
+        }
+        if (modulePathMap.has(lowerRef)) {
+          mod.assetPath = modulePathMap.get(lowerRef);
+          continue;
+        }
+
+        const baseName = path.posix.basename(lowerRef);
+        if (basenameCounts.get(baseName) === 1 && basenameToAsset.has(baseName)) {
+          mod.assetPath = basenameToAsset.get(baseName);
+          continue;
+        }
+
+        // Check direct staged file locations if not already in raw-modules/
+        const candidates = [
+          path.join(rawModulesDir, rawRef),
+          path.join(poiDir, rawRef),
+          path.join(inputRoot, rawRef),
+        ];
+        let resolvedCandidate = null;
+        for (const candidate of candidates) {
+          if (isWithinDir(inputRoot, candidate) && (await exists(candidate))) {
+            resolvedCandidate = candidate;
+            break;
+          }
+        }
+
+        if (!resolvedCandidate) {
+          throw new Error(
+            `Missing module asset "${mod.assetPath}" referenced by POI "${manifest.id ?? relFromPois}"`,
+          );
+        }
+
+        const ext = path.extname(resolvedCandidate).toLowerCase();
+        if (MODEL_EXTS.has(ext)) {
+          if (
+            rawRef.startsWith('modules/') &&
+            resolvedCandidate === path.join(inputRoot, rawRef) &&
+            /^[a-f0-9]{12}\.glb$/i.test(path.basename(rawRef))
+          ) {
+            // Already content-hashed module staged under input/modules/
+            const outModAbs = path.join(outputRoot, rawRef);
+            await fs.mkdir(path.dirname(outModAbs), { recursive: true });
+            if (!(await exists(outModAbs))) {
+              await fs.copyFile(resolvedCandidate, outModAbs);
+            }
+            registerModuleMapping(rawRef, rawRef);
+            mod.assetPath = rawRef;
+          } else {
+            const res = await optimizeAndTrack(resolvedCandidate, [rawRef]);
+            mod.assetPath = res.assetPath;
+          }
+        } else {
+          throw new Error(
+            `Unsupported module format "${ext}" for "${mod.assetPath}" in POI "${manifest.id}" (expected .glb or .gltf)`,
+          );
+        }
+      }
+
+      // Optional terrain heightmap (`terrain.bin`)
+      const declaredTerrainPath =
+        typeof manifest.terrain?.path === 'string' && manifest.terrain.path.trim()
+          ? manifest.terrain.path.replace(/\\/g, '/').replace(/^\.?\//, '')
+          : null;
+
+      let terrainSrc = null;
+      if (declaredTerrainPath) {
+        const inInput = path.join(inputRoot, declaredTerrainPath);
+        const inPoi = path.join(poiDir, declaredTerrainPath);
+        if (isWithinDir(inputRoot, inInput) && (await exists(inInput))) {
+          terrainSrc = inInput;
+        } else if (isWithinDir(inputRoot, inPoi) && (await exists(inPoi))) {
+          terrainSrc = inPoi;
+        } else {
+          warn(
+            `POI "${manifest.id}" declares terrain.path "${declaredTerrainPath}" which was not found; ignoring terrain file copy.`,
+          );
+        }
+      } else {
+        const localTerrain = path.join(poiDir, 'terrain.bin');
+        if (await exists(localTerrain)) {
+          terrainSrc = localTerrain;
+        }
+      }
+
+      if (terrainSrc) {
+        const terrainBuf = await fs.readFile(terrainSrc);
+        if (terrainBuf.byteLength < 8 || terrainBuf.byteLength % 2 !== 0) {
+          throw new Error(
+            `Invalid terrain.bin for POI "${manifest.id}": expected even Uint16Array byte length >= 8 (got ${terrainBuf.byteLength})`,
+          );
+        }
+        const outTerrainRel = `${outPoiRelDir}/terrain.bin`;
+        const outTerrainAbs = path.join(outputRoot, outTerrainRel);
+        await fs.mkdir(path.dirname(outTerrainAbs), { recursive: true });
+        await fs.writeFile(outTerrainAbs, terrainBuf);
+
+        const sampleCount = terrainBuf.byteLength / 2;
+        const side = Math.round(Math.sqrt(sampleCount));
+        if (!manifest.terrain || typeof manifest.terrain !== 'object') {
+          manifest.terrain = {
+            path: outTerrainRel,
+            ...(side * side === sampleCount ? { width: side, height: side } : {}),
+          };
+        } else {
+          manifest.terrain.path = outTerrainRel;
+        }
+      }
+
+      const check = validatePoiManifest(manifest);
+      if (!check.valid) {
+        throw new Error(
+          `POI manifest validation failed (${relFromPois}):\n  - ${check.errors.join('\n  - ')}`,
+        );
+      }
+
+      await writeJsonFile(path.join(outputRoot, outManifestRel), manifest);
+      detailedPoiManifestById.set(manifest.id, outManifestRel);
+      poiEntries.push({
+        id: manifest.id,
+        name: manifest.name,
+        systemId: manifest.systemId,
+        path: outManifestRel,
+        hasDetailedModel: manifest.modules.length > 0,
+      });
+      stats.pois += 1;
+    }
+
+    if (poiEntries.length > 0) {
+      producedTiers.push('pois');
+    }
+  }
+
+  // --- Tier: universe (system hierarchy JSONs) ---
+  const systemEntries = [];
+  if (enabledTiers.has('universe')) {
+    const universeDir = path.join(inputRoot, 'universe');
+    const sysFiles = (await walkFiles(universeDir)).filter(
+      (f) => path.extname(f).toLowerCase() === '.json',
+    );
+
+    for (const sysFile of sysFiles) {
+      const rel = toPosix(path.relative(universeDir, sysFile));
+      const outRel = `universe/${rel}`;
+      const sysData = await readJsonFile(sysFile);
+
+      const check = validateUniverseSystem(sysData);
+      if (!check.valid) {
+        throw new Error(
+          `Universe system validation failed (${rel}):\n  - ${check.errors.join('\n  - ')}`,
+        );
+      }
+
+      if (planetPathMap.size > 0) {
+        if (sysData.star) rewriteBodyTextureRefs(sysData.star, planetPathMap);
+        for (const body of sysData.bodies) {
+          rewriteBodyTextureRefs(body, planetPathMap);
+        }
+      }
+
+      for (const poi of sysData.pois ?? []) {
+        if (poi.category && !poiCategoryById.has(poi.id)) {
+          poiCategoryById.set(poi.id, poi.category);
+        }
+        const builtManifest = detailedPoiManifestById.get(poi.id);
+        if (builtManifest) {
+          poi.manifestPath = builtManifest;
+          poi.hasDetailedManifest = true;
+        }
+      }
+
+      await writeJsonFile(path.join(outputRoot, outRel), sysData);
+      systemEntries.push({
+        id: sysData.id,
+        name: sysData.name,
+        path: outRel,
+        bodyCount: sysData.bodies.length + (sysData.star ? 1 : 0),
+        poiCount: (sysData.pois ?? []).length,
+      });
+      stats.systems += 1;
+    }
+
+    if (systemEntries.length > 0) {
+      producedTiers.push('universe');
+    }
+  }
+
+  for (const poiEntry of poiEntries) {
+    const category = poiCategoryById.get(poiEntry.id);
+    if (category) {
+      poiEntry.category = category;
+    }
+  }
+
+  const orderedTiers = ['universe', 'planets', 'pois'].filter((t) =>
+    producedTiers.includes(t),
+  );
+
+  const catalog = {
+    version: '1',
+    generatedAt: new Date().toISOString(),
+    gameVersion,
+    tiers: orderedTiers,
+    systems: systemEntries,
+    pois: poiEntries,
+  };
+
+  const catalogCheck = validateCatalog(catalog);
+  if (!catalogCheck.valid) {
+    throw new Error(
+      `Generated catalog.json failed validation:\n  - ${catalogCheck.errors.join('\n  - ')}`,
+    );
+  }
+
+  await writeJsonFile(path.join(outputRoot, 'catalog.json'), catalog);
+
+  return {
+    outputRoot,
+    catalog,
+    stats,
+    warnings: Array.from(warnings),
+  };
+}
+
+/**
+ * Validates a compiled `map-assets/` pack directory against all frontend
+ * schemas and verifies every referenced file exists on disk.
+ * @returns {Promise<{ valid: boolean, errors: string[], warnings: string[], summary: object }>}
+ */
+export async function validatePack(packDir) {
+  const root = path.resolve(packDir);
+  const errors = [];
+  const warnings = [];
+  const summary = { systems: 0, pois: 0, checkedFiles: 0 };
+
+  const catalogPath = path.join(root, 'catalog.json');
+  if (!(await exists(catalogPath))) {
+    return {
+      valid: false,
+      errors: [`Missing catalog.json at ${catalogPath}`],
+      warnings,
+      summary,
+    };
+  }
+
+  let catalog;
+  try {
+    catalog = await readJsonFile(catalogPath);
+  } catch (err) {
+    return {
+      valid: false,
+      errors: [`Failed to parse catalog.json: ${err.message}`],
+      warnings,
+      summary,
+    };
+  }
+
+  const catalogResult = validateCatalog(catalog);
+  if (!catalogResult.valid) {
+    errors.push(...catalogResult.errors);
+    return { valid: false, errors, warnings, summary };
+  }
+
+  const knownSystemIds = new Set();
+
+  for (const sysEntry of catalog.systems) {
+    knownSystemIds.add(sysEntry.id);
+    const sysPath = path.join(root, sysEntry.path);
+    if (!isWithinDir(root, sysPath) || !(await exists(sysPath))) {
+      errors.push(`Missing system file referenced by catalog: ${sysEntry.path}`);
+      continue;
+    }
+
+    let sysData;
+    try {
+      sysData = await readJsonFile(sysPath);
+    } catch (err) {
+      errors.push(`Failed to parse system JSON "${sysEntry.path}": ${err.message}`);
+      continue;
+    }
+
+    const res = validateUniverseSystem(sysData);
+    if (!res.valid) {
+      errors.push(...res.errors.map((e) => `[${sysEntry.path}] ${e}`));
+      continue;
+    }
+
+    if (sysData.id !== sysEntry.id) {
+      errors.push(
+        `[${sysEntry.path}] system.id "${sysData.id}" does not match catalog id "${sysEntry.id}"`,
+      );
+    }
+
+    const checkOptionalAssetRef = async (ref, label) => {
+      if (!ref || ref.startsWith('http://') || ref.startsWith('https://')) return;
+      if (!isSafeRelativePath(ref)) {
+        errors.push(`[${sysEntry.path}] ${label}: unsafe path "${ref}"`);
+        return;
+      }
+      const abs = path.join(root, ref);
+      if (!isWithinDir(root, abs) || !(await exists(abs))) {
+        errors.push(`[${sysEntry.path}] ${label}: missing file "${ref}"`);
+      } else {
+        summary.checkedFiles += 1;
+      }
+    };
+
+    const allBodies = sysData.star ? [sysData.star, ...sysData.bodies] : sysData.bodies;
+    for (const body of allBodies) {
+      await checkOptionalAssetRef(body.texturePath, `${body.id}.texturePath`);
+      await checkOptionalAssetRef(body.textureUrl, `${body.id}.textureUrl`);
+      await checkOptionalAssetRef(body.modelUrl, `${body.id}.modelUrl`);
+      await checkOptionalAssetRef(body.textures?.lowRes, `${body.id}.textures.lowRes`);
+      await checkOptionalAssetRef(body.textures?.standard, `${body.id}.textures.standard`);
+    }
+
+    for (const poiSummary of sysData.pois ?? []) {
+      await checkOptionalAssetRef(poiSummary.manifestPath, `poi "${poiSummary.id}".manifestPath`);
+    }
+
+    summary.systems += 1;
+  }
+
+  for (const poiEntry of catalog.pois) {
+    const manifestPath = path.join(root, poiEntry.path);
+    if (!isWithinDir(root, manifestPath) || !(await exists(manifestPath))) {
+      errors.push(`Missing POI manifest referenced by catalog: ${poiEntry.path}`);
+      continue;
+    }
+
+    let manifest;
+    try {
+      manifest = await readJsonFile(manifestPath);
+    } catch (err) {
+      errors.push(`Failed to parse POI manifest "${poiEntry.path}": ${err.message}`);
+      continue;
+    }
+
+    const res = validatePoiManifest(manifest);
+    if (!res.valid) {
+      errors.push(...res.errors.map((e) => `[${poiEntry.path}] ${e}`));
+      continue;
+    }
+
+    if (manifest.id !== poiEntry.id) {
+      errors.push(
+        `[${poiEntry.path}] manifest.id "${manifest.id}" does not match catalog id "${poiEntry.id}"`,
+      );
+    }
+    if (manifest.systemId !== poiEntry.systemId) {
+      errors.push(
+        `[${poiEntry.path}] manifest.systemId "${manifest.systemId}" does not match catalog systemId "${poiEntry.systemId}"`,
+      );
+    } else if (knownSystemIds.size > 0 && !knownSystemIds.has(manifest.systemId)) {
+      warnings.push(
+        `[${poiEntry.path}] manifest.systemId "${manifest.systemId}" is not present in catalog.systems`,
+      );
+    }
+
+    for (const mod of manifest.modules) {
+      const modAbs = path.join(root, mod.assetPath);
+      if (!isWithinDir(root, modAbs) || !(await exists(modAbs))) {
+        errors.push(
+          `[${poiEntry.path}] module "${mod.id}" missing asset file "${mod.assetPath}"`,
+        );
+      } else {
+        summary.checkedFiles += 1;
+      }
+    }
+
+    if (manifest.lods) {
+      for (const [lodKey, rel] of Object.entries(manifest.lods)) {
+        if (!rel) continue;
+        const abs = path.join(root, rel);
+        if (!isWithinDir(root, abs) || !(await exists(abs))) {
+          errors.push(`[${poiEntry.path}] lods.${lodKey} missing file "${rel}"`);
+        } else {
+          summary.checkedFiles += 1;
+        }
+      }
+    }
+
+    if (manifest.terrain) {
+      const poiDir = path.posix.dirname(poiEntry.path);
+      const terrainRel = manifest.terrain.path ?? `${poiDir}/terrain.bin`;
+      const terrainAbs = path.join(root, terrainRel);
+      if (!isWithinDir(root, terrainAbs) || !(await exists(terrainAbs))) {
+        errors.push(`[${poiEntry.path}] terrain missing file "${terrainRel}"`);
+      } else {
+        const stat = await fs.stat(terrainAbs);
+        if (stat.size < 8 || stat.size % 2 !== 0) {
+          errors.push(
+            `[${poiEntry.path}] terrain "${terrainRel}" has invalid Uint16Array byte length (${stat.size})`,
+          );
+        } else if (
+          manifest.terrain.width !== undefined &&
+          manifest.terrain.height !== undefined
+        ) {
+          const requiredBytes = manifest.terrain.width * manifest.terrain.height * 2;
+          if (stat.size < requiredBytes) {
+            errors.push(
+              `[${poiEntry.path}] terrain "${terrainRel}" is too small (${stat.size} bytes; expected >= ${requiredBytes} for ${manifest.terrain.width}x${manifest.terrain.height} Uint16Array)`,
+            );
+          }
+        }
+        summary.checkedFiles += 1;
+      }
+    }
+
+    summary.pois += 1;
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    summary,
+  };
+}
+
+async function runCli(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    printHelp();
+    return;
+  }
+
+  const actions = [opts.initTemplate, opts.validate, opts.input].filter(Boolean);
+  if (actions.length === 0) {
+    printHelp();
+    throw new Error('Specify one of: --input <dir>, --validate <dir>, or --init-template <dir>');
+  }
+  if (actions.length > 1) {
+    throw new Error('Use only one mode at a time: --input, --validate, or --init-template');
+  }
+
+  if (opts.initTemplate) {
+    const dir = await initTemplate(opts.initTemplate);
+    console.log(`[ok] Initialized empty staging template at ${dir}`);
+    return;
+  }
+
+  if (opts.validate) {
+    const result = await validatePack(opts.validate);
+    for (const warning of result.warnings) {
+      console.warn(`[warn] ${warning}`);
+    }
+    if (!result.valid) {
+      console.error(`[error] Pack validation failed (${result.errors.length} error(s)):`);
+      for (const err of result.errors) {
+        console.error(`  - ${err}`);
+      }
+      process.exit(1);
+    }
+    console.log(
+      `[ok] Pack valid: ${result.summary.systems} system(s), ${result.summary.pois} POI(s), ${result.summary.checkedFiles} referenced file(s) verified.`,
+    );
+    return;
+  }
+
+  const res = await buildPack({
+    inputDir: opts.input,
+    outputDir: opts.output,
+    gameVersion: opts.gameVersion,
+    tiers: opts.tiers,
+    textures: opts.textures,
+    planetRes: opts.planetRes,
+  });
+
+  console.log(`[ok] Wrote pack to ${res.outputRoot}`);
+  console.log(
+    `     tiers: ${res.catalog.tiers.length > 0 ? res.catalog.tiers.join(', ') : '(none)'} | gameVersion: ${res.catalog.gameVersion}`,
+  );
+  console.log(
+    `     systems: ${res.stats.systems} | planet textures: ${res.stats.planetTextures} | pois: ${res.stats.pois}`,
+  );
+  if (res.stats.rawModulesSeen > 0) {
+    console.log(
+      `     modules: ${res.stats.uniqueModules} unique (${res.stats.deduplicatedModules} deduplicated) | ${formatBytes(res.stats.originalModuleBytes)} -> ${formatBytes(res.stats.optimizedModuleBytes)}`,
+    );
+  }
+}
+
+const isEntry =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isEntry) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    console.error(`[error] ${err.message}`);
+    process.exit(1);
+  });
+}
