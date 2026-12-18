@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+package orb.relay.v1;
+
+option go_package = "github.com/orb/server/gen/orb/relay/v1;relayv1";
+
+enum AlertKind {
+  ALERT_KIND_UNSPECIFIED = 0;
+  ALERT_KIND_HELP = 1;
+  ALERT_KIND_SOS = 2;
+  ALERT_KIND_ACK = 3;
+  ALERT_KIND_COMMS = 4;
+  ALERT_KIND_CONTRACT = 5;
+}
+
+enum DiscreteEventKind {
+  DISCRETE_EVENT_KIND_UNSPECIFIED = 0;
+  DISCRETE_EVENT_KIND_ACTOR_SPAWN = 1;
+  DISCRETE_EVENT_KIND_ACTOR_DEAD = 2;
+  DISCRETE_EVENT_KIND_ACTOR_DOWNED = 3;
+  DISCRETE_EVENT_KIND_ACTOR_RESPAWN = 4;
+  DISCRETE_EVENT_KIND_ENTER_SEAT = 5;
+  DISCRETE_EVENT_KIND_LEAVE_SEAT = 6;
+  DISCRETE_EVENT_KIND_SHIP_CHANGED = 7;
+  DISCRETE_EVENT_KIND_CRIMESTAT_CHANGED = 8;
+  DISCRETE_EVENT_KIND_CONTRACT_UPDATED = 9;
+}
+
+// Continuous telemetry snapshot (5 Hz fast fields + 1 Hz slow fields).
+message TelemetrySnapshot {
+  string callsign = 1;
+
+  // Fast-changing flight & combat metrics (5 Hz)
+  string master_mode = 2;
+  float speed = 3;
+  float heading = 4;
+  float altitude = 5;
+  float health = 6;
+  float shield_level = 7;
+  repeated float shield_faces = 8;
+  bool is_landed = 9;
+  bool qdrv_spooled = 10;
+
+  // Slower-changing ship & actor state (1 Hz)
+  string ship_name = 11;
+  string ship_class = 12;
+  string locomotion = 13;
+  string crew_role = 14;
+  float hydrogen_fuel = 15;
+  float quantum_fuel = 16;
+  int64 uec_balance = 17;
+  float actor_health = 18;
+  float actor_oxygen = 19;
+
+  // Extensible key/value bag for newer SC telemetry fields not yet in sc.game.telemetry.v1
+  map<string, string> extra = 30;
+}
+
+// Immediate on-change event.
+message DiscreteEvent {
+  DiscreteEventKind kind = 1;
+  string detail = 2;
+}
+
+// Outgoing fleet communication or hotkey action from the client.
+message FleetComms {
+  AlertKind kind = 1;
+  string message = 2;
+  string target_alert_id = 3; // Set when kind == ALERT_KIND_ACK
+  string ship_name = 4;
+}
+
+message ClientPacket {
+  uint64 timestamp_ms = 1;
+  oneof payload {
+    TelemetrySnapshot telemetry = 2;
+    DiscreteEvent event = 3;
+    FleetComms comms = 4;
+  }
+}
+
+message FleetAlert {
+  string alert_id = 1;
+  string sender = 2;
+  AlertKind kind = 3;
+  string message = 4;
+  string ship_name = 5;
+  uint64 timestamp_ms = 6;
+  repeated string acked_by = 7;
+}
+
+message AlertAck {
+  string alert_id = 1;
+  string acked_by = 2;
+  uint64 timestamp_ms = 3;
+}
+
+message FleetSummary {
+  uint32 online_pilots = 1;
+}
+
+message ServerNotice {
+  string level = 1; // "info", "warn", "error"
+  string message = 2;
+}
+
+message ServerPacket {
+  uint64 timestamp_ms = 1;
+  oneof payload {
+    FleetAlert alert = 2;
+    AlertAck ack = 3;
+    FleetSummary summary = 4;
+    ServerNotice notice = 5;
+  }
+}
+
+service RelayService {
+  // Bidirectional telemetry & fleet comms stream over TLS.
+  // Clients authenticate using `authorization: Bearer <token>` gRPC metadata.
+  rpc StreamRelay(stream ClientPacket) returns (stream ServerPacket);
+}

@@ -1,0 +1,161 @@
+mod config;
+mod hotkeys;
+mod hud;
+mod proto;
+mod relay_client;
+mod sc_client;
+mod state;
+mod throttler;
+mod win32_overlay;
+
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use tokio::sync::{mpsc, watch};
+
+use crate::config::ClientConfig;
+use crate::hotkeys::HotkeyAction;
+use crate::hud::OrbHudApp;
+use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
+use crate::state::{AlertItem, HudState, SharedHudState, now_ms};
+use crate::throttler::TelemetryThrottler;
+
+fn main() -> eframe::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let config = ClientConfig::load_or_create();
+    let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+
+    let (relay_tx, relay_rx) = mpsc::channel::<ClientPacket>(128);
+    let (egui_ctx_tx, egui_ctx_rx) = watch::channel::<Option<egui::Context>>(None);
+    let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
+
+    // Lightweight Tokio runtime for gRPC streams & hotkey dispatch
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("failed to build Tokio runtime");
+
+    // 1. Spawn local Star Citizen gRPC reader + 5 Hz / 1 Hz throttler
+    {
+        let throttler = TelemetryThrottler::new(
+            config.callsign.clone(),
+            Arc::clone(&hud_state),
+            relay_tx.clone(),
+        );
+        rt.spawn(sc_client::run_sc_telemetry_loop(
+            config.sc_grpc_addr.clone(),
+            config.mock_sc,
+            Arc::clone(&hud_state),
+            throttler,
+            egui_ctx_rx.clone(),
+        ));
+    }
+
+    // 2. Spawn remote ORB Relay gRPC-over-TLS bidirectional stream
+    rt.spawn(relay_client::run_relay_loop(
+        config.clone(),
+        Arc::clone(&hud_state),
+        relay_rx,
+        egui_ctx_rx.clone(),
+    ));
+
+    // 3. Spawn global Win32 hotkey listener + handler task
+    hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
+    {
+        let hud_state = Arc::clone(&hud_state);
+        let relay_tx = relay_tx.clone();
+        let egui_ctx_rx = egui_ctx_rx.clone();
+        let callsign = config.callsign.clone();
+        rt.spawn(async move {
+            while let Some(action) = hotkey_rx.recv().await {
+                let ts = now_ms();
+                match action {
+                    HotkeyAction::ToggleInteract => {
+                        let mut guard = hud_state.lock().unwrap();
+                        guard.interactive = !guard.interactive;
+                    }
+                    HotkeyAction::ToggleHud => {
+                        let mut guard = hud_state.lock().unwrap();
+                        guard.visible = !guard.visible;
+                    }
+                    HotkeyAction::CallForHelp => {
+                        let ship = {
+                            let mut guard = hud_state.lock().unwrap();
+                            let ship = guard.telemetry.ship_name.clone();
+                            guard.push_alert(AlertItem {
+                                alert_id: format!("local-{ts}"),
+                                sender: callsign.clone(),
+                                kind: AlertKind::Help,
+                                message: "Requesting immediate assistance!".to_string(),
+                                ship_name: ship.clone(),
+                                acked_by: Vec::new(),
+                                received_at: std::time::Instant::now(),
+                            });
+                            ship
+                        };
+                        let _ = relay_tx.try_send(ClientPacket {
+                            timestamp_ms: ts,
+                            payload: Some(client_packet::Payload::Comms(FleetComms {
+                                kind: AlertKind::Help as i32,
+                                message: "Requesting immediate assistance!".to_string(),
+                                target_alert_id: String::new(),
+                                ship_name: ship,
+                            })),
+                        });
+                    }
+                    HotkeyAction::AckAlert => {
+                        let maybe_ack = {
+                            let mut guard = hud_state.lock().unwrap();
+                            if let Some(alert_id) = guard.latest_unacked_alert_id(&callsign) {
+                                guard.mark_acked(&alert_id, &callsign);
+                                Some((alert_id, guard.telemetry.ship_name.clone()))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((alert_id, ship)) = maybe_ack {
+                            let _ = relay_tx.try_send(ClientPacket {
+                                timestamp_ms: ts,
+                                payload: Some(client_packet::Payload::Comms(FleetComms {
+                                    kind: AlertKind::Ack as i32,
+                                    message: "Copy / En route".to_string(),
+                                    target_alert_id: alert_id,
+                                    ship_name: ship,
+                                })),
+                            });
+                        }
+                    }
+                }
+                if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ORB HUD")
+            .with_inner_size([380.0, 260.0])
+            .with_position([24.0, 24.0])
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_mouse_passthrough(true)
+            .with_taskbar(false),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "ORB HUD",
+        native_options,
+        Box::new(move |_cc| Ok(Box::new(OrbHudApp::new(config, hud_state, relay_tx, egui_ctx_tx)))),
+    )
+}
