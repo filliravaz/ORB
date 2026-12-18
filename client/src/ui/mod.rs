@@ -2,12 +2,16 @@ pub mod client;
 pub mod overlay;
 pub mod theme;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use eframe::egui;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AppSurface, SharedHudState, now_ms};
+use crate::tray;
 use crate::win32_overlay;
 
 /// The single eframe application. Owns the shared HUD state and dispatches each
@@ -22,6 +26,8 @@ pub struct OrbHudApp {
     last_click_through: Option<bool>,
     ctx_sent: bool,
     last_surface: Option<AppSurface>,
+    tray: Option<tray::TrayHandle>,
+    tray_exit: Arc<AtomicBool>,
 }
 
 impl OrbHudApp {
@@ -42,6 +48,8 @@ impl OrbHudApp {
             last_click_through: None,
             ctx_sent: false,
             last_surface: None,
+            tray: None,
+            tray_exit: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -77,9 +85,24 @@ impl eframe::App for OrbHudApp {
             self.ctx_sent = true;
         }
 
-        // (b) Capture the Win32 HWND once for style / passthrough tweaks.
+        // (b) Capture the Win32 HWND once for style / passthrough tweaks and
+        // to host the system-tray icon (S13).
         if self.hwnd.is_none() {
             self.hwnd = win32_overlay::extract_hwnd(frame);
+            if let Some(hwnd) = self.hwnd {
+                self.tray = tray::register(
+                    hwnd,
+                    Arc::clone(&self.hud_state),
+                    Arc::clone(&self.tray_exit),
+                    ctx.clone(),
+                );
+            }
+        }
+
+        // (b2) Tray "Exit" => close the eframe run.
+        if self.tray_exit.swap(false, Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
 
         // (c) Which surface is active this frame?

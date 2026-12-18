@@ -59,7 +59,7 @@ pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
         .show(ctx, |ui| {
             frame_style.show(ui, |ui| {
                 // Header bar
-                let _header_resp = ui.horizontal(|ui| {
+                let header_resp = ui.horizontal(|ui| {
                     ui.strong(
                         egui::RichText::new("ORB")
                             .color(egui::Color32::from_rgb(56, 189, 248))
@@ -88,6 +88,19 @@ pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
                         ui.label(egui::RichText::new(mode_text).size(10.5).color(mode_color));
                     });
                 });
+
+                // Drag support: while the overlay is interactive (not
+                // click-through), dragging the header bar moves the window.
+                if interactive {
+                    let drag = ui.interact(
+                        header_resp.response.rect,
+                        ui.id().with("overlay_header_drag"),
+                        egui::Sense::drag(),
+                    );
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                }
 
                 ui.separator();
 
