@@ -5,8 +5,8 @@ As a special exception to the terms and conditions of the GNU Affero General Pub
 When exercising this permission:
 
 1. All ORB source code you distribute remains subject to the GNU AGPLv3 (with this additional permission).
-2. All Star Citizen SDK components remain subject to the **Star Citizen Developer Terms and Licence** (Copyright Cloud Imperium Games), and recipients receive their licence for those components directly from Roberts Space Industries / Cloud Imperium Games.
-3. Any distribution that includes or links the Star Citizen SDK must include the Star Citizen Developer Terms and Licence and required CIG notices, and must comply with its applicable terms (including free, non-commercial use for Star Citizen projects only).
+2. All Star Citizen SDK components remain subject to the **Star Citizen Developer Terms and Licence** (Copyright Cloud Imperium Games — see [LICENSES/STAR-CITIZEN-SDK-LICENSE.txt](LICENSES/STAR-CITIZEN-SDK-LICENSE.txt) and [LICENSES/STAR-CITIZEN-SDK-NOTICE.txt](LICENSES/STAR-CITIZEN-SDK-NOTICE.txt)), and recipients receive their licence for those components directly from Roberts Space Industries / Cloud Imperium Games.
+3. Any distribution that includes or links the Star Citizen SDK must include [LICENSES/STAR-CITIZEN-SDK-LICENSE.txt](LICENSES/STAR-CITIZEN-SDK-LICENSE.txt) and [LICENSES/STAR-CITIZEN-SDK-NOTICE.txt](LICENSES/STAR-CITIZEN-SDK-NOTICE.txt), and must comply with its applicable terms (including free, non-commercial use for Star Citizen projects only).
 4. If you modify ORB, you may extend this exception to your version of the files, or remove it if you remove the Star Citizen SDK dependency.
 
 ---

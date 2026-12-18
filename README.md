@@ -46,6 +46,6 @@ ORB/
 ## License
 
 * **Source Code:** Licensed under the **GNU Affero General Public License v3.0 (AGPLv3)** — see [LICENSE](LICENSE) for details — with an explicit **Section 7 Linking Exception** for the Star Citizen SDK crates; see [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md).
-* **Star Citizen SDK Crates:** `sc-telemetry-client`, `sc-telemetry-proto`, and `sc-telemetry-mock` are copyright Cloud Imperium Games and remain governed by the **Star Citizen Developer Terms and Licence** (`cig-oss/starcitizen-sdk`).
+* **Star Citizen SDK Crates:** `sc-telemetry-client`, `sc-telemetry-proto`, and `sc-telemetry-mock` are copyright Cloud Imperium Games and remain governed by the **Star Citizen Developer Terms and Licence** — see [LICENSES/STAR-CITIZEN-SDK-LICENSE.txt](LICENSES/STAR-CITIZEN-SDK-LICENSE.txt) and [LICENSES/STAR-CITIZEN-SDK-NOTICE.txt](LICENSES/STAR-CITIZEN-SDK-NOTICE.txt).
 * **Name & Logo:** The **ORB** / **Operational Relay Board** name, logo, and all associated brand assets (including files in `assets/` and `web/public/`) are **not** included under the AGPLv3 license. **All rights are reserved.**
 * **Unofficial Project:** ORB is an independent, unofficial community project and is neither endorsed nor supported by Roberts Space Industries or Cloud Imperium Games.
