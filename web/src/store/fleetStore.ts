@@ -1,0 +1,233 @@
+import { create } from 'zustand';
+import type { WsConnectionStatus } from '../api/wsClient';
+import type {
+  AlertAckDto,
+  AlertDto,
+  DiscreteEventDto,
+  FleetSnapshotDto,
+  PilotPresenceDto,
+  PositionDto,
+  StatusDto,
+  WsEnvelope,
+} from '../types/telemetry';
+
+export interface PilotPositionSample {
+  ts: number;
+  position: PositionDto;
+}
+
+export interface PilotState {
+  pilotId: string;
+  callsign: string;
+  connectedAtMs: number;
+  lastSeenMs: number;
+  position: PositionDto | null;
+  positionHistory: PilotPositionSample[];
+  status: StatusDto | null;
+}
+
+export type FleetEventEntry = DiscreteEventDto & { ts: number };
+
+const MAX_POSITION_HISTORY = 3;
+const MAX_ALERTS = 50;
+const MAX_EVENTS = 150;
+
+function pushPositionSample(
+  history: PilotPositionSample[],
+  sample: PilotPositionSample,
+): PilotPositionSample[] {
+  const next = [...history, sample];
+  return next.length > MAX_POSITION_HISTORY
+    ? next.slice(next.length - MAX_POSITION_HISTORY)
+    : next;
+}
+
+interface FleetState {
+  pilots: Record<string, PilotState>;
+  alerts: AlertDto[];
+  events: FleetEventEntry[];
+  wsStatus: WsConnectionStatus;
+  selectedPilotId: string | null;
+  applyEnvelope: (env: WsEnvelope) => void;
+  setWsStatus: (status: WsConnectionStatus) => void;
+  clearEvents: () => void;
+  clearFleet: () => void;
+  selectPilot: (id: string | null) => void;
+}
+
+export const useFleetStore = create<FleetState>((set) => ({
+  pilots: {},
+  alerts: [],
+  events: [],
+  wsStatus: 'disconnected',
+  selectedPilotId: null,
+
+  setWsStatus: (wsStatus) => set({ wsStatus }),
+
+  selectPilot: (selectedPilotId) => set({ selectedPilotId }),
+
+  clearEvents: () => set({ events: [] }),
+
+  clearFleet: () =>
+    set({
+      pilots: {},
+      alerts: [],
+      events: [],
+      selectedPilotId: null,
+    }),
+
+  applyEnvelope: (env) =>
+    set((state) => {
+      switch (env.type) {
+        case 'snapshot': {
+          const snap = env.data as FleetSnapshotDto | null | undefined;
+          if (!snap) return state;
+
+          const pilots: Record<string, PilotState> = {};
+          for (const p of snap.pilots ?? []) {
+            pilots[p.pilotId] = {
+              pilotId: p.pilotId,
+              callsign: p.callsign,
+              connectedAtMs: p.connectedAtMs,
+              lastSeenMs: p.lastSeenMs,
+              position: p.position,
+              positionHistory: p.position
+                ? [{ ts: p.lastSeenMs || env.ts, position: p.position }]
+                : [],
+              status: p.status,
+            };
+          }
+
+          const selectedStillExists =
+            state.selectedPilotId !== null &&
+            Boolean(pilots[state.selectedPilotId]);
+
+          return {
+            pilots,
+            alerts: (snap.alerts ?? []).slice(0, MAX_ALERTS),
+            selectedPilotId: selectedStillExists ? state.selectedPilotId : null,
+          };
+        }
+
+        case 'position': {
+          const pilotId = env.pilotId;
+          const pos = env.data as PositionDto | null | undefined;
+          if (!pilotId || !pos) return state;
+
+          const existing = state.pilots[pilotId];
+          const callsign = pos.callsign?.trim() || existing?.callsign || 'Unknown';
+          const nextPilot: PilotState = {
+            pilotId,
+            callsign,
+            connectedAtMs: existing?.connectedAtMs ?? env.ts,
+            lastSeenMs: env.ts,
+            position: pos,
+            positionHistory: pushPositionSample(
+              existing?.positionHistory ?? [],
+              { ts: env.ts, position: pos },
+            ),
+            status: existing?.status ?? null,
+          };
+
+          return {
+            pilots: { ...state.pilots, [pilotId]: nextPilot },
+          };
+        }
+
+        case 'status': {
+          const pilotId = env.pilotId;
+          const st = env.data as StatusDto | null | undefined;
+          if (!pilotId || !st) return state;
+
+          const existing = state.pilots[pilotId];
+          const callsign = st.callsign?.trim() || existing?.callsign || 'Unknown';
+          const nextPilot: PilotState = {
+            pilotId,
+            callsign,
+            connectedAtMs: existing?.connectedAtMs ?? env.ts,
+            lastSeenMs: env.ts,
+            position: existing?.position ?? null,
+            positionHistory: existing?.positionHistory ?? [],
+            status: st,
+          };
+
+          return {
+            pilots: { ...state.pilots, [pilotId]: nextPilot },
+          };
+        }
+
+        case 'event': {
+          const ev = env.data as DiscreteEventDto | null | undefined;
+          if (!ev) return state;
+          const entry: FleetEventEntry = { ...ev, ts: env.ts };
+          return {
+            events: [entry, ...state.events].slice(0, MAX_EVENTS),
+          };
+        }
+
+        case 'alert': {
+          const alert = env.data as AlertDto | null | undefined;
+          if (!alert) return state;
+          const filtered = state.alerts.filter(
+            (a) => a.alertId !== alert.alertId,
+          );
+          return {
+            alerts: [alert, ...filtered].slice(0, MAX_ALERTS),
+          };
+        }
+
+        case 'ack': {
+          const ack = env.data as AlertAckDto | null | undefined;
+          if (!ack) return state;
+          return {
+            alerts: state.alerts.map((alert) => {
+              if (alert.alertId !== ack.alertId) return alert;
+              const alreadyAcked = alert.ackedBy.some(
+                (name) => name.toLowerCase() === ack.ackedBy.toLowerCase(),
+              );
+              if (alreadyAcked) return alert;
+              return {
+                ...alert,
+                ackedBy: [...alert.ackedBy, ack.ackedBy],
+              };
+            }),
+          };
+        }
+
+        case 'pilotOnline': {
+          const pilotId = env.pilotId;
+          const presence = env.data as PilotPresenceDto | null | undefined;
+          if (!pilotId) return state;
+
+          const existing = state.pilots[pilotId];
+          const nextPilot: PilotState = {
+            pilotId,
+            callsign: presence?.callsign || existing?.callsign || 'Unknown',
+            connectedAtMs: existing?.connectedAtMs ?? env.ts,
+            lastSeenMs: env.ts,
+            position: existing?.position ?? null,
+            positionHistory: existing?.positionHistory ?? [],
+            status: existing?.status ?? null,
+          };
+          return {
+            pilots: { ...state.pilots, [pilotId]: nextPilot },
+          };
+        }
+
+        case 'pilotOffline': {
+          const pilotId = env.pilotId;
+          if (!pilotId || !(pilotId in state.pilots)) return state;
+          const nextPilots = { ...state.pilots };
+          delete nextPilots[pilotId];
+          return {
+            pilots: nextPilots,
+            selectedPilotId:
+              state.selectedPilotId === pilotId ? null : state.selectedPilotId,
+          };
+        }
+
+        default:
+          return state;
+      }
+    }),
+}));

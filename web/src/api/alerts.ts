@@ -1,0 +1,26 @@
+import { apiFetch } from './http';
+import type { AlertDto } from '../types/telemetry';
+
+export interface SendAdminAlertRequest {
+  message: string;
+  kind?: 'Help' | 'Sos' | 'Comms' | 'Contract' | string;
+  shipName?: string;
+  mode?: 'alert' | 'notice';
+  level?: 'info' | 'warn' | 'error';
+}
+
+export interface SentNoticeResponse {
+  sent: 'notice';
+  level: string;
+  message: string;
+  ts: number;
+}
+
+export function sendAdminAlert(
+  req: SendAdminAlertRequest,
+): Promise<AlertDto | SentNoticeResponse> {
+  return apiFetch<AlertDto | SentNoticeResponse>('/api/fleet/alerts', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+}

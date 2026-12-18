@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ReferenceFrameResolver } from './ReferenceFrameResolver.ts';
+
+const SYSTEM = {
+  id: 'demo',
+  name: 'Demo',
+  star: {
+    id: 'sol',
+    name: 'Sol',
+    kind: 'star',
+    position: { x: 0, y: 0, z: 0 },
+    radiusMeters: 1000,
+  },
+  bodies: [
+    {
+      id: 'terra',
+      name: 'Terra',
+      kind: 'planet',
+      parentId: 'sol',
+      referenceFrame: 'planet_terra',
+      referenceFrameAliases: ['terra_main'],
+      position: { x: 1000, y: 2000, z: 3000 },
+      radiusMeters: 500,
+    },
+  ],
+  pois: [],
+};
+
+test('ReferenceFrameResolver resolves exact, alias, prefix-stripped, and unknown frames', () => {
+  const resolver = new ReferenceFrameResolver(SYSTEM);
+
+  const exact = resolver.resolve({
+    callsign: 'A',
+    coords: { x: 10, y: 20, z: 30 },
+    referenceFrame: 'planet_terra',
+    aimDirection: null,
+    altitude: 0,
+    radarAltitude: 0,
+    speed: 0,
+    isLanded: false,
+  });
+  assert.deepEqual(exact && { x: exact.x, y: exact.y, z: exact.z, isMapped: exact.isMapped }, {
+    x: 1010,
+    y: 2020,
+    z: 3030,
+    isMapped: true,
+  });
+
+  const alias = resolver.resolve({
+    callsign: 'A',
+    coords: { x: 1, y: 2, z: 3 },
+    referenceFrame: 'OOC_terra_main',
+    aimDirection: null,
+    altitude: 0,
+    radarAltitude: 0,
+    speed: 0,
+    isLanded: false,
+  });
+  assert.deepEqual(alias && { x: alias.x, y: alias.y, z: alias.z, isMapped: alias.isMapped }, {
+    x: 1001,
+    y: 2002,
+    z: 3003,
+    isMapped: true,
+  });
+
+  const unknown = resolver.resolve({
+    callsign: 'A',
+    coords: { x: 5, y: 6, z: 7 },
+    referenceFrame: 'mystery_station',
+    aimDirection: null,
+    altitude: 0,
+    radarAltitude: 0,
+    speed: 0,
+    isLanded: false,
+  });
+  assert.deepEqual(unknown && { x: unknown.x, y: unknown.y, z: unknown.z, isMapped: unknown.isMapped }, {
+    x: 5,
+    y: 6,
+    z: 7,
+    isMapped: false,
+  });
+});

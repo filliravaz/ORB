@@ -1,0 +1,231 @@
+export interface Vec3Dto {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface Direction3Dto {
+  x: number;
+  y: number;
+  z: number;
+  headingDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+}
+
+export interface PositionDto {
+  callsign: string;
+  coords: Vec3Dto | null;
+  referenceFrame: string;
+  aimDirection: Direction3Dto | null;
+  altitude: number;
+  radarAltitude: number;
+  speed: number;
+  isLanded: boolean;
+}
+
+export interface ActorHealthDto {
+  health: number;
+  oxygen: number;
+  head: string;
+  torso: string;
+  leftArm: string;
+  rightArm: string;
+  leftLeg: string;
+  rightLeg: string;
+}
+
+export interface ShipHealthDto {
+  hull: number;
+  armor: number;
+  shieldLevel: number;
+  shieldFaces: number[];
+}
+
+export interface AnnunciatorsDto {
+  radarLock: boolean;
+  missileLock: boolean;
+  missileIncoming: boolean;
+  pwr: string;
+  wpn: string;
+  thr: string;
+  shld: string;
+  cool: string;
+  qdrv: string;
+  radr: string;
+  prox: string;
+  hit: string;
+  misl: string;
+}
+
+export interface AmmoDto {
+  overall: string;
+  guns: string;
+  missiles: string;
+  torpedoes: string;
+  bombs: string;
+  decoyCount: number;
+  noiseCount: number;
+}
+
+export interface FuelDto {
+  hydrogen: number;
+  quantum: number;
+  boostReserves: number;
+}
+
+export interface StatusDto {
+  callsign: string;
+  shipName: string;
+  shipClass: string;
+  masterMode: string;
+  qdrvSpooled: boolean;
+  locomotion: string;
+  crewRole: string;
+  crimeStat: number;
+  location: string;
+  uecBalance: number;
+  actorHealth: ActorHealthDto | null;
+  shipHealth: ShipHealthDto | null;
+  annunciators: AnnunciatorsDto | null;
+  ammo: AmmoDto | null;
+  fuel: FuelDto | null;
+  extra: Record<string, string> | null;
+}
+
+export interface DiscreteEventDto {
+  callsign: string;
+  kind: string;
+  detail: string;
+}
+
+export interface AlertDto {
+  alertId: string;
+  sender: string;
+  kind: string;
+  message: string;
+  shipName: string;
+  timestampMs: number;
+  ackedBy: string[];
+}
+
+export interface AlertAckDto {
+  alertId: string;
+  ackedBy: string;
+  timestampMs: number;
+}
+
+export interface PilotSnapshotDto {
+  pilotId: string;
+  callsign: string;
+  connectedAtMs: number;
+  lastSeenMs: number;
+  position: PositionDto | null;
+  status: StatusDto | null;
+}
+
+export interface FleetSnapshotDto {
+  pilots: PilotSnapshotDto[];
+  alerts: AlertDto[];
+}
+
+export interface PilotPresenceDto {
+  callsign: string;
+  onlinePilots: number;
+}
+
+export interface ReplayTickDto {
+  offsetMs: number;
+  durationMs: number;
+  speed: number;
+  playing: boolean;
+}
+
+export type WsMessageType =
+  | 'snapshot'
+  | 'position'
+  | 'status'
+  | 'event'
+  | 'alert'
+  | 'ack'
+  | 'pilotOnline'
+  | 'pilotOffline'
+  | 'replayTick';
+
+export interface WsEnvelope<T = unknown> {
+  type: WsMessageType | string;
+  ts: number;
+  pilotId?: string | null;
+  data?: T | null;
+}
+
+export interface UserDto {
+  id: string;
+  callsign: string;
+  avatarUrl: string | null;
+  role: 'Member' | 'Admin' | string;
+  isVerified: boolean;
+}
+
+export interface RelayTokenDto {
+  id: string;
+  label: string;
+  tokenPrefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface CreatedRelayTokenDto {
+  tokenId: string;
+  label: string;
+  tokenPrefix: string;
+  rawToken: string;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export type RecordingStatusCode = 0 | 1 | 2 | 3;
+
+export interface RecordingSessionDto {
+  id: string;
+  name: string;
+  startedByUserId: string | null;
+  status: RecordingStatusCode | string;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number;
+  peakPilotCount: number;
+  frameCount: number;
+  droppedFrameCount: number;
+  fileSizeBytes: number;
+  storageRelativePath: string;
+  errorMessage: string | null;
+}
+
+export interface ActiveRecordingInfoDto {
+  sessionId: string;
+  name: string;
+  startedAt: string;
+  frameCount: number;
+  droppedFrameCount: number;
+  peakPilotCount: number;
+}
+
+export interface RecordingChunkInfoDto {
+  index: number;
+  fileName: string;
+  startOffsetMs: number;
+  endOffsetMs: number;
+  frameCount: number;
+  compressed: boolean;
+}
+
+export interface RecordingIndexDto {
+  sessionId: string;
+  name: string;
+  startedAtMs: number;
+  durationMs: number;
+  chunks: RecordingChunkInfoDto[];
+}

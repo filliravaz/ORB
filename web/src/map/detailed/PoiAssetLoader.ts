@@ -1,0 +1,442 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'meshoptimizer/decoder';
+import type {
+  CatalogPoiEntry,
+  MapAssetCatalog,
+  PoiManifest,
+  PoiModuleInstance,
+} from '../../types/assets';
+import type { FloorPreset } from './HeightSliceController';
+
+export interface PoiTerrainMeta {
+  path?: string;
+  width?: number;
+  height?: number;
+  sizeMeters?: number;
+  minHeight?: number;
+  maxHeight?: number;
+}
+
+export type ExtendedPoiManifest = PoiManifest & {
+  terrain?: PoiTerrainMeta;
+};
+
+export interface LoadedPoiResult {
+  manifest: PoiManifest;
+  group: THREE.Group;
+  bounds: {
+    minY: number;
+    maxY: number;
+    radius: number;
+  };
+  floorPresets?: FloorPreset[];
+  source: 'http' | 'local' | 'synthetic';
+}
+
+function normalizeAssetPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+}
+
+/**
+ * Normalizes a `<input type="file" webkitdirectory />` FileList into a
+ * relative-path `Map<string, File>` with the shared top-level folder stripped.
+ */
+export function buildLocalFileMap(files: FileList | File[]): Map<string, File> {
+  const list = Array.from(files);
+  const map = new Map<string, File>();
+  if (list.length === 0) return map;
+
+  const rawPaths = list.map((f) => {
+    const withRel = (f as File & { webkitRelativePath?: string })
+      .webkitRelativePath;
+    return normalizeAssetPath(withRel && withRel.length > 0 ? withRel : f.name);
+  });
+
+  // Detect if every file shares a single root folder prefix (e.g. "map-assets/...")
+  const firstSlash = rawPaths[0].indexOf('/');
+  const rootPrefix = firstSlash > 0 ? rawPaths[0].slice(0, firstSlash + 1) : '';
+  const allShareRoot =
+    rootPrefix.length > 0 && rawPaths.every((p) => p.startsWith(rootPrefix));
+
+  for (let i = 0; i < list.length; i++) {
+    const rel = allShareRoot
+      ? rawPaths[i].slice(rootPrefix.length)
+      : rawPaths[i];
+    const normalized = normalizeAssetPath(rel);
+    map.set(normalized, list[i]);
+    map.set(normalized.toLowerCase(), list[i]);
+  }
+
+  return map;
+}
+
+function findLocalFile(
+  fileMap: Map<string, File>,
+  relativePath: string,
+): File | undefined {
+  const norm = normalizeAssetPath(relativePath);
+  return fileMap.get(norm) ?? fileMap.get(norm.toLowerCase());
+}
+
+/**
+ * Discovers a `MapAssetCatalog` from a mounted local folder. Uses `catalog.json`
+ * when present, or synthesizes one by scanning `pois/<id>/manifest.json`.
+ */
+export async function discoverLocalCatalog(
+  fileMap: Map<string, File>,
+): Promise<MapAssetCatalog | null> {
+  const catalogFile = findLocalFile(fileMap, 'catalog.json');
+  if (catalogFile) {
+    try {
+      const parsed = JSON.parse(await catalogFile.text()) as MapAssetCatalog;
+      if (parsed && Array.isArray(parsed.pois)) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to manifest scan
+    }
+  }
+
+  const seenPaths = new Set<string>();
+  const pois: CatalogPoiEntry[] = [];
+
+  for (const [key, file] of fileMap.entries()) {
+    const lower = key.toLowerCase();
+    if (!lower.endsWith('/manifest.json') && lower !== 'manifest.json') {
+      continue;
+    }
+    if (seenPaths.has(lower)) continue;
+    seenPaths.add(lower);
+
+    try {
+      const manifest = JSON.parse(await file.text()) as Partial<PoiManifest>;
+      const fallbackId =
+        key.split('/').slice(-2, -1)[0] || `local-poi-${pois.length + 1}`;
+      pois.push({
+        id: manifest.id || fallbackId,
+        name: manifest.name || fallbackId,
+        systemId: manifest.systemId || 'local',
+        path: key,
+        hasDetailedModel: true,
+      });
+    } catch {
+      // Ignore malformed manifest
+    }
+  }
+
+  if (pois.length === 0) return null;
+
+  return {
+    version: 'local',
+    systems: [{ id: 'local', name: 'Local Folder', path: '' }],
+    pois,
+  };
+}
+
+function applyModuleTransform(
+  obj: THREE.Object3D,
+  mod: PoiModuleInstance,
+): void {
+  obj.name = mod.id;
+  obj.position.set(mod.position[0], mod.position[1], mod.position[2]);
+
+  if (mod.rotationQuat && mod.rotationQuat.length === 4) {
+    obj.quaternion.set(
+      mod.rotationQuat[0],
+      mod.rotationQuat[1],
+      mod.rotationQuat[2],
+      mod.rotationQuat[3],
+    );
+  } else if (mod.rotationEuler && mod.rotationEuler.length === 3) {
+    obj.rotation.set(
+      mod.rotationEuler[0],
+      mod.rotationEuler[1],
+      mod.rotationEuler[2],
+    );
+  }
+
+  if (typeof mod.scale === 'number') {
+    obj.scale.setScalar(mod.scale);
+  } else if (Array.isArray(mod.scale) && mod.scale.length === 3) {
+    obj.scale.set(mod.scale[0], mod.scale[1], mod.scale[2]);
+  }
+}
+
+function buildTerrainMeshFromHeightmap(
+  buffer: ArrayBuffer,
+  meta?: PoiTerrainMeta,
+): THREE.Mesh | null {
+  const heights = new Uint16Array(buffer);
+  if (heights.length < 4) return null;
+
+  const side = Math.floor(Math.sqrt(heights.length));
+  const width = meta?.width ?? side;
+  const height = meta?.height ?? side;
+  if (width < 2 || height < 2 || width * height > heights.length) {
+    return null;
+  }
+
+  const sizeMeters = meta?.sizeMeters ?? 200;
+  const minH = meta?.minHeight ?? -20;
+  const maxH = meta?.maxHeight ?? 20;
+  const span = maxH - minH;
+
+  const geom = new THREE.PlaneGeometry(
+    sizeMeters,
+    sizeMeters,
+    width - 1,
+    height - 1,
+  );
+  geom.rotateX(-Math.PI / 2);
+
+  const posAttr = geom.attributes.position;
+  for (let i = 0; i < width * height && i < posAttr.count; i++) {
+    const normalized = heights[i] / 65535;
+    posAttr.setY(i, minH + normalized * span);
+  }
+  posAttr.needsUpdate = true;
+  geom.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(
+    geom,
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#0c4a6e'),
+      wireframe: true,
+      transparent: true,
+      opacity: 0.25,
+    }),
+  );
+  mesh.name = 'orb-poi-terrain';
+  mesh.userData.__orbTerrainMesh = true;
+  return mesh;
+}
+
+function computeGroupBounds(
+  group: THREE.Group,
+  manifest: PoiManifest,
+): { minY: number; maxY: number; radius: number } {
+  if (manifest.bounds) {
+    const minY = manifest.bounds.min[1];
+    const maxY = manifest.bounds.max[1];
+    return {
+      minY,
+      maxY,
+      radius: Math.max(12, manifest.boundingRadiusMeters || 45),
+    };
+  }
+
+  const box = new THREE.Box3().setFromObject(group);
+  if (box.isEmpty()) {
+    return {
+      minY: -12,
+      maxY: 12,
+      radius: Math.max(12, manifest.boundingRadiusMeters || 45),
+    };
+  }
+
+  const sphere = new THREE.Sphere();
+  box.getBoundingSphere(sphere);
+  return {
+    minY: box.min.y,
+    maxY: box.max.y,
+    radius: Math.max(12, manifest.boundingRadiusMeters || sphere.radius),
+  };
+}
+
+export class PoiAssetLoader {
+  private readonly gltfLoader: GLTFLoader;
+  private readonly moduleCache = new Map<string, Promise<THREE.Group>>();
+  private decoderReadyPromise: Promise<void> | null = null;
+
+  constructor() {
+    this.gltfLoader = new GLTFLoader();
+  }
+
+  private async ensureMeshoptReady(): Promise<void> {
+    if (!this.decoderReadyPromise) {
+      this.decoderReadyPromise = MeshoptDecoder.ready.then(() => {
+        this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+      });
+    }
+    await this.decoderReadyPromise;
+  }
+
+  /**
+   * Loads a POI from an HTTP / self-hosted `map-assets/` base URL.
+   */
+  async loadFromHttp(
+    poiId: string,
+    assetBaseUrl: string,
+    manifestPath?: string,
+  ): Promise<LoadedPoiResult> {
+    await this.ensureMeshoptReady();
+
+    const base = assetBaseUrl.replace(/\/+$/, '');
+    const relManifest = manifestPath
+      ? normalizeAssetPath(manifestPath)
+      : `pois/${poiId}/manifest.json`;
+    const manifestUrl = `${base}/${relManifest}`;
+
+    const res = await fetch(manifestUrl, { cache: 'no-cache' });
+    if (!res.ok) {
+      throw new Error(
+        `Failed to fetch POI manifest (${res.status}): ${manifestUrl}`,
+      );
+    }
+
+    const manifest = (await res.json()) as ExtendedPoiManifest;
+    const root = new THREE.Group();
+    root.name = `poi-${manifest.id}`;
+
+    const modules = manifest.modules ?? [];
+    await Promise.all(
+      modules.map(async (mod) => {
+        const relPath = normalizeAssetPath(mod.assetPath);
+        const url = `${base}/${relPath}`;
+        const template = await this.loadCachedHttpModule(url);
+        const instance = template.clone(true);
+        applyModuleTransform(instance, mod);
+        root.add(instance);
+      }),
+    );
+
+    // Optional terrain heightmap (`terrain.bin`)
+    if (manifest.terrain) {
+      const poiDir = relManifest.includes('/')
+        ? relManifest.slice(0, relManifest.lastIndexOf('/'))
+        : `pois/${poiId}`;
+      const terrainRel = manifest.terrain.path
+        ? normalizeAssetPath(manifest.terrain.path)
+        : `${poiDir}/terrain.bin`;
+      try {
+        const terrainRes = await fetch(`${base}/${terrainRel}`);
+        if (terrainRes.ok) {
+          const terrainMesh = buildTerrainMeshFromHeightmap(
+            await terrainRes.arrayBuffer(),
+            manifest.terrain,
+          );
+          if (terrainMesh) {
+            root.add(terrainMesh);
+          }
+        }
+      } catch {
+        // Optional terrain; ignore if missing
+      }
+    }
+
+    return {
+      manifest,
+      group: root,
+      bounds: computeGroupBounds(root, manifest),
+      source: 'http',
+    };
+  }
+
+  /**
+   * Loads a POI directly from a user-selected local folder (`Map<string, File>`)
+   * with zero server hosting required.
+   */
+  async loadFromLocal(
+    poiId: string,
+    fileMap: Map<string, File>,
+    manifestPath?: string,
+  ): Promise<LoadedPoiResult> {
+    await this.ensureMeshoptReady();
+
+    const relManifest = manifestPath
+      ? normalizeAssetPath(manifestPath)
+      : `pois/${poiId}/manifest.json`;
+    const manifestFile = findLocalFile(fileMap, relManifest);
+    if (!manifestFile) {
+      throw new Error(`Manifest not found in local folder: ${relManifest}`);
+    }
+
+    const manifest = JSON.parse(
+      await manifestFile.text(),
+    ) as ExtendedPoiManifest;
+    const root = new THREE.Group();
+    root.name = `poi-local-${manifest.id}`;
+
+    const modules = manifest.modules ?? [];
+    await Promise.all(
+      modules.map(async (mod) => {
+        const relPath = normalizeAssetPath(mod.assetPath);
+        const file = findLocalFile(fileMap, relPath);
+        if (!file) return;
+        const cacheKey = `local:${relPath.toLowerCase()}:${file.size}:${file.lastModified}`;
+        const template = await this.loadCachedLocalModule(cacheKey, file);
+        const instance = template.clone(true);
+        applyModuleTransform(instance, mod);
+        root.add(instance);
+      }),
+    );
+
+    // Optional terrain.bin in local folder
+    const poiDir = relManifest.includes('/')
+      ? relManifest.slice(0, relManifest.lastIndexOf('/'))
+      : `pois/${poiId}`;
+    const terrainRel = manifest.terrain?.path
+      ? normalizeAssetPath(manifest.terrain.path)
+      : `${poiDir}/terrain.bin`;
+    const terrainFile = findLocalFile(fileMap, terrainRel);
+    if (terrainFile) {
+      try {
+        const terrainMesh = buildTerrainMeshFromHeightmap(
+          await terrainFile.arrayBuffer(),
+          manifest.terrain,
+        );
+        if (terrainMesh) {
+          root.add(terrainMesh);
+        }
+      } catch {
+        // Optional terrain; ignore parse errors
+      }
+    }
+
+    return {
+      manifest,
+      group: root,
+      bounds: computeGroupBounds(root, manifest),
+      source: 'local',
+    };
+  }
+
+  clearCache(): void {
+    this.moduleCache.clear();
+  }
+
+  private loadCachedHttpModule(url: string): Promise<THREE.Group> {
+    const existing = this.moduleCache.get(url);
+    if (existing) return existing;
+
+    const promise = this.gltfLoader
+      .loadAsync(url)
+      .then((gltf) => gltf.scene)
+      .catch((err) => {
+        this.moduleCache.delete(url);
+        throw err;
+      });
+    this.moduleCache.set(url, promise);
+    return promise;
+  }
+
+  private loadCachedLocalModule(
+    cacheKey: string,
+    file: File,
+  ): Promise<THREE.Group> {
+    const existing = this.moduleCache.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = file
+      .arrayBuffer()
+      .then((buffer) => this.gltfLoader.parseAsync(buffer, ''))
+      .then((gltf) => gltf.scene)
+      .catch((err) => {
+        this.moduleCache.delete(cacheKey);
+        throw err;
+      });
+    this.moduleCache.set(cacheKey, promise);
+    return promise;
+  }
+}
