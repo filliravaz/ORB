@@ -85,6 +85,11 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy("VerifiedUser", policy => policy
         .RequireAuthenticatedUser()
         .RequireClaim("orb:verified", "true"))
+    .AddPolicy("TelemetryViewer", policy => policy
+        .RequireAuthenticatedUser()
+        .RequireAssertion(ctx =>
+            ctx.User.IsInRole(nameof(UserRole.Admin)) ||
+            ctx.User.HasClaim("orb:telemetry", "true")))
     .AddPolicy("AdminOnly", policy => policy
         .RequireAuthenticatedUser()
         .RequireRole(nameof(UserRole.Admin)));

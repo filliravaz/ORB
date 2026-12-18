@@ -13,7 +13,8 @@ public sealed record ValidatedRelayToken(
     Guid TokenId,
     Guid UserId,
     string Callsign,
-    UserRole Role);
+    UserRole Role,
+    bool CanViewTelemetry = false);
 
 public sealed record CreatedRelayToken(
     Guid TokenId,
@@ -46,7 +47,7 @@ public interface ITokenService
 
     Task<ValidatedRelayToken?> ValidateBearerTokenAsync(string rawToken, CancellationToken ct = default);
 
-    string IssueWsTicket(Guid userId, string callsign, UserRole role);
+    string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false);
 
     ValidatedRelayToken? ConsumeWsTicket(string ticket);
 }
@@ -186,10 +187,10 @@ public sealed class TokenService(
         return validated;
     }
 
-    public string IssueWsTicket(Guid userId, string callsign, UserRole role)
+    public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false)
     {
         var ticket = Base64UrlEncode(RandomNumberGenerator.GetBytes(24));
-        var value = new ValidatedRelayToken(Guid.Empty, userId, callsign, role);
+        var value = new ValidatedRelayToken(Guid.Empty, userId, callsign, role, canViewTelemetry || role == UserRole.Admin);
         cache.Set($"{WsTicketPrefix}{ticket}", value, TimeSpan.FromSeconds(30));
         return ticket;
     }

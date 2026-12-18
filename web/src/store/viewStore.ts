@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { fetchAssetCatalog, getRuntimeConfig } from '../api/config';
 import type { MapAssetCatalog } from '../types/assets';
 
-export type ActiveView = 'flat' | 'simple' | 'detailed';
+export type ActiveView = 'flat' | 'simple' | 'detailed' | 'users';
 export type AssetStatus = 'loading' | 'ready' | 'missing';
 export type GraphicsMode = 'holo' | 'low-res' | 'standard';
 

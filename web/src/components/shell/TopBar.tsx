@@ -40,6 +40,7 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
   const { activeView, setActiveView } = useViewStore();
 
   const isAdmin = user?.role === 'Admin';
+  const canViewTelemetry = isAdmin || Boolean(user?.canViewTelemetry);
   const isReplay = replayMode === 'replay';
   const effectiveWsStatus = isReplay ? replayWsStatus : wsStatus;
 
@@ -63,7 +64,7 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
           </div>
         </div>
 
-        {isAdmin && (
+        {canViewTelemetry && (
           <div className="hidden sm:flex items-center gap-2 pl-3 border-l border-slate-800">
             {isReplay && (
               <div className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold mono-telemetry bg-amber-500/15 text-amber-300 border border-amber-400/45 uppercase tracking-wider">
@@ -98,8 +99,8 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
         )}
       </div>
 
-      {/* Center: 3-View Switcher (Admin only) */}
-      {isAdmin && (
+      {/* Center: View Switcher (telemetry viewers & Admins) */}
+      {canViewTelemetry && (
         <nav
           aria-label="Fleetview Mode"
           className="flex items-center p-1 rounded-lg bg-slate-900/90 border border-sky-400/20"
@@ -123,6 +124,20 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
               </button>
             );
           })}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveView('users')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                activeView === 'users'
+                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40 shadow-[0_0_12px_-4px_rgba(56,189,248,0.5)]'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Users</span>
+            </button>
+          )}
         </nav>
       )}
 

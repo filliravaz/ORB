@@ -28,7 +28,7 @@ public static class AdminWebSocketHandler
                 return;
             }
 
-            if (!IsAllowedOrigin(context, serverOptions.Value) || !IsAuthorizedAdmin(context, tokenService))
+            if (!IsAllowedOrigin(context, serverOptions.Value) || !IsAuthorizedTelemetryViewer(context, tokenService))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -153,6 +153,28 @@ public static class AdminWebSocketHandler
     }
 
     public sealed record AdminAlertRequest(string Message, string? Kind = null, string? ShipName = null, string? Mode = null, string? Level = null);
+
+    public static bool IsAuthorizedTelemetryViewer(HttpContext context, ITokenService tokenService)
+    {
+        if (context.User.Identity?.IsAuthenticated == true
+            && (context.User.IsInRole(nameof(UserRole.Admin))
+                || context.User.HasClaim("orb:telemetry", "true")))
+        {
+            return true;
+        }
+
+        var ticket = context.Request.Query["ticket"].ToString();
+        if (!string.IsNullOrWhiteSpace(ticket))
+        {
+            var validated = tokenService.ConsumeWsTicket(ticket);
+            if (validated is not null && (validated.Role == UserRole.Admin || validated.CanViewTelemetry))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static bool IsAuthorizedAdmin(HttpContext context, ITokenService tokenService)
     {

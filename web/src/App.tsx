@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Loader2,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { createToken, rotateToken } from './api/tokens';
 import { FleetWsClient } from './api/wsClient';
+import { UsersPage } from './components/admin/UsersPage';
 import { LoginGate } from './components/auth/LoginGate';
 import { TokenManagerModal } from './components/auth/TokenManagerModal';
 import { DetailedView } from './components/detailed/DetailedView';
@@ -13,9 +23,51 @@ import { useAuthStore } from './store/authStore';
 import { useFleetStore } from './store/fleetStore';
 import { useReplayStore } from './store/replayStore';
 import { useViewStore } from './store/viewStore';
+import type { CreatedRelayTokenDto } from './types/telemetry';
 
 function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
   const user = useAuthStore((s) => s.user);
+  const [busy, setBusy] = useState<'create' | 'rotate' | null>(null);
+  const [token, setToken] = useState<CreatedRelayTokenDto | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleCreate = async () => {
+    setBusy('create');
+    setError(null);
+    setCopied(false);
+    try {
+      setToken(await createToken('Desktop Client'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create token.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRotate = async () => {
+    setBusy('rotate');
+    setError(null);
+    setCopied(false);
+    try {
+      setToken(await rotateToken('Desktop Client'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to rotate token.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!token) return;
+    try {
+      await navigator.clipboard.writeText(token.rawToken);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard blocked
+    }
+  };
 
   return (
     <main className="flex-1 tactical-grid-bg flex items-center justify-center p-6">
@@ -26,35 +78,77 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
           </div>
           <div>
             <h1 className="text-lg font-bold text-slate-100">
-              Verified Member Portal
+              Relay Token Portal
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
               Signed in as{' '}
               <span className="text-slate-200 font-semibold">
                 {user?.callsign}
-              </span>{' '}
-              ({user?.role}). You can issue and revoke relay bearer tokens for
-              the ORB Desktop Client.
+              </span>
+              . Create or rotate a relay token for your ORB Desktop Client.
             </p>
           </div>
         </div>
 
-        <div className="rounded-lg bg-slate-950/65 border border-sky-400/15 p-4 text-xs text-slate-300 space-y-2 leading-relaxed">
-          <p className="font-semibold text-sky-300 uppercase tracking-wider text-[11px]">
-            Desktop Telemetry Setup
-          </p>
-          <p>
-            Generate a relay token, copy the <code className="mono-telemetry text-sky-200">orb_live_…</code> secret once, and paste it into your local ORB Desktop Client. Fleet-wide 3D and operational maps are restricted to Admin officers.
-          </p>
+        {error && (
+          <div className="rounded-lg bg-red-500/10 border border-red-500/35 px-3.5 py-2.5 text-xs text-red-200">
+            {error}
+          </div>
+        )}
+
+        {token && (
+          <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/35 p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-emerald-300">
+                New Token — Copy Now
+              </span>
+              <span className="text-emerald-200/80">Shown once</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 rounded bg-slate-950/90 border border-emerald-400/30 px-2.5 py-2 text-xs mono-telemetry text-emerald-200 break-all select-all">
+                {token.rawToken}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 px-3 py-2 text-xs font-semibold text-emerald-200 cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void handleCreate()}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 py-2.5 px-4 text-sm font-semibold text-sky-200 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {busy === 'create' ? 'Creating…' : 'Create Token'}
+          </button>
+
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void handleRotate()}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 py-2.5 px-4 text-sm font-semibold text-amber-200 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${busy === 'rotate' ? 'animate-spin' : ''}`} />
+            {busy === 'rotate' ? 'Rotating…' : 'Rotate Token'}
+          </button>
         </div>
 
         <button
           type="button"
           onClick={onOpenTokens}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 py-2.5 px-4 text-sm font-semibold text-sky-200 transition-colors cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 py-2 px-4 text-xs font-medium text-slate-300 transition-colors cursor-pointer"
         >
-          <KeyRound className="w-4 h-4" />
-          Manage Relay Tokens
+          <KeyRound className="w-3.5 h-3.5" />
+          Manage All Tokens
         </button>
       </div>
     </main>
@@ -75,32 +169,37 @@ export function App() {
 
   const [tokensOpen, setTokensOpen] = useState(false);
 
+  const isAdmin = user?.role === 'Admin';
+  const canViewTelemetry = Boolean(isAdmin || user?.canViewTelemetry);
+
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!canViewTelemetry) return;
     void loadAssetCatalog();
-  }, [user, loadAssetCatalog]);
+  }, [canViewTelemetry, loadAssetCatalog]);
 
   // Fetch recording status immediately on Admin login so REC indicator in TopBar is accurate;
-  // cleanly tear down any replay session & fleet state when signing out or non-Admin.
+  // cleanly tear down any replay session & fleet state when signing out or non-viewer.
   useEffect(() => {
-    if (!user || user.role !== 'Admin') {
+    if (!isAdmin) {
       exitReplay();
       setDrawerOpen(false);
-      clearFleet();
+      if (!canViewTelemetry) {
+        clearFleet();
+      }
       return;
     }
     void fetchSessions();
-  }, [user, fetchSessions, exitReplay, setDrawerOpen, clearFleet]);
+  }, [isAdmin, canViewTelemetry, fetchSessions, exitReplay, setDrawerOpen, clearFleet]);
 
-  // Connect live /ws/fleet ONLY for Admin users while in 'live' mode.
+  // Connect live /ws/fleet for telemetry viewers (Admins or explicitly granted users) in 'live' mode.
   // Do NOT clear fleet in this effect's cleanup so entering replay cannot race and wipe an incoming replay snapshot;
   // enterReplay(), exitReplay(), and sign-out handle fleet clearing explicitly.
   useEffect(() => {
-    if (!user || user.role !== 'Admin' || replayMode !== 'live') {
+    if (!canViewTelemetry || replayMode !== 'live') {
       setWsStatus('disconnected');
       return;
     }
@@ -114,7 +213,7 @@ export function App() {
     return () => {
       client.stop();
     };
-  }, [user, replayMode, applyEnvelope, setWsStatus]);
+  }, [canViewTelemetry, replayMode, applyEnvelope, setWsStatus]);
 
   if (loading) {
     return (
@@ -131,21 +230,23 @@ export function App() {
     return <LoginGate />;
   }
 
-  const isAdmin = user.role === 'Admin';
-
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden bg-slate-950 text-slate-100">
       <TopBar onOpenTokens={() => setTokensOpen(true)} />
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {!isAdmin ? (
+        {!canViewTelemetry ? (
           <MemberPortal onOpenTokens={() => setTokensOpen(true)} />
+        ) : activeView === 'users' && isAdmin ? (
+          <UsersPage />
         ) : activeView === 'flat' ? (
           <FlatView />
         ) : activeView === 'simple' ? (
           <SimpleView />
-        ) : (
+        ) : activeView === 'detailed' ? (
           <DetailedView />
+        ) : (
+          <FlatView />
         )}
       </div>
 

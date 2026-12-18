@@ -143,7 +143,7 @@ public sealed class GrpcRelayTests
             throw new NotImplementedException();
         public Task<ValidatedRelayToken?> ValidateBearerTokenAsync(string rawToken, CancellationToken ct = default) =>
             Task.FromResult(result);
-        public string IssueWsTicket(Guid userId, string callsign, UserRole role) => string.Empty;
+        public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false) => string.Empty;
         public ValidatedRelayToken? ConsumeWsTicket(string ticket) => null;
     }
 

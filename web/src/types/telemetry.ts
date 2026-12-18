@@ -165,6 +165,13 @@ export interface UserDto {
   avatarUrl: string | null;
   role: 'Member' | 'Admin' | string;
   isVerified: boolean;
+  canViewTelemetry: boolean;
+}
+
+export interface AdminUserDto extends UserDto {
+  createdAt: string;
+  lastLoginAt: string | null;
+  activeTokenCount: number;
 }
 
 export interface RelayTokenDto {

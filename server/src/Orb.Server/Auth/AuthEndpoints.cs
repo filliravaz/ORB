@@ -113,6 +113,36 @@ public static class AuthEndpoints
             return Results.Created($"/api/tokens/{created.TokenId}", created);
         });
 
+        tokenGroup.MapPost("/rotate", async (
+            CreateTokenRequest? request,
+            ClaimsPrincipal principal,
+            ITokenService tokens,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            if (!TryGetUserId(principal, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var existing = await tokens.ListUserTokensAsync(userId, ct);
+            var now = DateTimeOffset.UtcNow;
+            foreach (var tok in existing.Where(t => t.RevokedAt is null && (t.ExpiresAt is null || t.ExpiresAt > now)))
+            {
+                if (await tokens.RevokeTokenAsync(userId, tok.Id, ct))
+                {
+                    broadcaster.DisconnectToken(tok.Id);
+                }
+            }
+
+            var created = await tokens.CreateTokenAsync(
+                userId,
+                request?.Label ?? "Desktop Client",
+                request?.ExpiresAt,
+                ct);
+            return Results.Created($"/api/tokens/{created.TokenId}", created);
+        });
+
         tokenGroup.MapDelete("/{tokenId:guid}", async (
             Guid tokenId,
             ClaimsPrincipal principal,
@@ -135,19 +165,90 @@ public static class AuthEndpoints
             return Results.NoContent();
         });
 
-        // Short-lived WS ticket for Admin 3D map clients (helpful when frontend is cross-origin)
-        app.MapPost("/api/ws-ticket", (ClaimsPrincipal principal, ITokenService tokens) =>
+        // Admin user management: list DB users and toggle telemetry view access
+        var usersGroup = app.MapGroup("/api/users").RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+
+        usersGroup.MapGet("/", async (OrbDbContext db, CancellationToken ct) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var users = await db.Users
+                .AsNoTracking()
+                .OrderBy(u => u.Callsign)
+                .Select(u => new
+                {
+                    id = u.Id,
+                    callsign = u.Callsign,
+                    avatarUrl = u.AvatarUrl,
+                    role = u.Role.ToString(),
+                    isVerified = u.IsVerified,
+                    canViewTelemetry = u.CanViewTelemetry,
+                    createdAt = u.CreatedAt,
+                    lastLoginAt = u.LastLoginAt,
+                    activeTokenCount = u.RelayTokens.Count(t =>
+                        t.RevokedAt == null && (t.ExpiresAt == null || t.ExpiresAt > now))
+                })
+                .ToListAsync(ct);
+
+            return Results.Ok(users);
+        });
+
+        usersGroup.MapPatch("/{userId:guid}/telemetry-access", async (
+            Guid userId,
+            UpdateTelemetryAccessRequest req,
+            OrbDbContext db,
+            CancellationToken ct) =>
+        {
+            var user = await db.Users
+                .Include(u => u.RelayTokens)
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            user.CanViewTelemetry = req.CanViewTelemetry;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+
+            var now = DateTimeOffset.UtcNow;
+            return Results.Ok(new
+            {
+                id = user.Id,
+                callsign = user.Callsign,
+                avatarUrl = user.AvatarUrl,
+                role = user.Role.ToString(),
+                isVerified = user.IsVerified,
+                canViewTelemetry = user.CanViewTelemetry,
+                createdAt = user.CreatedAt,
+                lastLoginAt = user.LastLoginAt,
+                activeTokenCount = user.RelayTokens.Count(t =>
+                    t.RevokedAt == null && (t.ExpiresAt == null || t.ExpiresAt > now))
+            });
+        });
+
+        // Short-lived WS ticket for telemetry viewers (Admins or explicitly granted users).
+        // Re-checks the DB so revoking access takes effect immediately.
+        app.MapPost("/api/ws-ticket", async (
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            ITokenService tokens,
+            CancellationToken ct) =>
         {
             if (!TryGetUserId(principal, out var userId))
             {
                 return Results.Unauthorized();
             }
 
-            var callsign = principal.FindFirstValue(ClaimTypes.Name) ?? "Admin";
-            var role = principal.IsInRole(nameof(UserRole.Admin)) ? UserRole.Admin : UserRole.Member;
-            var ticket = tokens.IssueWsTicket(userId, callsign, role);
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null || (user.Role != UserRole.Admin && !user.CanViewTelemetry))
+            {
+                return Results.Forbid();
+            }
+
+            var ticket = tokens.IssueWsTicket(user.Id, user.Callsign, user.Role, user.CanViewTelemetry);
             return Results.Ok(new { ticket, expiresInSeconds = 30 });
-        }).RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+        }).RequireAuthorization("VerifiedUser").RequireRateLimiting("auth");
 
         // Development-only helper to sign in as a seeded Admin and optionally mint a relay token
         // without needing live Discord OAuth credentials.
@@ -245,7 +346,8 @@ public static class AuthEndpoints
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Name, user.Callsign),
             new(ClaimTypes.Role, user.Role.ToString()),
-            new("orb:verified", user.IsVerified ? "true" : "false")
+            new("orb:verified", user.IsVerified ? "true" : "false"),
+            new("orb:telemetry", user.CanViewTelemetry ? "true" : "false")
         };
 
         var principal = new ClaimsPrincipal(
@@ -270,9 +372,11 @@ public static class AuthEndpoints
         callsign = user.Callsign,
         avatarUrl = user.AvatarUrl,
         role = user.Role.ToString(),
-        isVerified = user.IsVerified
+        isVerified = user.IsVerified,
+        canViewTelemetry = user.CanViewTelemetry
     };
 
     public sealed record CreateTokenRequest(string? Label, DateTimeOffset? ExpiresAt);
+    public sealed record UpdateTelemetryAccessRequest(bool CanViewTelemetry);
     public sealed record DevLoginRequest(string? Callsign, bool? AsAdmin, bool? CreateRelayToken);
 }

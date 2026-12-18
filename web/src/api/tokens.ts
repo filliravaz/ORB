@@ -18,6 +18,19 @@ export function createToken(
   });
 }
 
+export function rotateToken(
+  label = 'Desktop Client',
+  expiresAt?: string | null,
+): Promise<CreatedRelayTokenDto> {
+  return apiFetch<CreatedRelayTokenDto>('/api/tokens/rotate', {
+    method: 'POST',
+    body: JSON.stringify({
+      label,
+      expiresAt: expiresAt ?? null,
+    }),
+  });
+}
+
 export function revokeToken(tokenId: string): Promise<void> {
   return apiFetch<void>(`/api/tokens/${encodeURIComponent(tokenId)}`, {
     method: 'DELETE',
