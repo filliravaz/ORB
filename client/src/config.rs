@@ -11,6 +11,8 @@ pub struct HotkeyConfig {
     pub ack_alert: String,
     /// Show/hide the HUD overlay
     pub toggle_hud: String,
+    /// Toggle between the HUD overlay and the settings client UI
+    pub toggle_settings: String,
 }
 
 impl Default for HotkeyConfig {
@@ -20,6 +22,7 @@ impl Default for HotkeyConfig {
             call_for_help: "F10".to_string(),
             ack_alert: "F11".to_string(),
             toggle_hud: "F8".to_string(),
+            toggle_settings: "CTRL+SHIFT+F12".to_string(),
         }
     }
 }

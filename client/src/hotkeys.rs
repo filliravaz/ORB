@@ -8,6 +8,7 @@ pub enum HotkeyAction {
     CallForHelp = 2,
     AckAlert = 3,
     ToggleHud = 4,
+    ToggleSettings = 5,
 }
 
 pub fn spawn_hotkey_listener(
@@ -39,6 +40,7 @@ fn run_win32_hotkeys(cfg: HotkeyConfig, tx: mpsc::UnboundedSender<HotkeyAction>)
         (HotkeyAction::CallForHelp, &cfg.call_for_help),
         (HotkeyAction::AckAlert, &cfg.ack_alert),
         (HotkeyAction::ToggleHud, &cfg.toggle_hud),
+        (HotkeyAction::ToggleSettings, &cfg.toggle_settings),
     ];
 
     for (action, key_str) in bindings {
@@ -68,6 +70,7 @@ fn run_win32_hotkeys(cfg: HotkeyConfig, tx: mpsc::UnboundedSender<HotkeyAction>)
                 2 => Some(HotkeyAction::CallForHelp),
                 3 => Some(HotkeyAction::AckAlert),
                 4 => Some(HotkeyAction::ToggleHud),
+                5 => Some(HotkeyAction::ToggleSettings),
                 _ => None,
             };
             if let Some(act) = action {

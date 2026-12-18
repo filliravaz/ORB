@@ -1,0 +1,133 @@
+pub mod client;
+pub mod overlay;
+pub mod theme;
+
+use eframe::egui;
+use tokio::sync::{mpsc, watch};
+
+use crate::config::ClientConfig;
+use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
+use crate::state::{AppSurface, SharedHudState, now_ms};
+use crate::win32_overlay;
+
+/// The single eframe application. Owns the shared HUD state and dispatches each
+/// frame to whichever [`AppSurface`] is currently active.
+pub struct OrbHudApp {
+    config: ClientConfig,
+    hud_state: SharedHudState,
+    relay_tx: mpsc::Sender<ClientPacket>,
+    passphrase_tx: mpsc::UnboundedSender<String>,
+    egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+    hwnd: Option<isize>,
+    last_click_through: Option<bool>,
+    ctx_sent: bool,
+    last_surface: Option<AppSurface>,
+}
+
+impl OrbHudApp {
+    pub fn new(
+        config: ClientConfig,
+        hud_state: SharedHudState,
+        relay_tx: mpsc::Sender<ClientPacket>,
+        passphrase_tx: mpsc::UnboundedSender<String>,
+        egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+    ) -> Self {
+        Self {
+            config,
+            hud_state,
+            relay_tx,
+            passphrase_tx,
+            egui_ctx_tx,
+            hwnd: None,
+            last_click_through: None,
+            ctx_sent: false,
+            last_surface: None,
+        }
+    }
+
+    pub fn send_comms(
+        &self,
+        kind: AlertKind,
+        message: String,
+        target_alert_id: String,
+        ship_name: String,
+    ) {
+        let pkt = ClientPacket {
+            timestamp_ms: now_ms(),
+            payload: Some(client_packet::Payload::Comms(FleetComms {
+                kind: kind as i32,
+                message,
+                target_alert_id,
+                ship_name,
+            })),
+        };
+        let _ = self.relay_tx.try_send(pkt);
+    }
+}
+
+impl eframe::App for OrbHudApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // (a) Publish the egui context once so background tasks can request repaints.
+        if !self.ctx_sent {
+            let _ = self.egui_ctx_tx.send(Some(ctx.clone()));
+            self.ctx_sent = true;
+        }
+
+        // (b) Capture the Win32 HWND once for style / passthrough tweaks.
+        if self.hwnd.is_none() {
+            self.hwnd = win32_overlay::extract_hwnd(frame);
+        }
+
+        // (c) Which surface is active this frame?
+        let surface = self.hud_state.lock().unwrap().surface;
+
+        // (d) Surface change => resize / re-decorate / retitle the window.
+        if self.last_surface != Some(surface) {
+            match surface {
+                AppSurface::Overlay => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([380.0, 260.0].into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("ORB HUD".to_owned()));
+                }
+                AppSurface::ClientUi => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([720.0, 480.0].into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("ORB — Settings".to_owned()));
+                }
+            }
+            self.last_surface = Some(surface);
+        }
+
+        // (e) Click-through. The settings window always takes input; the overlay
+        // only does while it is both visible and in interactive mode.
+        let (visible, interactive) = {
+            let guard = self.hud_state.lock().unwrap();
+            (guard.visible, guard.interactive)
+        };
+        let click_through = match surface {
+            AppSurface::ClientUi => false,
+            AppSurface::Overlay => !interactive || !visible,
+        };
+        if self.last_click_through != Some(click_through) {
+            if let Some(hwnd) = self.hwnd {
+                win32_overlay::apply_overlay_styles(hwnd, click_through);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(click_through));
+            self.last_click_through = Some(click_through);
+        }
+
+        // (f) Dispatch to the active surface.
+        match surface {
+            AppSurface::Overlay => {
+                if visible {
+                    overlay::show(ctx, self);
+                }
+            }
+            AppSurface::ClientUi => client::show(ctx, self),
+        }
+    }
+}

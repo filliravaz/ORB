@@ -1,11 +1,11 @@
 mod config;
 mod hotkeys;
-mod hud;
 mod proto;
 mod relay_client;
 mod sc_client;
 mod state;
 mod throttler;
+mod ui;
 mod win32_overlay;
 
 use std::sync::{Arc, Mutex};
@@ -15,9 +15,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyAction;
-use crate::hud::OrbHudApp;
+use crate::ui::OrbHudApp;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
-use crate::state::{AlertItem, HudState, SharedHudState, now_ms};
+use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, now_ms};
 use crate::throttler::TelemetryThrottler;
 
 fn main() -> eframe::Result<()> {
@@ -87,6 +87,13 @@ fn main() -> eframe::Result<()> {
                     HotkeyAction::ToggleHud => {
                         let mut guard = hud_state.lock().unwrap();
                         guard.visible = !guard.visible;
+                    }
+                    HotkeyAction::ToggleSettings => {
+                        let mut guard = hud_state.lock().unwrap();
+                        guard.surface = match guard.surface {
+                            AppSurface::Overlay => AppSurface::ClientUi,
+                            AppSurface::ClientUi => AppSurface::Overlay,
+                        };
                     }
                     HotkeyAction::CallForHelp => {
                         let ship = {

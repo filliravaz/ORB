@@ -71,6 +71,16 @@ impl From<FleetAlert> for AlertItem {
     }
 }
 
+/// Which UI surface the single window is currently rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppSurface {
+    /// The transparent, click-through in-game HUD overlay.
+    #[default]
+    Overlay,
+    /// The decorated settings / client window.
+    ClientUi,
+}
+
 pub struct HudState {
     pub sc_status: LinkStatus,
     pub sc_auth_error: Option<String>,
@@ -78,6 +88,7 @@ pub struct HudState {
     pub online_pilots: u32,
     pub interactive: bool,
     pub visible: bool,
+    pub surface: AppSurface,
     pub telemetry: TelemetryView,
     pub alerts: VecDeque<AlertItem>,
     pub last_notice: Option<String>,
@@ -94,6 +105,7 @@ impl Default for HudState {
             online_pilots: 0,
             interactive: false,
             visible: true,
+            surface: AppSurface::default(),
             telemetry: TelemetryView::default(),
             alerts: VecDeque::with_capacity(32),
             last_notice: None,
