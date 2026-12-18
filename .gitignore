@@ -23,3 +23,6 @@ Thumbs.db
 # Map Assets
 map-assets/
 web/public/map-assets/
+
+# Agent workspace / documentation (local only)
+.agents/
