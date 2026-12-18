@@ -1,11 +1,12 @@
 mod config;
 mod hotkeys;
-mod hud;
 mod proto;
 mod relay_client;
 mod sc_client;
 mod state;
 mod throttler;
+mod tray;
+mod ui;
 mod win32_overlay;
 
 use std::sync::{Arc, Mutex};
@@ -15,9 +16,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyAction;
-use crate::hud::OrbHudApp;
+use crate::ui::OrbHudApp;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
-use crate::state::{AlertItem, HudState, SharedHudState, now_ms};
+use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, now_ms};
 use crate::throttler::TelemetryThrottler;
 
 fn main() -> eframe::Result<()> {
@@ -29,7 +30,11 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let config = ClientConfig::load_or_create();
-    let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+    // S13: start on the Client UI surface so a window is visible on launch.
+    let hud_state: SharedHudState = Arc::new(Mutex::new(HudState {
+        surface: AppSurface::ClientUi,
+        ..Default::default()
+    }));
 
     let (relay_tx, relay_rx) = mpsc::channel::<ClientPacket>(128);
     let (passphrase_tx, passphrase_rx) = mpsc::unbounded_channel::<String>();
@@ -88,6 +93,13 @@ fn main() -> eframe::Result<()> {
                         let mut guard = hud_state.lock().unwrap();
                         guard.visible = !guard.visible;
                     }
+                    HotkeyAction::ToggleSettings => {
+                        let mut guard = hud_state.lock().unwrap();
+                        guard.surface = match guard.surface {
+                            AppSurface::Overlay => AppSurface::ClientUi,
+                            AppSurface::ClientUi => AppSurface::Overlay,
+                        };
+                    }
                     HotkeyAction::CallForHelp => {
                         let ship = {
                             let mut guard = hud_state.lock().unwrap();
@@ -145,13 +157,13 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("ORB HUD")
-            .with_inner_size([380.0, 260.0])
+            .with_title("ORB — Settings")
+            .with_inner_size([720.0, 480.0])
             .with_position([24.0, 24.0])
-            .with_decorations(false)
-            .with_transparent(true)
+            .with_decorations(true)
+            .with_transparent(false)
             .with_always_on_top()
-            .with_mouse_passthrough(true)
+            .with_mouse_passthrough(false)
             .with_taskbar(false),
         ..Default::default()
     };
