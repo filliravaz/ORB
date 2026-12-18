@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orb
+      POSTGRES_USER: orb
+      POSTGRES_PASSWORD: orb_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - orb_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orb -d orb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  orb-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=orb;Username=orb;Password=orb_dev_password"
+      Server__HttpPort: "8080"
+      Server__GrpcPort: "5001"
+      Recording__StoragePath: "/app/recordings"
+    ports:
+      - "8080:8080"
+      - "5001:5001"
+    volumes:
+      - orb_recordings:/app/recordings
+
+volumes:
+  orb_pgdata:
+  orb_recordings:

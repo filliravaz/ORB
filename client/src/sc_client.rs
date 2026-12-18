@@ -356,7 +356,7 @@ mod tests {
 
         assert!(matches!(
             pkt.payload,
-            Some(client_packet::Payload::Telemetry(_))
+            Some(client_packet::Payload::Position(_) | client_packet::Payload::Status(_))
         ));
         assert_eq!(hud_state.lock().unwrap().sc_status, LinkStatus::Connected);
 
@@ -415,7 +415,7 @@ mod tests {
 
         assert!(matches!(
             pkt.payload,
-            Some(client_packet::Payload::Telemetry(_))
+            Some(client_packet::Payload::Position(_) | client_packet::Payload::Status(_))
         ));
         assert_eq!(hud_state.lock().unwrap().sc_status, LinkStatus::Connected);
 

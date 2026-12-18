@@ -24,9 +24,10 @@ A lightweight Star Citizen telemetry system split into two parts:
 
 * **Protocols:**
   * *Star Citizen → Client:* Local gRPC (20–30 Hz).
-  * *Client → Remote Server:* Bidirectional gRPC (reusing `tonic`) or WebSocket over TLS, at 5 Hz for position updates, 1 Hz for the rest.
-  * *Remote Server → Browser:* **WebSockets** (browsers do not support native bidirectional gRPC). Payloads can be JSON or binary Protobuf (`ArrayBuffer`).
-* **UI Plan:** A 3D full Star Citizen Universe map (similar to [loot-verse.com/map](https://loot-verse.com/map/?game=live)) for fleet tracking, ship status, crimestat monitoring, and contract/share splitting.
+  * *Client → Remote Server:* Bidirectional gRPC over TLS (`5 Hz` `PositionUpdate` + `1 Hz` `StatusUpdate` + immediate discrete events & fleet comms), authenticated with frontend-issued Bearer relay tokens.
+  * *Remote Server → Browser:* **WebSockets** (`/ws/fleet` live feed and `/ws/recordings/{id}/replay` playback for Admin users) streaming JSON snapshots and deltas.
+* **Stack:** **.NET 10 (ASP.NET Core)** + **PostgreSQL (EF Core)**, pluggable OAuth2 authentication (Discord login + guild role verification by default), and async chunked telemetry recording with background post-session GZip compression.
+* **UI Plan:** A 3D full Star Citizen Universe map (similar to [loot-verse.com/map](https://loot-verse.com/map/?game=live)) for fleet tracking, ship status, crimestat monitoring, replay scrubbing, and contract/share splitting.
 
 ---
 
@@ -37,7 +38,7 @@ ORB/
 ├── assets/         # Brand logos & icons (all rights reserved)
 ├── proto/          # .proto definitions (client <-> server)
 ├── client/         # Rust desktop app (tonic + egui) -> Release .exe
-├── server/         # Go backend / WebSocket / DB -> Go / Docker
+├── server/         # .NET 10 backend (gRPC TLS / WebSockets / PostgreSQL / Recording) -> Docker
 └── web/            # Fleetview dashboard -> Docker / Static
 ```
 

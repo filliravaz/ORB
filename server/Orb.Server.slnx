@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Orb.Server/Orb.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Orb.Server.Tests/Orb.Server.Tests.csproj" />
+  </Folder>
+</Solution>

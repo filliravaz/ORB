@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package orb.relay.v1;
 
-option go_package = "github.com/orb/server/gen/orb/relay/v1;relayv1";
+option csharp_namespace = "Orb.Server.Protos.Relay.V1";
 
 enum AlertKind {
   ALERT_KIND_UNSPECIFIED = 0;
@@ -26,33 +26,129 @@ enum DiscreteEventKind {
   DISCRETE_EVENT_KIND_CONTRACT_UPDATED = 9;
 }
 
-// Continuous telemetry snapshot (5 Hz fast fields + 1 Hz slow fields).
-message TelemetrySnapshot {
+enum AmmoLevel {
+  AMMO_LEVEL_UNSPECIFIED = 0;
+  AMMO_LEVEL_FULL = 1;
+  AMMO_LEVEL_MEDIUM = 2;
+  AMMO_LEVEL_LOW = 3;
+  AMMO_LEVEL_BINGO = 4;
+  AMMO_LEVEL_EMPTY = 5;
+}
+
+enum AnnunciatorLevel {
+  ANNUNCIATOR_LEVEL_UNSPECIFIED = 0;
+  ANNUNCIATOR_LEVEL_NOMINAL = 1;
+  ANNUNCIATOR_LEVEL_OFF = 2;
+  ANNUNCIATOR_LEVEL_MINOR_FLASHING = 3;
+  ANNUNCIATOR_LEVEL_MINOR_ON = 4;
+  ANNUNCIATOR_LEVEL_MAJOR_FLASHING = 5;
+  ANNUNCIATOR_LEVEL_MAJOR_ON = 6;
+}
+
+enum InjurySeverity {
+  INJURY_SEVERITY_NONE = 0;
+  INJURY_SEVERITY_TIER_3 = 1; // Minor
+  INJURY_SEVERITY_TIER_2 = 2; // Moderate
+  INJURY_SEVERITY_TIER_1 = 3; // Severe
+}
+
+message Vec3 {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+message Direction3 {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+  float heading_deg = 4;
+  float pitch_deg = 5;
+  float roll_deg = 6;
+}
+
+// Fast-changing spatial telemetry sent at 5 Hz.
+message PositionUpdate {
   string callsign = 1;
-
-  // Fast-changing flight & combat metrics (5 Hz)
-  string master_mode = 2;
-  float speed = 3;
-  float heading = 4;
+  Vec3 coords = 2;
+  string reference_frame = 3;
+  Direction3 aim_direction = 4;
   float altitude = 5;
-  float health = 6;
-  float shield_level = 7;
-  repeated float shield_faces = 8;
-  bool is_landed = 9;
-  bool qdrv_spooled = 10;
+  float radar_altitude = 6;
+  float speed = 7;
+  bool is_landed = 8;
+}
 
-  // Slower-changing ship & actor state (1 Hz)
-  string ship_name = 11;
-  string ship_class = 12;
-  string locomotion = 13;
-  string crew_role = 14;
-  float hydrogen_fuel = 15;
-  float quantum_fuel = 16;
-  int64 uec_balance = 17;
-  float actor_health = 18;
-  float actor_oxygen = 19;
+message ActorHealthState {
+  float health = 1; // 0..100
+  float oxygen = 2; // 0..100
+  InjurySeverity head = 3;
+  InjurySeverity torso = 4;
+  InjurySeverity left_arm = 5;
+  InjurySeverity right_arm = 6;
+  InjurySeverity left_leg = 7;
+  InjurySeverity right_leg = 8;
+}
 
-  // Extensible key/value bag for newer SC telemetry fields not yet in sc.game.telemetry.v1
+message ShipHealthState {
+  float hull = 1;         // 0..100
+  float armor = 2;        // 0..100
+  float shield_level = 3; // 0..100 overall
+  repeated float shield_faces = 4;
+}
+
+message AnnunciatorStates {
+  bool radar_lock = 1;
+  bool missile_lock = 2;
+  bool missile_incoming = 3;
+  AnnunciatorLevel pwr = 4;
+  AnnunciatorLevel wpn = 5;
+  AnnunciatorLevel thr = 6;
+  AnnunciatorLevel shld = 7;
+  AnnunciatorLevel cool = 8;
+  AnnunciatorLevel qdrv = 9;
+  AnnunciatorLevel radr = 10;
+  AnnunciatorLevel prox = 11;
+  AnnunciatorLevel hit = 12;
+  AnnunciatorLevel misl = 13;
+}
+
+message AmmoState {
+  AmmoLevel overall = 1;
+  AmmoLevel guns = 2;
+  AmmoLevel missiles = 3;
+  AmmoLevel torpedoes = 4;
+  AmmoLevel bombs = 5;
+  uint32 decoy_count = 6;
+  uint32 noise_count = 7;
+}
+
+message FuelState {
+  float hydrogen = 1;
+  float quantum = 2;
+  float boost_reserves = 3;
+}
+
+// Slower-changing ship, actor, combat, and resource telemetry sent at 1 Hz.
+message StatusUpdate {
+  string callsign = 1;
+  string ship_name = 2;
+  string ship_class = 3;
+  string master_mode = 4;
+  bool qdrv_spooled = 5;
+  string locomotion = 6;
+  string crew_role = 7;
+  uint32 crime_stat = 8;
+  string location = 9;
+  int64 uec_balance = 10;
+
+  ActorHealthState actor_health = 11;
+  ShipHealthState ship_health = 12;
+  AnnunciatorStates annunciators = 13;
+  AmmoState ammo = 14;
+  FuelState fuel = 15;
+
+  // Extensible key/value bag for contracts, QT ETA, and future SC telemetry fields.
   map<string, string> extra = 30;
 }
 
@@ -73,9 +169,10 @@ message FleetComms {
 message ClientPacket {
   uint64 timestamp_ms = 1;
   oneof payload {
-    TelemetrySnapshot telemetry = 2;
-    DiscreteEvent event = 3;
-    FleetComms comms = 4;
+    PositionUpdate position = 2;
+    StatusUpdate status = 3;
+    DiscreteEvent event = 4;
+    FleetComms comms = 5;
   }
 }
 

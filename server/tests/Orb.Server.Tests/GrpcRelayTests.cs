@@ -1,0 +1,191 @@
+using System.Threading.Channels;
+using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
+using Orb.Server.Auth;
+using Orb.Server.Data.Entities;
+using Orb.Server.Grpc;
+using Orb.Server.Protos.Relay.V1;
+using Orb.Server.State;
+using Xunit;
+
+namespace Orb.Server.Tests;
+
+public sealed class GrpcRelayTests
+{
+    [Fact]
+    public async Task RelayAuthInterceptor_RejectsMissingAndInvalidBearerToken()
+    {
+        var interceptor = new RelayAuthInterceptor(new FakeTokenService(null), NullLogger<RelayAuthInterceptor>.Instance);
+        var reqStream = new TestAsyncStreamReader<ClientPacket>(Channel.CreateUnbounded<ClientPacket>().Reader);
+        var respStream = new TestServerStreamWriter<ServerPacket>();
+
+        // Missing header
+        var missingCtx = new TestServerCallContext(new Metadata());
+        var ex1 = await Assert.ThrowsAsync<RpcException>(() =>
+            interceptor.DuplexStreamingServerHandler(reqStream, respStream, missingCtx, (_, _, _) => Task.CompletedTask));
+        Assert.Equal(StatusCode.Unauthenticated, ex1.StatusCode);
+
+        // Invalid token
+        var invalidCtx = new TestServerCallContext(new Metadata { { "authorization", "Bearer orb_live_bad" } });
+        var ex2 = await Assert.ThrowsAsync<RpcException>(() =>
+            interceptor.DuplexStreamingServerHandler(reqStream, respStream, invalidCtx, (_, _, _) => Task.CompletedTask));
+        Assert.Equal(StatusCode.Unauthenticated, ex2.StatusCode);
+    }
+
+    [Fact]
+    public async Task StreamRelay_IngestsPositionAndStatus_AndOldStreamDoesNotEvictReconnect()
+    {
+        var stateStore = new FleetStateStore();
+        var broadcaster = new FleetBroadcaster();
+        var service = new RelayGrpcService(stateStore, broadcaster, NullLogger<RelayGrpcService>.Instance);
+
+        var (subId, adminReader) = broadcaster.SubscribeAdminWebSocket();
+        var userId = Guid.NewGuid();
+        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+
+        // First stream connects
+        var ch1 = Channel.CreateUnbounded<ClientPacket>();
+        var ctx1 = new TestServerCallContext(new Metadata());
+        ctx1.UserState[RelayAuthInterceptor.ValidatedTokenKey] = auth;
+        var stream1Task = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(ch1.Reader),
+            new TestServerStreamWriter<ServerPacket>(),
+            ctx1);
+
+        // Wait until stream 1 registers
+        await ch1.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 1000,
+            Position = new PositionUpdate
+            {
+                Callsign = "Maverick",
+                Coords = new Vec3 { X = 10, Y = 20, Z = 30 },
+                Altitude = 1500,
+                Speed = 240
+            }
+        });
+
+        // Second stream for the SAME user reconnects (this cancels stream 1)
+        var ch2 = Channel.CreateUnbounded<ClientPacket>();
+        var ctx2 = new TestServerCallContext(new Metadata());
+        ctx2.UserState[RelayAuthInterceptor.ValidatedTokenKey] = auth;
+        var stream2Task = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(ch2.Reader),
+            new TestServerStreamWriter<ServerPacket>(),
+            ctx2);
+
+        // Stream 1 finishes its finally block
+        await stream1Task;
+
+        // Pilot must STILL be online in FleetStateStore and accept updates on stream 2
+        Assert.Equal(1, stateStore.OnlinePilotCount);
+
+        await ch2.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 2000,
+            Position = new PositionUpdate
+            {
+                Callsign = "Maverick",
+                Coords = new Vec3 { X = 100, Y = 200, Z = 300 },
+                Altitude = 2000,
+                Speed = 300
+            }
+        });
+        await ch2.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 2001,
+            Status = new StatusUpdate
+            {
+                Callsign = "Maverick",
+                ShipName = "Gladius",
+                ShipClass = "AEGS_Gladius",
+                ShipHealth = new ShipHealthState { Hull = 95, Armor = 80, ShieldLevel = 100 },
+                Ammo = new AmmoState { Overall = AmmoLevel.Medium, DecoyCount = 10, NoiseCount = 3 },
+                Fuel = new FuelState { Hydrogen = 0.9f, Quantum = 0.7f }
+            }
+        });
+
+        // Verify snapshot reflects stream 2 updates while stream 2 is still open
+        await Task.Delay(50);
+        var snapshot = stateStore.CreateSnapshot();
+        var pilot = Assert.Single(snapshot.Pilots);
+        Assert.Equal("Maverick", pilot.Callsign);
+        Assert.NotNull(pilot.Position);
+        Assert.Equal(300f, pilot.Position!.Speed);
+        Assert.NotNull(pilot.Status);
+        Assert.Equal("Gladius", pilot.Status!.ShipName);
+        Assert.Equal("Medium", pilot.Status.Ammo?.Overall);
+
+        // Close stream 2 cleanly and verify pilot goes offline
+        ch2.Writer.Complete();
+        await stream2Task;
+        Assert.Equal(0, stateStore.OnlinePilotCount);
+
+        // Admin subscriber received position & status JSON frames
+        var received = new List<string>();
+        while (adminReader.TryRead(out var msg))
+        {
+            received.Add(msg);
+        }
+        Assert.Contains(received, m => m.Contains("\"type\":\"position\""));
+        Assert.Contains(received, m => m.Contains("\"type\":\"status\""));
+
+        broadcaster.UnsubscribeAdminWebSocket(subId);
+    }
+
+    private sealed class FakeTokenService(ValidatedRelayToken? result) : ITokenService
+    {
+        public Task<CreatedRelayToken> CreateTokenAsync(Guid userId, string label, DateTimeOffset? expiresAt = null, CancellationToken ct = default) =>
+            throw new NotImplementedException();
+        public Task<IReadOnlyList<RelayTokenSummary>> ListUserTokensAsync(Guid userId, CancellationToken ct = default) =>
+            throw new NotImplementedException();
+        public Task<bool> RevokeTokenAsync(Guid userId, Guid tokenId, CancellationToken ct = default) =>
+            throw new NotImplementedException();
+        public Task<ValidatedRelayToken?> ValidateBearerTokenAsync(string rawToken, CancellationToken ct = default) =>
+            Task.FromResult(result);
+        public string IssueWsTicket(Guid userId, string callsign, UserRole role) => string.Empty;
+        public ValidatedRelayToken? ConsumeWsTicket(string ticket) => null;
+    }
+
+    private sealed class TestAsyncStreamReader<T>(ChannelReader<T> reader) : IAsyncStreamReader<T>
+    {
+        public T Current { get; private set; } = default!;
+
+        public async Task<bool> MoveNext(CancellationToken cancellationToken)
+        {
+            if (await reader.WaitToReadAsync(cancellationToken) && reader.TryRead(out var item))
+            {
+                Current = item;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    private sealed class TestServerStreamWriter<T> : IServerStreamWriter<T>
+    {
+        public WriteOptions? WriteOptions { get; set; }
+        public Task WriteAsync(T message) => Task.CompletedTask;
+    }
+
+    private sealed class TestServerCallContext(Metadata requestHeaders) : ServerCallContext
+    {
+        private readonly Dictionary<object, object> _userState = new();
+
+        protected override string MethodCore => "/orb.relay.v1.RelayService/StreamRelay";
+        protected override string HostCore => "localhost";
+        protected override string PeerCore => "127.0.0.1";
+        protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(5);
+        protected override Metadata RequestHeadersCore => requestHeaders;
+        protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+        protected override Metadata ResponseTrailersCore { get; } = new();
+        protected override Status StatusCore { get; set; }
+        protected override WriteOptions? WriteOptionsCore { get; set; }
+        protected override AuthContext AuthContextCore => new("test", new Dictionary<string, List<AuthProperty>>());
+        protected override IDictionary<object, object> UserStateCore => _userState;
+
+        protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) =>
+            throw new NotImplementedException();
+        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+    }
+}

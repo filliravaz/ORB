@@ -1,12 +1,24 @@
-FROM golang:1.23-alpine AS builder
-WORKDIR /app
-COPY go.mod ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /orb-server .
+# Build from repository root:
+#   docker build -f server/Dockerfile -t orb-server .
 
-FROM alpine:latest
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY proto/ proto/
+COPY server/src/Orb.Server/Orb.Server.csproj server/src/Orb.Server/
+RUN dotnet restore server/src/Orb.Server/Orb.Server.csproj
+
+COPY server/src/Orb.Server/ server/src/Orb.Server/
+RUN dotnet publish server/src/Orb.Server/Orb.Server.csproj -c Release -o /app/publish /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
-COPY --from=builder /orb-server /app/orb-server
-EXPOSE 8080
-CMD ["/app/orb-server"]
+
+COPY --from=build /app/publish .
+RUN mkdir -p /app/recordings
+
+ENV ASPNETCORE_ENVIRONMENT=Production
+ENV Recording__StoragePath=/app/recordings
+
+EXPOSE 8080 5001
+ENTRYPOINT ["dotnet", "Orb.Server.dll"]

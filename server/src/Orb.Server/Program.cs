@@ -1,0 +1,159 @@
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.EntityFrameworkCore;
+using Orb.Server.Auth;
+using Orb.Server.Configuration;
+using Orb.Server.Data;
+using Orb.Server.Data.Entities;
+using Orb.Server.Grpc;
+using Orb.Server.Recording;
+using Orb.Server.State;
+using Orb.Server.WebSockets;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Bind strongly-typed configuration
+var serverOptions = builder.Configuration.GetSection(ServerOptions.SectionName).Get<ServerOptions>() ?? new ServerOptions();
+builder.Services.Configure<ServerOptions>(builder.Configuration.GetSection(ServerOptions.SectionName));
+builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
+builder.Services.Configure<RecordingOptions>(builder.Configuration.GetSection(RecordingOptions.SectionName));
+
+// Configure Kestrel: HTTP/1.1+2 for REST & WebSockets, dedicated HTTP/2 + TLS port for gRPC
+builder.WebHost.ConfigureKestrel((context, kestrel) =>
+{
+    kestrel.ListenAnyIP(serverOptions.HttpPort, listen =>
+    {
+        listen.Protocols = HttpProtocols.Http1AndHttp2;
+    });
+
+    kestrel.ListenAnyIP(serverOptions.GrpcPort, listen =>
+    {
+        listen.Protocols = HttpProtocols.Http2;
+
+        if (!string.IsNullOrWhiteSpace(serverOptions.TlsCertificatePath)
+            && File.Exists(serverOptions.TlsCertificatePath))
+        {
+            listen.UseHttps(serverOptions.TlsCertificatePath, serverOptions.TlsCertificatePassword);
+        }
+        else if (serverOptions.UseDevCertificateForGrpc && context.HostingEnvironment.IsDevelopment())
+        {
+            listen.UseHttps();
+        }
+        else if (!context.HostingEnvironment.IsDevelopment() && !serverOptions.AllowPlaintextGrpcBehindProxy)
+        {
+            throw new InvalidOperationException(
+                "Server:TlsCertificatePath must point to a valid TLS certificate in Production (or set Server:AllowPlaintextGrpcBehindProxy=true).");
+        }
+    });
+});
+
+// Database (PostgreSQL via EF Core)
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+builder.Services.AddDbContext<OrbDbContext>(options =>
+{
+    options.UseNpgsql(connectionString);
+});
+
+// Caching, Auth & CORS
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<IExternalAuthProvider, DiscordAuthProvider>();
+builder.Services.AddSingleton<ITokenService, TokenService>();
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "orb.session";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+        options.Events.OnRedirectToLogin = ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("VerifiedUser", policy => policy
+        .RequireAuthenticatedUser()
+        .RequireClaim("orb:verified", "true"))
+    .AddPolicy("AdminOnly", policy => policy
+        .RequireAuthenticatedUser()
+        .RequireRole(nameof(UserRole.Admin)));
+
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(serverOptions.AllowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials();
+    });
+});
+
+// Fleet state, gRPC, and async telemetry recording
+builder.Services.AddSingleton<FleetStateStore>();
+builder.Services.AddSingleton<FleetBroadcaster>();
+builder.Services.AddSingleton<RelayAuthInterceptor>();
+builder.Services.AddSingleton<RecordingStore>();
+builder.Services.AddSingleton<TelemetryRecorderService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryRecorderService>());
+
+builder.Services.AddGrpc(options =>
+{
+    options.Interceptors.Add<RelayAuthInterceptor>();
+});
+
+var app = builder.Build();
+
+// Ensure PostgreSQL schema is created/migrated on startup when using Npgsql
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+    if (db.Database.IsRelational())
+    {
+        try
+        {
+            db.Database.EnsureCreated();
+        }
+        catch (Exception ex)
+        {
+            app.Logger.LogWarning(ex, "Could not connect to PostgreSQL on startup to ensure schema.");
+        }
+    }
+}
+
+app.UseCors();
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(20)
+});
+app.UseAuthentication();
+app.UseAuthorization();
+
+// Health check
+app.MapGet("/health", (FleetStateStore state, TelemetryRecorderService recorder) => Results.Ok(new
+{
+    status = "ok",
+    onlinePilots = state.OnlinePilotCount,
+    recordingActive = recorder.GetActiveRecording() is not null
+}));
+
+// Endpoints
+app.MapGrpcService<RelayGrpcService>();
+app.MapAuthEndpoints();
+app.MapAdminWebSocket();
+app.MapRecordingEndpoints();
+app.MapReplayWebSocket();
+
+app.Run();
+
+public partial class Program;

@@ -1,0 +1,117 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Orb.Server.Configuration;
+using Orb.Server.Data;
+using Orb.Server.Data.Entities;
+using Orb.Server.Recording;
+using Orb.Server.State;
+using Orb.Server.WebSockets;
+using Xunit;
+
+namespace Orb.Server.Tests;
+
+public sealed class FleetAndRecordingTests
+{
+    [Fact]
+    public async Task AsyncRecorder_WritesRawChunks_AndCompressesAfterStop()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"orb_rec_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var dbName = $"orb_rec_{Guid.NewGuid():N}";
+            var services = new ServiceCollection();
+            services.AddDbContext<OrbDbContext>(opt => opt.UseInMemoryDatabase(dbName));
+            using var sp = services.BuildServiceProvider();
+
+            var recOptions = Options.Create(new RecordingOptions
+            {
+                StoragePath = tempDir,
+                ChunkDurationSeconds = 1,
+                LowDiskSpaceCompressThresholdBytes = 1, // ensure raw writes in normal test
+                MinFreeDiskSpaceBytes = 1
+            });
+
+            var stateStore = new FleetStateStore();
+            var broadcaster = new FleetBroadcaster();
+            var store = new RecordingStore(recOptions, NullLogger<RecordingStore>.Instance);
+            var recorder = new TelemetryRecorderService(
+                stateStore,
+                broadcaster,
+                store,
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                recOptions,
+                NullLogger<TelemetryRecorderService>.Instance);
+
+            var pilotId = Guid.NewGuid().ToString();
+            var startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            stateStore.UpsertPilotConnected(pilotId, "Ghost-2", Guid.NewGuid(), startMs);
+
+            var session = await recorder.StartRecordingAsync("Test Op", null);
+            Assert.Equal(RecordingStatus.Recording, session.Status);
+
+            // Emit 5 Hz position + 1 Hz status frames spanning > 1s so multiple chunks are written
+            for (int i = 0; i < 8; i++)
+            {
+                var ts = startMs + (i * 200);
+                var pos = new PositionDto("Ghost-2", new Vec3Dto(i * 10, 0, 500), "Stanton", new Direction3Dto(1, 0, 0, 90, 0, 0), 500, 120, 210, false);
+                stateStore.UpdatePosition(pilotId, pos, ts);
+                broadcaster.BroadcastToAdmins(new WsEnvelope("position", ts, pilotId, pos));
+            }
+
+            var status = new StatusDto(
+                "Ghost-2", "F7A Hornet", "ANVL_Hornet_F7A", "SCM", false, "SEATED", "PILOT", 0, "Stanton > Crusader", 50000,
+                new ActorHealthDto(100, 100, "None", "None", "None", "None", "None", "None"),
+                new ShipHealthDto(92, 85, 78, [80, 76]),
+                new AnnunciatorsDto(true, false, true, "Nominal", "Nominal", "Nominal", "MinorOn", "Nominal", "Off", "MajorFlashing", "Nominal", "Nominal", "MajorFlashing"),
+                new AmmoDto("Medium", "Medium", "Low", "Unspecified", "Unspecified", 12, 4),
+                new FuelDto(0.84f, 0.65f, 1.0f),
+                null);
+            stateStore.UpdateStatus(pilotId, status, startMs + 1000);
+            broadcaster.BroadcastToAdmins(new WsEnvelope("status", startMs + 1000, pilotId, status));
+
+            var stopped = await recorder.StopRecordingAsync(session.Id);
+            Assert.NotNull(stopped);
+            Assert.Equal(RecordingStatus.Finalizing, stopped!.Status);
+            Assert.True(stopped.FrameCount >= 9);
+
+            // Read raw chunks before compression
+            var rawIndex = await store.ReadIndexAsync(session.Id);
+            Assert.NotNull(rawIndex);
+            Assert.True(rawIndex!.Chunks.Count >= 1);
+            Assert.All(rawIndex.Chunks, c => Assert.False(c.Compressed));
+
+            // Run post-session compression
+            var compressedSize = await store.CompressSessionChunksAsync(session.Id);
+            Assert.True(compressedSize > 0);
+
+            var gzIndex = await store.ReadIndexAsync(session.Id);
+            Assert.NotNull(gzIndex);
+            Assert.All(gzIndex!.Chunks, c => Assert.True(c.Compressed));
+
+            // Verify lines can be read back transparently from compressed chunks (including opening snapshot)
+            var readLines = new List<RecordedLine>();
+            foreach (var chunk in gzIndex.Chunks)
+            {
+                await foreach (var line in store.ReadChunkLinesAsync(session.Id, chunk))
+                {
+                    readLines.Add(line);
+                }
+            }
+
+            Assert.Contains(readLines, l => l.Json.Contains("\"type\":\"snapshot\""));
+            Assert.Contains(readLines, l => l.Json.Contains("\"type\":\"position\""));
+            Assert.Contains(readLines, l => l.Json.Contains("\"type\":\"status\""));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+}

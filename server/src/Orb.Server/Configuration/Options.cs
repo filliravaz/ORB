@@ -1,0 +1,44 @@
+namespace Orb.Server.Configuration;
+
+public sealed class ServerOptions
+{
+    public const string SectionName = "Server";
+
+    public int HttpPort { get; set; } = 8080;
+    public int GrpcPort { get; set; } = 5001;
+    public string? TlsCertificatePath { get; set; }
+    public string? TlsCertificatePassword { get; set; }
+    public bool UseDevCertificateForGrpc { get; set; } = false;
+    public bool AllowPlaintextGrpcBehindProxy { get; set; } = false;
+    public string[] AllowedOrigins { get; set; } = ["http://localhost:5173"];
+}
+
+public sealed class AuthOptions
+{
+    public const string SectionName = "Auth";
+
+    public string FrontendBaseUrl { get; set; } = "http://localhost:5173";
+    public int TokenCacheSeconds { get; set; } = 60;
+    public DiscordAuthOptions Discord { get; set; } = new();
+}
+
+public sealed class DiscordAuthOptions
+{
+    public string ClientId { get; set; } = string.Empty;
+    public string ClientSecret { get; set; } = string.Empty;
+    public string RedirectUri { get; set; } = "http://localhost:8080/api/auth/callback/discord";
+    public string GuildId { get; set; } = string.Empty;
+    public string VerifiedRoleId { get; set; } = string.Empty;
+    public string AdminRoleId { get; set; } = string.Empty;
+}
+
+public sealed class RecordingOptions
+{
+    public const string SectionName = "Recording";
+
+    public string StoragePath { get; set; } = "./recordings";
+    public int ChunkDurationSeconds { get; set; } = 10;
+    public long LowDiskSpaceCompressThresholdBytes { get; set; } = 2L * 1024 * 1024 * 1024; // 2 GiB
+    public long MinFreeDiskSpaceBytes { get; set; } = 512L * 1024 * 1024; // 512 MiB
+    public int ChannelCapacity { get; set; } = 16384;
+}

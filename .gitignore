@@ -7,8 +7,11 @@
 .env
 .env.*
 
-# Go / Server
+# .NET / Server
 /server/bin/
+/server/**/bin/
+/server/**/obj/
+/server/recordings/
 *.exe
 
 # OS / Editors
