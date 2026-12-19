@@ -11,7 +11,7 @@ mod tray;
 mod ui;
 mod win32_overlay;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use eframe::egui;
 use tokio::sync::{mpsc, watch};
@@ -21,8 +21,10 @@ use crate::hotkeys::HotkeyAction;
 use crate::store::Store;
 use crate::ui::theme;
 use crate::ui::OrbHudApp;
-use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
-use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, now_ms};
+use crate::proto::orb::relay::v1::{
+    AlertKind, ClientPacket, FleetComms, TelemetryProfile, client_packet,
+};
+use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, SharedTelemetryProfile, now_ms};
 use crate::throttler::TelemetryThrottler;
 
 fn main() -> eframe::Result<()> {
@@ -51,6 +53,13 @@ fn main() -> eframe::Result<()> {
     }
     let config = ClientConfig::bootstrap(&store.lock().unwrap());
 
+    // S8: the live telemetry profile. Seeded with the local default + the
+    // bootstrap callsign; the relay loop overwrites it as the server pushes
+    // profiles, and the throttler / UI / hotkeys all read from this one Arc.
+    let mut prof = TelemetryProfile::client_default();
+    prof.callsign = config.callsign.clone();
+    let profile: SharedTelemetryProfile = Arc::new(RwLock::new(prof));
+
     // S13: start on the Client UI surface so a window is visible on launch.
     let hud_state: SharedHudState = Arc::new(Mutex::new(HudState {
         surface: AppSurface::ClientUi,
@@ -76,7 +85,7 @@ fn main() -> eframe::Result<()> {
     // 1. Spawn local Star Citizen gRPC reader + 5 Hz / 1 Hz throttler
     {
         let throttler = TelemetryThrottler::new(
-            config.callsign.clone(),
+            Arc::clone(&profile),
             Arc::clone(&hud_state),
             relay_tx.clone(),
         );
@@ -95,6 +104,7 @@ fn main() -> eframe::Result<()> {
     rt.spawn(relay_client::run_relay_loop(
         config.clone(),
         Arc::clone(&hud_state),
+        Arc::clone(&profile),
         relay_rx,
         egui_ctx_rx.clone(),
         relay_token_rx,
@@ -106,7 +116,7 @@ fn main() -> eframe::Result<()> {
         let hud_state = Arc::clone(&hud_state);
         let relay_tx = relay_tx.clone();
         let egui_ctx_rx = egui_ctx_rx.clone();
-        let callsign = config.callsign.clone();
+        let profile = Arc::clone(&profile);
         rt.spawn(async move {
             while let Some(action) = hotkey_rx.recv().await {
                 let ts = now_ms();
@@ -138,7 +148,7 @@ fn main() -> eframe::Result<()> {
                             let ship = guard.telemetry.ship_name.clone();
                             guard.push_alert(AlertItem {
                                 alert_id: format!("local-{ts}"),
-                                sender: callsign.clone(),
+                                sender: profile.read().unwrap().callsign.clone(),
                                 kind: AlertKind::Help,
                                 message: i18n::t("common.comms_help").to_string(),
                                 acked_by: Vec::new(),
@@ -146,17 +156,21 @@ fn main() -> eframe::Result<()> {
                             });
                             ship
                         };
-                        let _ = relay_tx.try_send(ClientPacket {
-                            timestamp_ms: ts,
-                            payload: Some(client_packet::Payload::Comms(FleetComms {
-                                kind: AlertKind::Help as i32,
-                                message: i18n::t("common.comms_help").to_string(),
-                                target_alert_id: String::new(),
-                                ship_name: ship,
-                            })),
-                        });
+                        // COMMS is a telemetry category: skip the relay send when blacklisted.
+                        if !profile.read().unwrap().is_comms_disabled() {
+                            let _ = relay_tx.try_send(ClientPacket {
+                                timestamp_ms: ts,
+                                payload: Some(client_packet::Payload::Comms(FleetComms {
+                                    kind: AlertKind::Help as i32,
+                                    message: i18n::t("common.comms_help").to_string(),
+                                    target_alert_id: String::new(),
+                                    ship_name: ship,
+                                })),
+                            });
+                        }
                     }
                     HotkeyAction::AckAlert => {
+                        let callsign = profile.read().unwrap().callsign.clone();
                         let maybe_ack = {
                             let mut guard = hud_state.lock().unwrap();
                             if let Some(alert_id) = guard.latest_unacked_alert_id(&callsign) {
@@ -166,7 +180,10 @@ fn main() -> eframe::Result<()> {
                                 None
                             }
                         };
-                        if let Some((alert_id, ship)) = maybe_ack {
+                        // COMMS is a telemetry category: skip the relay send when blacklisted.
+                        if let Some((alert_id, ship)) = maybe_ack
+                            && !profile.read().unwrap().is_comms_disabled()
+                        {
                             let _ = relay_tx.try_send(ClientPacket {
                                 timestamp_ms: ts,
                                 payload: Some(client_packet::Payload::Comms(FleetComms {
@@ -212,6 +229,7 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(OrbHudApp::new(
                 config,
                 hud_state,
+                profile,
                 relay_tx,
                 passphrase_tx,
                 egui_ctx_tx,

@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyHandle;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
-use crate::state::{AppSurface, SharedHudState, now_ms};
+use crate::state::{AppSurface, SharedHudState, SharedTelemetryProfile, now_ms};
 use crate::store::Store;
 use crate::store::settings;
 use crate::store::settings::{OverlayGroup, OVERLAY_MIN_H, OVERLAY_MIN_W};
@@ -23,6 +23,8 @@ use crate::win32_overlay;
 pub struct OrbHudApp {
     pub config: ClientConfig,
     pub hud_state: SharedHudState,
+    /// Server-authored telemetry profile (rates, blacklist, callsign).
+    pub profile: SharedTelemetryProfile,
     pub store: Arc<Mutex<Store>>,
     pub hotkeys: HotkeyHandle,
     pub ui: client::ClientUiState,
@@ -52,6 +54,7 @@ impl OrbHudApp {
     pub fn new(
         config: ClientConfig,
         hud_state: SharedHudState,
+        profile: SharedTelemetryProfile,
         relay_tx: mpsc::Sender<ClientPacket>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
@@ -81,6 +84,7 @@ impl OrbHudApp {
         Self {
             config,
             hud_state,
+            profile,
             store,
             hotkeys,
             relay_tx,
@@ -107,6 +111,11 @@ impl OrbHudApp {
         target_alert_id: String,
         ship_name: String,
     ) {
+        // COMMS is a telemetry category: when blacklisted, fleet comms are not
+        // sent at all (enforced here and in the hotkey task, not the throttler).
+        if self.profile.read().unwrap().is_comms_disabled() {
+            return;
+        }
         let pkt = ClientPacket {
             timestamp_ms: now_ms(),
             payload: Some(client_packet::Payload::Comms(FleetComms {

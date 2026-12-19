@@ -153,10 +153,10 @@ pub async fn run_sc_telemetry_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::orb::relay::v1::{ClientPacket, client_packet};
+    use crate::proto::orb::relay::v1::{ClientPacket, TelemetryProfile, client_packet};
     use crate::state::HudState;
     use sc_telemetry_mock::{MockServer, sample_frames};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, RwLock};
     use std::time::Duration;
 
     #[tokio::test]
@@ -173,7 +173,7 @@ mod tests {
         let (pass_tx, pass_rx) = mpsc::unbounded_channel();
 
         let throttler = TelemetryThrottler::new(
-            "TestPilot".to_string(),
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
             Arc::clone(&hud_state),
             relay_tx,
         );
@@ -217,7 +217,7 @@ mod tests {
         let (pass_tx, pass_rx) = mpsc::unbounded_channel();
 
         let throttler = TelemetryThrottler::new(
-            "TestPilot".to_string(),
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
             Arc::clone(&hud_state),
             relay_tx,
         );
