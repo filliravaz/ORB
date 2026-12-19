@@ -661,7 +661,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     }
                     if btn(ui, "Record", false) {
                         // Toggle this row's capture; only one row captures at a time.
-                        app.ui.capture = if capturing { None } else { Some(idx) };
+                        set_capture(app, if capturing { None } else { Some(idx) });
                     }
                 });
             }
@@ -903,6 +903,13 @@ fn format_combo(modifiers: &egui::Modifiers, key: &str) -> String {
     s
 }
 
+/// Enter/leave capture mode for binding row `idx` (None = not capturing) and
+/// mute/unmute the global hotkey listener so the captured press isn't swallowed.
+fn set_capture(app: &mut OrbHudApp, idx: Option<usize>) {
+    app.ui.capture = idx;
+    app.hotkeys.set_muted(idx.is_some());
+}
+
 /// If a binding is in capture mode, consume the next key press and store it as
 /// that row's new binding. Esc (or clicking Record again) cancels. Modifier
 /// keys never emit `Event::Key` in egui, so the first press event is the real
@@ -930,13 +937,21 @@ fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
     };
 
     if key == egui::Key::Escape {
-        app.ui.capture = None;
+        set_capture(app, None);
         return;
     }
     if let Some(key_str) = egui_key_to_binding(key) {
-        app.ui.hotkeys[idx] = format_combo(&modifiers, &key_str);
-        app.ui.capture = None;
+        let combo = format_combo(&modifiers, &key_str);
+        app.ui.hotkeys[idx] = combo.clone();
+        set_capture(app, None);
         app.ui.hotkey_saved = false;
+        let actions = [HotkeyAction::ToggleHud, HotkeyAction::ToggleInteract,
+                       HotkeyAction::CallForHelp, HotkeyAction::AckAlert, HotkeyAction::ToggleSettings];
+        let bindings = [(actions[0], app.ui.hotkeys[0].as_str()), (actions[1], app.ui.hotkeys[1].as_str()),
+                        (actions[2], app.ui.hotkeys[2].as_str()), (actions[3], app.ui.hotkeys[3].as_str()),
+                        (actions[4], app.ui.hotkeys[4].as_str())];
+        app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx)
+            .map(|other| format!("'{combo}' is already used by {} — pick a different key for {}", other.label(), actions[idx].label()));
     }
 }
 

@@ -117,15 +117,36 @@ pub fn validate(bindings: &[(HotkeyAction, &str)]) -> Result<(), String> {
     Ok(())
 }
 
+/// If `captured` parses and equals another entry's parsed spec, return that
+/// entry's action. `skip` is the index of the row being edited.
+pub fn find_conflict(captured: &str, bindings: &[(HotkeyAction, &str)], skip: usize) -> Option<HotkeyAction> {
+    let parsed = parse_hotkey(captured)?;
+    bindings.iter().enumerate()
+        .filter(|(i, _)| *i != skip)
+        .find_map(|(_, (action, spec))| (parse_hotkey(spec)? == parsed).then_some(*action))
+}
+
+/// Messages pushed from the UI into the live hotkey listener.
+enum HotkeyMsg {
+    Config(HotkeyConfig),
+    Mute(bool),
+}
+
 /// Handle used by the UI to push new bindings into the live listener.
 #[derive(Clone)]
 pub struct HotkeyHandle {
-    tx: mpsc::UnboundedSender<HotkeyConfig>,
+    tx: mpsc::UnboundedSender<HotkeyMsg>,
 }
 
 impl HotkeyHandle {
     pub fn apply(&self, cfg: HotkeyConfig) {
-        let _ = self.tx.send(cfg);
+        let _ = self.tx.send(HotkeyMsg::Config(cfg));
+    }
+
+    /// Suspend/resume global hotkey registration. The UI mutes while a binding
+    /// row is capturing so the next key press isn't swallowed by an old binding.
+    pub fn set_muted(&self, muted: bool) {
+        let _ = self.tx.send(HotkeyMsg::Mute(muted));
     }
 }
 
@@ -135,7 +156,7 @@ pub fn spawn_hotkey_listener(
     cfg: HotkeyConfig,
     tx: mpsc::UnboundedSender<HotkeyAction>,
 ) -> HotkeyHandle {
-    let (cfg_tx, cfg_rx) = mpsc::unbounded_channel::<HotkeyConfig>();
+    let (cfg_tx, cfg_rx) = mpsc::unbounded_channel::<HotkeyMsg>();
 
     #[cfg(windows)]
     {
@@ -156,7 +177,7 @@ pub fn spawn_hotkey_listener(
 fn run_win32_hotkeys(
     cfg: HotkeyConfig,
     tx: mpsc::UnboundedSender<HotkeyAction>,
-    mut cfg_rx: mpsc::UnboundedReceiver<HotkeyConfig>,
+    mut cfg_rx: mpsc::UnboundedReceiver<HotkeyMsg>,
 ) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
@@ -166,6 +187,7 @@ fn run_win32_hotkeys(
     };
 
     let mut current = cfg;
+    let mut muted = false;
     let mut registered: Vec<(HotkeyAction, u32, u32)> = Vec::new();
 
     let register = |current: &HotkeyConfig,
@@ -212,14 +234,27 @@ fn run_win32_hotkeys(
 
         let mut next = current.clone();
         let mut changed = false;
-        while let Ok(c) = cfg_rx.try_recv() {
-            next = c;
-            changed = true;
+        let mut new_mute = muted;
+        while let Ok(m) = cfg_rx.try_recv() {
+            match m {
+                HotkeyMsg::Config(c) => { next = c; changed = true; }
+                HotkeyMsg::Mute(v)   => { new_mute = v; }
+            }
         }
         if changed {
-            unregister_all(&mut registered);
-            current = next;
-            register(&current, &mut registered);
+            current = next;                 // ALWAYS keep latest config, even while muted
+            if !muted {
+                unregister_all(&mut registered);
+                register(&current, &mut registered);
+            }
+        }
+        if new_mute != muted {              // act only on real transitions => no register spam
+            muted = new_mute;
+            if muted {
+                unregister_all(&mut registered);
+            } else {
+                register(&current, &mut registered);   // re-registers CURRENT config
+            }
         }
 
         while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
@@ -344,5 +379,39 @@ mod tests {
         let err = validate(&[(HotkeyAction::ToggleHud, "F13")]).unwrap_err();
         assert!(err.contains("Toggle HUD"), "{err}");
         assert!(validate(&[(HotkeyAction::ToggleHud, "CTRL+")]).is_err());
+    }
+
+    #[test]
+    fn find_conflict_detects_duplicate() {
+        let bindings = [
+            (HotkeyAction::ToggleHud, "F8"),
+            (HotkeyAction::CallForHelp, "F9"),
+        ];
+        assert_eq!(find_conflict("F8", &bindings, 1), Some(HotkeyAction::ToggleHud));
+    }
+
+    #[test]
+    fn find_conflict_none_when_unique() {
+        let bindings = [
+            (HotkeyAction::ToggleHud, "F8"),
+            (HotkeyAction::CallForHelp, "F9"),
+        ];
+        assert_eq!(find_conflict("F10", &bindings, 1), None);
+    }
+
+    #[test]
+    fn find_conflict_skip_excludes_edited_row() {
+        let bindings = [
+            (HotkeyAction::ToggleHud, "F8"),
+            (HotkeyAction::CallForHelp, "F9"),
+        ];
+        // Editing row 0 with the spec it already holds is not a conflict.
+        assert_eq!(find_conflict("F8", &bindings, 0), None);
+    }
+
+    #[test]
+    fn find_conflict_invalid_captured_is_none() {
+        let bindings = [(HotkeyAction::ToggleHud, "F8")];
+        assert_eq!(find_conflict("F13", &bindings, 0), None);
     }
 }
