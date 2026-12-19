@@ -94,7 +94,7 @@ fn main() -> eframe::Result<()> {
     ));
 
     // 3. Spawn global Win32 hotkey listener + handler task
-    hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
+    let hotkey_handle = hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
     {
         let hud_state = Arc::clone(&hud_state);
         let relay_tx = relay_tx.clone();
@@ -201,6 +201,7 @@ fn main() -> eframe::Result<()> {
                 passphrase_tx,
                 egui_ctx_tx,
                 store,
+                hotkey_handle,
             )))
         }),
     )
