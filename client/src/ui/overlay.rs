@@ -6,6 +6,7 @@ use crate::state::LinkStatus;
 use crate::store::settings;
 use crate::win32_overlay;
 
+use super::theme;
 use super::OrbHudApp;
 
 /// Size of the bottom-right resize grip, in points.
@@ -44,9 +45,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     let _ = visible;
 
     let panel_fill = if interactive {
-        egui::Color32::from_rgba_unmultiplied(12, 18, 28, 225)
+        theme::PANEL
     } else {
-        egui::Color32::from_rgba_unmultiplied(10, 15, 24, 175)
+        theme::PANEL_LOCKED
     };
 
     let frame_style = egui::Frame::NONE
@@ -54,9 +55,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         .stroke(egui::Stroke::new(
             1.0_f32,
             if interactive {
-                egui::Color32::from_rgb(56, 189, 248)
+                theme::PRIMARY
             } else {
-                egui::Color32::from_rgba_unmultiplied(56, 189, 248, 80)
+                theme::PRIMARY_DIM
             },
         ))
         .corner_radius(6.0)
@@ -75,7 +76,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 let header_resp = ui.horizontal(|ui| {
                     ui.strong(
                         egui::RichText::new("ORB")
-                            .color(egui::Color32::from_rgb(56, 189, 248))
+                            .color(theme::PRIMARY)
                             .size(14.0),
                     );
                     status_pill(ui, "SC", &sc_status);
@@ -84,7 +85,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     ui.label(
                         egui::RichText::new(t_fmt("overlay.fleet", &[&online_pilots.to_string()]))
                             .size(11.0)
-                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                            .color(theme::MUTED),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -94,9 +95,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             t_fmt("overlay.mode_locked", &[&app.config.hotkeys.toggle_interact])
                         };
                         let mode_color = if interactive {
-                            egui::Color32::from_rgb(251, 146, 60)
+                            theme::WARN
                         } else {
-                            egui::Color32::from_rgb(100, 116, 139)
+                            theme::MUTED
                         };
                         ui.label(egui::RichText::new(mode_text).size(10.5).color(mode_color));
                     });
@@ -131,7 +132,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 .unwrap_or(t("overlay.passphrase_required")),
                         )
                         .size(10.5)
-                        .color(egui::Color32::from_rgb(251, 146, 60)),
+                        .color(theme::WARN),
                     );
                     if !interactive {
                         ui.label(
@@ -140,7 +141,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 &[&app.config.hotkeys.toggle_interact],
                             ))
                             .size(10.5)
-                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                            .color(theme::MUTED),
                         );
                     }
                     ui.separator();
@@ -153,13 +154,13 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             egui::RichText::new(&telemetry.ship_name)
                                 .strong()
                                 .size(12.0)
-                                .color(egui::Color32::from_rgb(226, 232, 240)),
+                                .color(theme::TXT),
                         );
                         if !telemetry.master_mode.is_empty() {
                             ui.label(
                                 egui::RichText::new(format!("[{}]", telemetry.master_mode))
                                     .size(11.0)
-                                    .color(egui::Color32::from_rgb(56, 189, 248)),
+                                    .color(theme::PRIMARY),
                             );
                         }
                         if telemetry.crime_stat > 0 {
@@ -170,7 +171,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 ))
                                 .strong()
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(248, 113, 113)),
+                                .color(theme::DANGER),
                             );
                         }
                     });
@@ -186,7 +187,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 ],
                             ))
                             .size(11.0)
-                            .color(egui::Color32::from_rgb(186, 200, 216)),
+                            .color(theme::TXT_SECONDARY),
                         );
                     });
                     if !telemetry.location.is_empty() || !telemetry.contract_title.is_empty() {
@@ -200,7 +201,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         ui.label(
                             egui::RichText::new(parts.join("  |  "))
                                 .size(10.5)
-                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                                .color(theme::MUTED),
                         );
                     }
                     ui.separator();
@@ -213,7 +214,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         .button(
                             egui::RichText::new(help_label)
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(248, 113, 113)),
+                                .color(theme::DANGER),
                         )
                         .clicked()
                     {
@@ -230,7 +231,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         .button(
                             egui::RichText::new(ack_label)
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(74, 222, 128)),
+                                .color(theme::OK),
                         )
                         .clicked()
                         && let Some(alert_id) = app
@@ -253,7 +254,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             &[&app.config.hotkeys.toggle_hud],
                         ))
                         .size(10.5)
-                        .color(egui::Color32::from_rgb(100, 116, 139)),
+                        .color(theme::MUTED),
                     );
                 });
 
@@ -263,13 +264,13 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     for alert in &alerts {
                         let (tag, tag_color) = match alert.kind {
                             AlertKind::Help | AlertKind::Sos => {
-                                (t("overlay.tag_sos"), egui::Color32::from_rgb(248, 113, 113))
+                                (t("overlay.tag_sos"), theme::DANGER)
                             }
-                            AlertKind::Ack => (t("overlay.tag_ack"), egui::Color32::from_rgb(74, 222, 128)),
+                            AlertKind::Ack => (t("overlay.tag_ack"), theme::OK),
                             AlertKind::Contract => {
-                                (t("overlay.tag_ctr"), egui::Color32::from_rgb(250, 204, 21))
+                                (t("overlay.tag_ctr"), theme::WARN)
                             }
-                            _ => (t("overlay.tag_msg"), egui::Color32::from_rgb(56, 189, 248)),
+                            _ => (t("overlay.tag_msg"), theme::PRIMARY),
                         };
                         let age_s = alert.received_at.elapsed().as_secs();
                         let ack_suffix = if alert.acked_by.is_empty() {
@@ -291,7 +292,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                     &[&alert.sender, &alert.message, &age_s.to_string(), &ack_suffix],
                                 ))
                                 .size(11.0)
-                                .color(egui::Color32::from_rgb(226, 232, 240)),
+                                .color(theme::TXT),
                             );
                         });
                     }
@@ -300,7 +301,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     ui.label(
                         egui::RichText::new(notice)
                             .size(10.5)
-                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                            .color(theme::MUTED),
                     );
                 }
 
@@ -392,7 +393,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         ],
                         egui::Stroke::new(
                             1.0_f32,
-                            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 140),
+                            theme::PRIMARY_GLOW,
                         ),
                     ));
                 }
@@ -428,11 +429,11 @@ fn persist_geometry(app: &mut OrbHudApp) {
 
 fn status_pill(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {
     let color = match status {
-        LinkStatus::Connected => egui::Color32::from_rgb(74, 222, 128),
-        LinkStatus::Connecting => egui::Color32::from_rgb(250, 204, 21),
-        LinkStatus::Disconnected => egui::Color32::from_rgb(148, 163, 184),
-        LinkStatus::Unauthenticated => egui::Color32::from_rgb(251, 146, 60),
-        LinkStatus::Error(_) => egui::Color32::from_rgb(248, 113, 113),
+        LinkStatus::Connected => theme::OK,
+        LinkStatus::Connecting => theme::WARN,
+        LinkStatus::Disconnected => theme::MUTED,
+        LinkStatus::Unauthenticated => theme::WARN,
+        LinkStatus::Error(_) => theme::DANGER,
     };
     ui.label(
         egui::RichText::new(t_fmt("overlay.status_fmt", &[name, status.label()]))

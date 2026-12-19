@@ -9,40 +9,11 @@ use crate::store::settings::{
     self, GeneralGroup, HotkeyGroup, OverlayGroup, TelemetryGroup,
 };
 
+use super::theme::{
+    ACCENT_DIM, BG, BORDER, BORDER_SOFT, CARD, DIM, DANGER, INPUT_BG, KNOB_ON, MUTED, OK,
+    PRIMARY, TOGGLE_OFF, TXT, WARN,
+};
 use super::OrbHudApp;
-
-// ---------------------------------------------------------------------------
-// Palette — Pathfinder-style smooth dark navy (from .agents/ui-mock.html)
-// ---------------------------------------------------------------------------
-
-/// Surface / window backdrop (opaque so the transparent OS window reads as a
-/// normal dark window).
-const BG: egui::Color32 = egui::Color32::from_rgb(0x0d, 0x1a, 0x23);
-/// Card body (one step lighter than the surface).
-const CARD: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x20, 0x29);
-/// Thin card / input border.
-const BORDER: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x35, 0x41);
-/// Softer border used for inner subsection rules (premultiplied rgba .5).
-const BORDER_SOFT: egui::Color32 = egui::Color32::from_rgba_premultiplied(14, 27, 33, 128);
-/// Teal accent.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x3f, 0xc9, 0xe8);
-/// Dimmed teal used for secondary button borders (premultiplied rgba .35).
-const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgba_premultiplied(22, 70, 81, 89);
-/// Primary text.
-const TXT: egui::Color32 = egui::Color32::from_rgb(0xc9, 0xdc, 0xe6);
-/// Muted text / keys.
-const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6f, 0x8c, 0x99);
-/// Dimmest text / hints.
-const DIM: egui::Color32 = egui::Color32::from_rgb(0x48, 0x62, 0x6d);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(0x39, 0xd9, 0x7e);
-const AMBER: egui::Color32 = egui::Color32::from_rgb(0xe8, 0xa3, 0x3d);
-const RED: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5c, 0x5c);
-/// Text-edit / input background.
-const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(0x08, 0x13, 0x1a);
-/// Toggle track when off.
-const TOGGLE_OFF: egui::Color32 = egui::Color32::from_rgb(0x12, 0x30, 0x3d);
-/// Toggle knob when on (dark, sits on the teal track).
-const KNOB_ON: egui::Color32 = egui::Color32::from_rgb(0x04, 0x22, 0x2b);
 
 /// Blacklist catalogue shown in the Telemetry panel.
 ///
@@ -179,7 +150,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("ORB")
-                                .color(ACCENT)
+                                .color(PRIMARY)
                                 .size(14.0)
                                 .strong(),
                         );
@@ -255,7 +226,7 @@ fn segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool, se
     let size = egui::vec2(galley.rect.width() + 20.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if active {
-        ui.painter().rect_filled(rect, 4.0, ACCENT);
+        ui.painter().rect_filled(rect, 4.0, PRIMARY);
     }
     ui.painter().galley(
         rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
@@ -278,7 +249,7 @@ fn lang_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18n
     let size = egui::vec2(galley.rect.width() + 16.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if active {
-        ui.painter().rect_filled(rect, 4.0, ACCENT);
+        ui.painter().rect_filled(rect, 4.0, PRIMARY);
     }
     ui.painter().galley(
         rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
@@ -299,7 +270,7 @@ fn lang_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18n
 fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, tab: UiTab, w: f32) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
     let active = app.ui.tab == tab;
-    let color = if active { ACCENT } else { MUTED };
+    let color = if active { PRIMARY } else { MUTED };
     let galley = ui.fonts(|f| {
         f.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.0), color)
     });
@@ -310,7 +281,7 @@ fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, tab: UiTab, w
     );
     if active {
         ui.painter()
-            .hline(rect.x_range(), rect.max.y - 1.0, egui::Stroke::new(2.0_f32, ACCENT));
+            .hline(rect.x_range(), rect.max.y - 1.0, egui::Stroke::new(2.0_f32, PRIMARY));
     }
     if resp.clicked() {
         app.ui.tab = tab;
@@ -358,7 +329,7 @@ fn card(
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(title.to_uppercase())
-                    .color(ACCENT)
+                    .color(PRIMARY)
                     .size(10.0)
                     .strong(),
             );
@@ -439,11 +410,11 @@ fn pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
 /// [`LinkStatus::label`] so both surfaces share one translated copy.
 fn status_pill(ui: &mut egui::Ui, status: &LinkStatus) {
     let color = match status {
-        LinkStatus::Connected => GREEN,
-        LinkStatus::Connecting => AMBER,
+        LinkStatus::Connected => OK,
+        LinkStatus::Connecting => WARN,
         LinkStatus::Disconnected => MUTED,
-        LinkStatus::Unauthenticated => AMBER,
-        LinkStatus::Error(_) => RED,
+        LinkStatus::Unauthenticated => WARN,
+        LinkStatus::Error(_) => DANGER,
     };
     pill(ui, status.label(), color);
 }
@@ -458,7 +429,7 @@ fn toggle_switch(ui: &mut egui::Ui, id: impl std::hash::Hash, on: bool) -> bool 
     }
     let _ = id; // id is implicit via allocate_exact_size's auto-id
     let p = ui.painter();
-    let track = if on { ACCENT } else { TOGGLE_OFF };
+    let track = if on { PRIMARY } else { TOGGLE_OFF };
     p.rect(
         rect,
         rect.height() / 2.0,
@@ -485,12 +456,12 @@ fn btn(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
     let mut b = egui::Button::new(
         egui::RichText::new(text)
             .size(10.5)
-            .color(if primary { ACCENT } else { TXT }),
+            .color(if primary { PRIMARY } else { TXT }),
     )
     .corner_radius(6.0)
     .frame(true);
     if primary {
-        b = b.fill(CARD).stroke(egui::Stroke::new(1.0_f32, ACCENT));
+        b = b.fill(CARD).stroke(egui::Stroke::new(1.0_f32, PRIMARY));
     } else {
         b = b
             .fill(egui::Color32::TRANSPARENT)
@@ -584,7 +555,7 @@ fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     card(ui, app, t("client.card_client_service"), Some((t("client.tag_debug"), DIM)), |ui, _app| {
         subsection(ui, _app, true, "", |ui, _app| {
             kv_row(ui, t("client.kv_fetcher"), |ui| match sc_status {
-                LinkStatus::Connected => pill(ui, t("client.pill_ok"), GREEN),
+                LinkStatus::Connected => pill(ui, t("client.pill_ok"), OK),
                 _ => pill(ui, t("client.pill_off"), MUTED),
             });
             kv_row(ui, t("client.kv_throttler"), |ui| {
@@ -598,7 +569,7 @@ fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     .size(11.0),
                 );
             });
-            kv_row(ui, t("client.kv_store"), |ui| pill(ui, t("client.pill_ok"), GREEN));
+            kv_row(ui, t("client.kv_store"), |ui| pill(ui, t("client.pill_ok"), OK));
         });
     });
 
@@ -648,7 +619,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     log_out(app);
                 }
                 if logged_in {
-                    pill(ui, t("client.pill_token_stored"), GREEN);
+                    pill(ui, t("client.pill_token_stored"), OK);
                 } else {
                     pill(ui, t("client.pill_no_token"), MUTED);
                 }
@@ -664,14 +635,14 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     ui.label(
                         egui::RichText::new(t("client.relay_rejected"))
                             .size(10.0)
-                            .color(RED),
+                            .color(DANGER),
                     );
                 }
                 LinkStatus::Error(msg) => {
                     ui.label(
                         egui::RichText::new(t_fmt("client.relay_error", &[&msg]))
                             .size(10.0)
-                            .color(RED),
+                            .color(DANGER),
                     );
                 }
                 _ => {}
@@ -694,7 +665,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 kv_row(ui, label, |ui| {
                     let capturing = app.ui.capture == Some(idx);
                     if capturing {
-                        read_only_field(ui, t("client.press_key"), 140.0, ACCENT);
+                        read_only_field(ui, t("client.press_key"), 140.0, PRIMARY);
                     } else {
                         read_only_field(ui, &app.ui.hotkeys[idx], 140.0, TXT);
                     }
@@ -706,9 +677,9 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             }
 
             if let Some(err) = app.ui.hotkey_error.clone() {
-                ui.label(egui::RichText::new(err).size(10.5).color(RED));
+                ui.label(egui::RichText::new(err).size(10.5).color(DANGER));
             } else if app.ui.hotkey_saved {
-                ui.label(egui::RichText::new(t("client.saved")).size(10.5).color(GREEN));
+                ui.label(egui::RichText::new(t("client.saved")).size(10.5).color(OK));
             }
 
             ui.horizontal(|ui| {

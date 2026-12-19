@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyAction;
 use crate::store::Store;
+use crate::ui::theme;
 use crate::ui::OrbHudApp;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, now_ms};
@@ -204,7 +205,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         i18n::t("window.title_hud"),
         native_options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            // S11: apply the SC HUD theme once, before the first frame.
+            cc.egui_ctx.set_visuals(theme::visuals());
+            theme::apply_style(&cc.egui_ctx);
             Ok(Box::new(OrbHudApp::new(
                 config,
                 hud_state,
