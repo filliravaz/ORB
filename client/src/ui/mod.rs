@@ -53,8 +53,15 @@ impl OrbHudApp {
         store: Arc<Mutex<Store>>,
         hotkeys: HotkeyHandle,
     ) -> Self {
-        // Restore the last overlay geometry / options from the DB.
-        let overlay = settings::get_overlay(&store.lock().unwrap()).unwrap_or_default();
+        // Restore the last overlay geometry / options from the DB, clamping the
+        // size up to the minimum so a too-small stored row (e.g. persisted by an
+        // earlier buggy run) can never shrink the window. Self-heal the row.
+        let mut overlay = settings::get_overlay(&store.lock().unwrap()).unwrap_or_default();
+        if overlay.w < OVERLAY_MIN_W || overlay.h < OVERLAY_MIN_H {
+            overlay.w = overlay.w.max(OVERLAY_MIN_W);
+            overlay.h = overlay.h.max(OVERLAY_MIN_H);
+            let _ = settings::set_overlay(&store.lock().unwrap(), &overlay);
+        }
         Self {
             config,
             hud_state,
@@ -136,8 +143,8 @@ impl eframe::App for OrbHudApp {
                 AppSurface::Overlay => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
-                        self.overlay.w as f32,
-                        self.overlay.h as f32,
+                        self.overlay.w.max(OVERLAY_MIN_W) as f32,
+                        self.overlay.h.max(OVERLAY_MIN_H) as f32,
                     ]
                     .into()));
                     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition([
@@ -197,14 +204,19 @@ impl eframe::App for OrbHudApp {
                 ]
                 .into()));
             }
-            // Enforce the minimum size even if MinInnerSize was lost (e.g. a
-            // DPI-scaled viewport or a surface switch that raced this frame).
-            let w = (rect.2 - rect.0).max(0) as u32;
-            let h = (rect.3 - rect.1).max(0) as u32;
-            if w < OVERLAY_MIN_W || h < OVERLAY_MIN_H {
+            // Enforce the minimum size even if MinInnerSize was lost. The window
+            // rect is in physical pixels, so scale the point-based minimum by the
+            // current pixels-per-point before comparing; send InnerSize back in
+            // points so the two guards stay unit-consistent on DPI-scaled displays.
+            let ppp = ctx.pixels_per_point();
+            let min_w_px = (OVERLAY_MIN_W as f32 * ppp).ceil() as i32;
+            let min_h_px = (OVERLAY_MIN_H as f32 * ppp).ceil() as i32;
+            let w = rect.2 - rect.0;
+            let h = rect.3 - rect.1;
+            if w < min_w_px || h < min_h_px {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
-                    w.max(OVERLAY_MIN_W) as f32,
-                    h.max(OVERLAY_MIN_H) as f32,
+                    (w.max(min_w_px) as f32) / ppp,
+                    (h.max(min_h_px) as f32) / ppp,
                 ]
                 .into()));
             }
