@@ -1,18 +1,33 @@
-use std::time::Duration;
-
 use eframe::egui;
 use sc_telemetry_client::{ConnectionStatus, PASSPHRASE_HINT, Passphrase, stream};
-use sc_telemetry_proto::v1::{
-    ActorContract, ActorCrewRole, ActorFrame, ActorLocation, ActorLocomotionState, ActorState,
-    ActorVitals, ContractDetails, ContractObjective, FrameHeader, GameFrame, GameState, Gauge,
-    LocationName, TelemetryStreamResponse, VehicleFlight, VehicleFlightInstruments,
-    VehicleFlightState, VehicleFrame, VehicleMasterMode, VehicleMasterModeState, VehicleShields,
-    VehicleState, VehicleType,
-};
+use sc_telemetry_proto::v1::TelemetryStreamResponse;
 use tokio::sync::{mpsc, watch};
 
-use crate::state::{LinkStatus, SharedHudState, now_ms};
+use crate::fetcher::{BoxFuture, TelemetrySource, set_auth_error, set_status};
+use crate::state::{LinkStatus, SharedHudState};
 use crate::throttler::TelemetryThrottler;
+
+/// The SDK's frame watch channel as a [`TelemetrySource`]. Ends (yields `None`)
+/// when the watch sender is dropped, i.e. when the game task stops.
+struct ScStreamSource {
+    frames: watch::Receiver<Option<TelemetryStreamResponse>>,
+}
+
+impl TelemetrySource for ScStreamSource {
+    fn next_frame(&mut self) -> BoxFuture<'_, Option<TelemetryStreamResponse>> {
+        Box::pin(async move {
+            loop {
+                if self.frames.changed().await.is_err() {
+                    return None;
+                }
+                // The watch carries `None` between sessions; keep waiting for a frame.
+                if let Some(frame) = self.frames.borrow_and_update().clone() {
+                    return Some(frame);
+                }
+            }
+        })
+    }
+}
 
 pub async fn run_sc_telemetry_loop(
     sc_addr: String,
@@ -30,7 +45,7 @@ pub async fn run_sc_telemetry_loop(
     }
 
     if mock_sc {
-        run_mock_telemetry(hud_state, throttler, egui_ctx_rx).await;
+        crate::fetcher::mock::run_mock_telemetry(hud_state, throttler, egui_ctx_rx).await;
         return;
     }
 
@@ -59,6 +74,9 @@ pub async fn run_sc_telemetry_loop(
             senders,
         );
 
+        let mut source = ScStreamSource {
+            frames: receivers.frames,
+        };
         let mut was_unauthenticated = false;
 
         loop {
@@ -103,14 +121,11 @@ pub async fn run_sc_telemetry_loop(
                         }
                     }
                 }
-                res = receivers.frames.changed() => {
-                    if res.is_err() {
+                frame = source.next_frame() => {
+                    let Some(frame) = frame else {
                         break;
-                    }
-                    let maybe_frame = receivers.frames.borrow_and_update().clone();
-                    if let Some(frame) = maybe_frame {
-                        throttler.ingest(frame).await;
-                    }
+                    };
+                    throttler.ingest(frame).await;
                 }
                 maybe_raw = passphrase_rx.recv() => {
                     let Some(raw) = maybe_raw else {
@@ -135,183 +150,6 @@ pub async fn run_sc_telemetry_loop(
     }
 }
 
-async fn run_mock_telemetry(
-    hud_state: SharedHudState,
-    mut throttler: TelemetryThrottler,
-    egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
-) {
-    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
-    let mut tick: u64 = 0;
-    let mut interval = tokio::time::interval(Duration::from_millis(40)); // 25 Hz simulated SC stream
-    loop {
-        interval.tick().await;
-        tick = tick.wrapping_add(1);
-        let phase = (tick as f32) * 0.05;
-        let frame = TelemetryStreamResponse {
-            header: Some(FrameHeader {
-                sequence: tick,
-                game_time_unix_ms: now_ms() as i64,
-            }),
-            game: Some(GameFrame {
-                state: GameState::InGame as i32,
-                menu_open: false,
-                game_mode: "SC_Default".to_string(),
-                debug: None,
-            }),
-            vehicle: Some(VehicleFrame {
-                state: Some(VehicleState {
-                    name: "Drake Cutlass Black".to_string(),
-                    class_name: "DRAK_Cutlass_Black".to_string(),
-                    manufacturer: "Drake Interplanetary".to_string(),
-                    r#type: VehicleType::Spaceship as i32,
-                    lights_enabled: true,
-                    health: Some(0.965),
-                    shields: Some(VehicleShields {
-                        level: 0.88 + 0.06 * phase.sin(),
-                        faces: vec![0.92, 0.85, 0.90, 0.84],
-                    }),
-                    master_mode: Some(VehicleMasterModeState {
-                        mode: VehicleMasterMode::Scm as i32,
-                        spooled: false,
-                    }),
-                    flight: Some(VehicleFlight {
-                        state: Some(VehicleFlightState {
-                            is_landed: false,
-                            gear: None,
-                            vtol: None,
-                            transformation: None,
-                        }),
-                        settings: None,
-                        instruments: Some(VehicleFlightInstruments {
-                            speed: 215.0 + 18.0 * phase.sin(),
-                            hydrogen_fuel: 0.82,
-                            quantum_fuel: Some(0.64),
-                            g_meter: None,
-                            boost: None,
-                            altitude: Some(1420.0 + 35.0 * phase.cos()),
-                            radar_altitude: 410.0,
-                            vertical_speed_indicator: 2.5 * phase.sin(),
-                            atmospheric_density: 0.12,
-                            heading: (142.0 + phase * 3.0) % 360.0,
-                        }),
-                    }),
-                    doors: None,
-                    annunciators: None,
-                    power: None,
-                    quantum_travel: None,
-                }),
-            }),
-            actor: Some(ActorFrame {
-                vitals: Some(ActorVitals {
-                    health: Some(Gauge {
-                        current: 100.0,
-                        max: 100.0,
-                    }),
-                    oxygen: Some(Gauge {
-                        current: 99.0,
-                        max: 100.0,
-                    }),
-                    hunger: None,
-                    thirst: None,
-                    body_temperature: None,
-                    heart_rate: 76.0,
-                    gravity: 1.0,
-                    pressure: 1.0,
-                    intoxication_level: 0,
-                }),
-                state: Some(ActorState {
-                    locomotion: ActorLocomotionState::Seated as i32,
-                    crew_role: ActorCrewRole::Pilot as i32,
-                    seat_name: "PilotSeat".to_string(),
-                    uec_balance: 425_000,
-                    operator_mode: None,
-                    location: Some(ActorLocation {
-                        hierarchy: vec![
-                            LocationName {
-                                id: "Stanton".to_string(),
-                                display_name: "Stanton".to_string(),
-                            },
-                            LocationName {
-                                id: "Crusader".to_string(),
-                                display_name: "Crusader".to_string(),
-                            },
-                            LocationName {
-                                id: "Yela".to_string(),
-                                display_name: "Yela".to_string(),
-                            },
-                        ],
-                        jurisdiction: Some(LocationName {
-                            id: "Crusader".to_string(),
-                            display_name: "Crusader".to_string(),
-                        }),
-                        armistice_zone: false,
-                    }),
-                    tracked_contract: Some(ActorContract {
-                        revision: 1,
-                        details: if tick == 1 {
-                            Some(ContractDetails {
-                                contract_id: "mock-bounty-01".to_string(),
-                                title: "VHRT Group Warrant".to_string(),
-                                giver_name: "Crusader Security".to_string(),
-                                current_objective: Some(ContractObjective {
-                                    text: "Neutralize targets around Yela".to_string(),
-                                }),
-                                objectives_completed: 1,
-                                objectives_total: 3,
-                                ends_at_unix_ms: None,
-                            })
-                        } else {
-                            None
-                        },
-                    }),
-                    crime_stat: 0,
-                    player_name: "MockPilot".to_string(),
-                }),
-                environment: None,
-            }),
-            weapons: None,
-            events: None,
-            force_feedback: None,
-            turret: None,
-        };
-        throttler.ingest(frame).await;
-    }
-}
-
-fn set_status(
-    hud_state: &SharedHudState,
-    egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
-    status: LinkStatus,
-) {
-    {
-        let mut guard = hud_state.lock().unwrap();
-        if guard.sc_status == status {
-            return;
-        }
-        guard.sc_status = status;
-    }
-    if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
-        ctx.request_repaint();
-    }
-}
-
-fn set_auth_error(
-    hud_state: &SharedHudState,
-    egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
-    err: Option<String>,
-) {
-    {
-        let mut guard = hud_state.lock().unwrap();
-        if guard.sc_auth_error == err {
-            return;
-        }
-        guard.sc_auth_error = err;
-    }
-    if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
-        ctx.request_repaint();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +157,7 @@ mod tests {
     use crate::state::HudState;
     use sc_telemetry_mock::{MockServer, sample_frames};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     #[tokio::test]
     async fn streams_from_sdk_mock_server_with_passphrase() {

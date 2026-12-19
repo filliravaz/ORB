@@ -28,22 +28,14 @@ impl LinkStatus {
 #[derive(Debug, Clone, Default)]
 pub struct TelemetryView {
     pub ship_name: String,
-    pub ship_class: String,
     pub master_mode: String,
     pub speed: f32,
     pub altitude: f32,
-    pub heading: f32,
     pub health: f32,
     pub shield_level: f32,
-    pub hydrogen_fuel: f32,
-    pub quantum_fuel: f32,
-    pub is_landed: bool,
-    pub qdrv_spooled: bool,
-    pub crew_role: String,
     pub crime_stat: u32,
     pub location: String,
     pub contract_title: String,
-    pub qt_destination: String,
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +44,6 @@ pub struct AlertItem {
     pub sender: String,
     pub kind: AlertKind,
     pub message: String,
-    pub ship_name: String,
     pub acked_by: Vec<String>,
     pub received_at: Instant,
 }
@@ -64,7 +55,6 @@ impl From<FleetAlert> for AlertItem {
             sender: a.sender,
             kind: AlertKind::try_from(a.kind).unwrap_or(AlertKind::Comms),
             message: a.message,
-            ship_name: a.ship_name,
             acked_by: a.acked_by,
             received_at: Instant::now(),
         }
