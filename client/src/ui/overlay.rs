@@ -1,5 +1,6 @@
 use eframe::egui;
 
+use crate::i18n::{t, t_fmt};
 use crate::proto::orb::relay::v1::AlertKind;
 use crate::state::LinkStatus;
 use crate::store::settings;
@@ -81,16 +82,16 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     status_pill(ui, "RELAY", &relay_status);
 
                     ui.label(
-                        egui::RichText::new(format!("FLEET: {online_pilots}"))
+                        egui::RichText::new(t_fmt("overlay.fleet", &[&online_pilots.to_string()]))
                             .size(11.0)
                             .color(egui::Color32::from_rgb(148, 163, 184)),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mode_text = if interactive {
-                            format!("[{}] INTERACT", app.config.hotkeys.toggle_interact)
+                            t_fmt("overlay.mode_interact", &[&app.config.hotkeys.toggle_interact])
                         } else {
-                            format!("[{}] LOCKED", app.config.hotkeys.toggle_interact)
+                            t_fmt("overlay.mode_locked", &[&app.config.hotkeys.toggle_interact])
                         };
                         let mode_color = if interactive {
                             egui::Color32::from_rgb(251, 146, 60)
@@ -127,16 +128,16 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         egui::RichText::new(
                             sc_auth_error
                                 .as_deref()
-                                .unwrap_or("SC telemetry passphrase required"),
+                                .unwrap_or(t("overlay.passphrase_required")),
                         )
                         .size(10.5)
                         .color(egui::Color32::from_rgb(251, 146, 60)),
                     );
                     if !interactive {
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Press [{}] to paste passphrase from SC Options",
-                                app.config.hotkeys.toggle_interact
+                            egui::RichText::new(t_fmt(
+                                "overlay.passphrase_hint",
+                                &[&app.config.hotkeys.toggle_interact],
                             ))
                             .size(10.5)
                             .color(egui::Color32::from_rgb(148, 163, 184)),
@@ -163,21 +164,26 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         }
                         if telemetry.crime_stat > 0 {
                             ui.label(
-                                egui::RichText::new(format!("CS {}", telemetry.crime_stat))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(egui::Color32::from_rgb(248, 113, 113)),
+                                egui::RichText::new(t_fmt(
+                                    "overlay.crime_stat",
+                                    &[&telemetry.crime_stat.to_string()],
+                                ))
+                                .strong()
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(248, 113, 113)),
                             );
                         }
                     });
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(format!(
-                                "HULL {:.0}%  SHLD {:.0}%  SPD {:.0} m/s  ALT {:.0} m",
-                                telemetry.health,
-                                telemetry.shield_level * 100.0,
-                                telemetry.speed,
-                                telemetry.altitude
+                            egui::RichText::new(t_fmt(
+                                "overlay.hull_line",
+                                &[
+                                    &format!("{:.0}", telemetry.health),
+                                    &format!("{:.0}", telemetry.shield_level * 100.0),
+                                    &format!("{:.0}", telemetry.speed),
+                                    &format!("{:.0}", telemetry.altitude),
+                                ],
                             ))
                             .size(11.0)
                             .color(egui::Color32::from_rgb(186, 200, 216)),
@@ -202,7 +208,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 
                 // Hotkey / Action bar
                 ui.horizontal(|ui| {
-                    let help_label = format!("[{}] HELP", app.config.hotkeys.call_for_help);
+                    let help_label = t_fmt("overlay.btn_help", &[&app.config.hotkeys.call_for_help]);
                     if ui
                         .button(
                             egui::RichText::new(help_label)
@@ -213,13 +219,13 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     {
                         app.send_comms(
                             AlertKind::Help,
-                            "Requesting immediate assistance!".to_string(),
+                            t("common.comms_help").to_string(),
                             String::new(),
                             telemetry.ship_name.clone(),
                         );
                     }
 
-                    let ack_label = format!("[{}] ACK", app.config.hotkeys.ack_alert);
+                    let ack_label = t_fmt("overlay.btn_ack", &[&app.config.hotkeys.ack_alert]);
                     if ui
                         .button(
                             egui::RichText::new(ack_label)
@@ -235,16 +241,19 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     {
                         app.send_comms(
                             AlertKind::Ack,
-                            "Copy / En route".to_string(),
+                            t("common.comms_ack").to_string(),
                             alert_id,
                             telemetry.ship_name.clone(),
                         );
                     }
 
                     ui.label(
-                        egui::RichText::new(format!("[{}] HIDE", app.config.hotkeys.toggle_hud))
-                            .size(10.5)
-                            .color(egui::Color32::from_rgb(100, 116, 139)),
+                        egui::RichText::new(t_fmt(
+                            "overlay.btn_hide",
+                            &[&app.config.hotkeys.toggle_hud],
+                        ))
+                        .size(10.5)
+                        .color(egui::Color32::from_rgb(100, 116, 139)),
                     );
                 });
 
@@ -254,19 +263,19 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     for alert in &alerts {
                         let (tag, tag_color) = match alert.kind {
                             AlertKind::Help | AlertKind::Sos => {
-                                ("SOS", egui::Color32::from_rgb(248, 113, 113))
+                                (t("overlay.tag_sos"), egui::Color32::from_rgb(248, 113, 113))
                             }
-                            AlertKind::Ack => ("ACK", egui::Color32::from_rgb(74, 222, 128)),
+                            AlertKind::Ack => (t("overlay.tag_ack"), egui::Color32::from_rgb(74, 222, 128)),
                             AlertKind::Contract => {
-                                ("CTR", egui::Color32::from_rgb(250, 204, 21))
+                                (t("overlay.tag_ctr"), egui::Color32::from_rgb(250, 204, 21))
                             }
-                            _ => ("MSG", egui::Color32::from_rgb(56, 189, 248)),
+                            _ => (t("overlay.tag_msg"), egui::Color32::from_rgb(56, 189, 248)),
                         };
                         let age_s = alert.received_at.elapsed().as_secs();
                         let ack_suffix = if alert.acked_by.is_empty() {
                             String::new()
                         } else {
-                            format!(" [ACK: {}]", alert.acked_by.join(", "))
+                            t_fmt("overlay.ack_suffix", &[&alert.acked_by.join(", ")])
                         };
 
                         ui.horizontal_wrapped(|ui| {
@@ -277,9 +286,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                     .color(tag_color),
                             );
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "{}: {} ({}s){}",
-                                    alert.sender, alert.message, age_s, ack_suffix
+                                egui::RichText::new(t_fmt(
+                                    "overlay.alert_line",
+                                    &[&alert.sender, &alert.message, &age_s.to_string(), &ack_suffix],
                                 ))
                                 .size(11.0)
                                 .color(egui::Color32::from_rgb(226, 232, 240)),
@@ -309,10 +318,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut pass)
                                     .password(true)
-                                    .hint_text("SC telemetry passphrase...")
+                                    .hint_text(t("overlay.hint_passphrase"))
                                     .desired_width(220.0),
                             );
-                            let submit = ui.button("LINK SC").clicked()
+                            let submit = ui.button(t("overlay.btn_link")).clicked()
                                 || (resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                             if submit && !pass.trim().is_empty() {
@@ -331,10 +340,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         };
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut draft)
-                                .hint_text("Fleet message...")
+                                .hint_text(t("overlay.hint_message"))
                                 .desired_width(240.0),
                         );
-                        let send_pressed = ui.button("SEND").clicked()
+                        let send_pressed = ui.button(t("overlay.btn_send")).clicked()
                             || (resp.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)));
 
@@ -426,7 +435,7 @@ fn status_pill(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {
         LinkStatus::Error(_) => egui::Color32::from_rgb(248, 113, 113),
     };
     ui.label(
-        egui::RichText::new(format!("{name}:{}", status.label()))
+        egui::RichText::new(t_fmt("overlay.status_fmt", &[name, status.label()]))
             .size(10.5)
             .color(color),
     );

@@ -16,11 +16,11 @@ pub enum LinkStatus {
 impl LinkStatus {
     pub fn label(&self) -> &str {
         match self {
-            Self::Disconnected => "OFFLINE",
-            Self::Connecting => "CONNECTING",
-            Self::Connected => "ONLINE",
-            Self::Unauthenticated => "AUTH",
-            Self::Error(_) => "ERR",
+            Self::Disconnected => crate::i18n::t("status.offline"),
+            Self::Connecting => crate::i18n::t("status.connecting"),
+            Self::Connected => crate::i18n::t("status.online"),
+            Self::Unauthenticated => crate::i18n::t("status.auth"),
+            Self::Error(_) => crate::i18n::t("status.err"),
         }
     }
 }
