@@ -225,6 +225,9 @@ impl eframe::App for OrbHudApp {
                     (h.max(min_h_px) as f32) / ppp,
                 ]
                 .into()));
+                // Keep repainting so the guard keeps enforcing even while the
+                // overlay is locked (click-through) and would otherwise go idle.
+                ctx.request_repaint();
                 if !self.min_diag_done {
                     self.min_diag_done = true;
                     eprintln!(

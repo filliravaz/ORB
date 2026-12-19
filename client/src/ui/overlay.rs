@@ -64,10 +64,11 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
-            // The CentralPanel fills the window, so its rect *is* the window's
-            // inner rect. Anchor the resize grip to its bottom-right corner so
-            // the grip stays on the panel even when the content is short.
-            let window_rect = ui.max_rect();
+            // The CentralPanel fills the window and the teal frame is drawn on
+            // top of it, so the CentralPanel rect *is* the visible panel's rect.
+            // Anchor the resize grip to its bottom-right corner (not the OS
+            // window rect) so it always sits on the teal-bordered panel.
+            let panel_rect = ui.max_rect();
             frame_style.show(ui, |ui| {
                 // Header bar
                 let header_resp = ui.horizontal(|ui| {
@@ -355,7 +356,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 // interactive and resizable; dragging it resizes south-east.
                 if interactive && app.overlay.resizable {
                     let grip_rect = egui::Rect::from_min_size(
-                        window_rect.max - egui::vec2(GRIP + GRIP_MARGIN, GRIP + GRIP_MARGIN),
+                        panel_rect.max - egui::vec2(GRIP + GRIP_MARGIN, GRIP + GRIP_MARGIN),
                         egui::vec2(GRIP, GRIP),
                     );
                     let grip = ui.interact(
