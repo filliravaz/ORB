@@ -2,7 +2,7 @@ pub mod client;
 pub mod overlay;
 pub mod theme;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::ClientConfig;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AppSurface, SharedHudState, now_ms};
+use crate::store::Store;
 use crate::tray;
 use crate::win32_overlay;
 
@@ -19,6 +20,7 @@ use crate::win32_overlay;
 pub struct OrbHudApp {
     config: ClientConfig,
     hud_state: SharedHudState,
+    pub store: Arc<Mutex<Store>>,
     relay_tx: mpsc::Sender<ClientPacket>,
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
@@ -37,10 +39,12 @@ impl OrbHudApp {
         relay_tx: mpsc::Sender<ClientPacket>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+        store: Arc<Mutex<Store>>,
     ) -> Self {
         Self {
             config,
             hud_state,
+            store,
             relay_tx,
             passphrase_tx,
             egui_ctx_tx,

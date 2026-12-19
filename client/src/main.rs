@@ -4,6 +4,7 @@ mod proto;
 mod relay_client;
 mod sc_client;
 mod state;
+mod store;
 mod throttler;
 mod tray;
 mod ui;
@@ -16,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyAction;
+use crate::store::Store;
 use crate::ui::OrbHudApp;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, now_ms};
@@ -29,7 +31,24 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let config = ClientConfig::load_or_create();
+    // S2: the SQLite store is the source of truth; the TOML is migrated once.
+    let store = match Store::open() {
+        Ok(s) => Arc::new(Mutex::new(s)),
+        Err(err) => {
+            tracing::error!("Failed to open store: {err}");
+            Arc::new(Mutex::new(Store::open_at(&store::db::exe_dir().join("orb.db")).unwrap()))
+        }
+    };
+    {
+        let guard = store.lock().unwrap();
+        match store::migrate_from_toml(&guard) {
+            Ok(true) => tracing::info!("Migrated orb-client.toml into the store"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!("Store migration failed: {err}"),
+        }
+    }
+    let config = ClientConfig::bootstrap(&store.lock().unwrap());
+
     // S13: start on the Client UI surface so a window is visible on launch.
     let hud_state: SharedHudState = Arc::new(Mutex::new(HudState {
         surface: AppSurface::ClientUi,
@@ -181,6 +200,7 @@ fn main() -> eframe::Result<()> {
                 relay_tx,
                 passphrase_tx,
                 egui_ctx_tx,
+                store,
             )))
         }),
     )

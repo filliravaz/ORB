@@ -8,6 +8,8 @@ description = "ORB lightweight Star Citizen telemetry relay and tactical HUD ove
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 prost = "0.14"
 raw-window-handle = "0.6"
+ring = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
 sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
 sc-telemetry-proto = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +24,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_System_Registry",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
