@@ -339,7 +339,7 @@ pub const GROUP_TELEMETRY: &str = "telemetry";
 
 /// Minimum overlay window width in pixels. Enforced by the viewport's
 /// `MinInnerSize`, by the resize grip and by the Client UI label.
-pub const OVERLAY_MIN_W: u32 = 240;
+pub const OVERLAY_MIN_W: u32 = 320;
 /// Minimum overlay window height in pixels (see [`OVERLAY_MIN_W`]).
 pub const OVERLAY_MIN_H: u32 = 160;
 

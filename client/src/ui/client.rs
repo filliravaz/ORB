@@ -739,7 +739,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 }
                 ui.label(egui::RichText::new("resizable").color(MUTED).size(10.5));
                 ui.label(
-                    egui::RichText::new("drag header · resize corner · min 240×160")
+                    egui::RichText::new("drag header · resize corner · min 320×160")
                         .color(DIM)
                         .size(10.0),
                 );
