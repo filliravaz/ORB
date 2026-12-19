@@ -2,23 +2,28 @@ pub mod client;
 pub mod overlay;
 pub mod theme;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
+use crate::hotkeys::HotkeyHandle;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AppSurface, SharedHudState, now_ms};
+use crate::store::Store;
 use crate::tray;
 use crate::win32_overlay;
 
 /// The single eframe application. Owns the shared HUD state and dispatches each
 /// frame to whichever [`AppSurface`] is currently active.
 pub struct OrbHudApp {
-    config: ClientConfig,
-    hud_state: SharedHudState,
+    pub config: ClientConfig,
+    pub hud_state: SharedHudState,
+    pub store: Arc<Mutex<Store>>,
+    pub hotkeys: HotkeyHandle,
+    pub ui: client::ClientUiState,
     relay_tx: mpsc::Sender<ClientPacket>,
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
@@ -31,16 +36,21 @@ pub struct OrbHudApp {
 }
 
 impl OrbHudApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: ClientConfig,
         hud_state: SharedHudState,
         relay_tx: mpsc::Sender<ClientPacket>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+        store: Arc<Mutex<Store>>,
+        hotkeys: HotkeyHandle,
     ) -> Self {
         Self {
             config,
             hud_state,
+            store,
+            hotkeys,
             relay_tx,
             passphrase_tx,
             egui_ctx_tx,
@@ -50,6 +60,7 @@ impl OrbHudApp {
             last_surface: None,
             tray: None,
             tray_exit: Arc::new(AtomicBool::new(false)),
+            ui: client::ClientUiState::default(),
         }
     }
 
