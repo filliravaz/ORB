@@ -18,22 +18,30 @@ pub async fn run_relay_loop(
     hud_state: SharedHudState,
     mut outbound_rx: mpsc::Receiver<ClientPacket>,
     egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
+    mut auth_token_rx: watch::Receiver<String>,
 ) {
     let mut backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
+
+    // ORB_TOKEN precedence: `config.auth_token` is the effective token resolved
+    // at bootstrap (env ORB_TOKEN > store secret) and seeds the watch channel.
+    // The watch carries the EFFECTIVE token for the live session: a UI paste
+    // overrides the env token for this session; on restart, bootstrap restores
+    // env precedence. The bearer is re-read from the watch on every (re)connect
+    // so a change that arrived while backing off is never missed.
 
     loop {
         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connecting);
 
         match connect_channel(&config).await {
             Ok(channel) => {
+                let auth_token = auth_token_rx.borrow_and_update().clone();
                 let mut client = RelayServiceClient::new(channel);
                 let (stream_tx, stream_rx) = mpsc::channel::<ClientPacket>(128);
 
                 let mut req = Request::new(ReceiverStream::new(stream_rx));
-                if !config.auth_token.is_empty()
-                    && let Ok(val) =
-                        MetadataValue::try_from(format!("Bearer {}", config.auth_token))
+                if !auth_token.is_empty()
+                    && let Ok(val) = MetadataValue::try_from(format!("Bearer {auth_token}"))
                 {
                     req.metadata_mut().insert("authorization", val);
                 }
@@ -70,22 +78,24 @@ pub async fn run_relay_loop(
                                             set_status(
                                                 &hud_state,
                                                 &egui_ctx_rx,
-                                                LinkStatus::Error(err.message().to_string()),
+                                                relay_err_status(&err),
                                             );
                                             break;
                                         }
                                     }
+                                }
+                                _ = auth_token_rx.changed() => {
+                                    // The UI saved a new (or empty) relay token:
+                                    // break so the outer loop reconnects; the
+                                    // fresh bearer is read at connect time.
+                                    break;
                                 }
                             }
                         }
                     }
                     Err(err) => {
                         tracing::warn!("Relay Connect RPC failed: {err}");
-                        set_status(
-                            &hud_state,
-                            &egui_ctx_rx,
-                            LinkStatus::Error(err.message().to_string()),
-                        );
+                        set_status(&hud_state, &egui_ctx_rx, relay_err_status(&err));
                     }
                 }
             }
@@ -124,6 +134,17 @@ async fn connect_channel(
     }
 
     Ok(endpoint.connect().await?)
+}
+
+/// Map a relay RPC failure to a link status: a bad / expired / revoked token is
+/// surfaced as [`LinkStatus::Unauthenticated`] so the UI can prompt for a new
+/// token instead of showing a generic error pill.
+fn relay_err_status(err: &tonic::Status) -> LinkStatus {
+    if err.code() == tonic::Code::Unauthenticated {
+        LinkStatus::Unauthenticated
+    } else {
+        LinkStatus::Error(err.message().to_string())
+    }
 }
 
 fn handle_server_packet(
@@ -168,5 +189,76 @@ fn set_status(
     }
     if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::orb::relay::v1::ClientPacket;
+    use crate::state::HudState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    // A TCP server that accepts and immediately closes each connection: the
+    // relay's stream_relay fails, so the loop reconnects — letting us count
+    // connection attempts across a token change.
+    #[tokio::test]
+    async fn reconnects_after_relay_token_change() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+
+        let accepts_bg = Arc::clone(&accepts);
+        tokio::spawn(async move {
+            // Accept and immediately close each connection (dropping _sock);
+            // the relay's stream then fails and it reconnects.
+            while let Ok((_sock, _peer)) = listener.accept().await {
+                accepts_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (outbound_tx, outbound_rx) = mpsc::channel::<ClientPacket>(8);
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let (token_tx, token_rx) = watch::channel(String::new());
+
+        let config = ClientConfig {
+            server_grpc_addr: format!("http://{addr}"),
+            ..ClientConfig::default()
+        };
+
+        let handle = tokio::spawn(run_relay_loop(
+            config,
+            Arc::clone(&hud_state),
+            outbound_rx,
+            ctx_rx,
+            token_rx,
+        ));
+
+        // Wait for the first connection attempt.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while accepts.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for the first relay connection");
+
+        let before = accepts.load(Ordering::SeqCst);
+
+        // Change the token: the relay must reconnect (with the new bearer).
+        token_tx.send("new-token".to_string()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while accepts.load(Ordering::SeqCst) <= before {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for a reconnect after the token change");
+
+        drop(outbound_tx);
+        handle.abort();
     }
 }

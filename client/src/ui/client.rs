@@ -71,6 +71,8 @@ pub enum UiTab {
 #[derive(Debug, Default)]
 pub struct ClientUiState {
     pub callsign: String,
+    /// Draft relay token pasted by the user; saved (encrypted) on Save.
+    pub token: String,
     pub hotkeys: [String; 5],
     pub hotkey_error: Option<String>,
     pub hotkey_saved: bool,
@@ -102,6 +104,7 @@ impl ClientUiState {
     ) -> Self {
         Self {
             callsign: general.callsign.clone(),
+            token: String::new(),
             hotkeys: [
                 hotkeys.toggle_hud.clone(),
                 hotkeys.toggle_interact.clone(),
@@ -483,6 +486,26 @@ fn text_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
     });
 }
 
+/// A monospace single-line password edit styled to the palette (masks input).
+fn password_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
+    let frame = egui::Frame::new()
+        .fill(INPUT_BG)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(8, 3));
+    frame.show(ui, |ui| {
+        ui.add_sized(
+            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 6.0),
+            egui::TextEdit::singleline(s)
+                .frame(false)
+                .font(egui::FontId::monospace(11.0))
+                .text_color(TXT)
+                .password(true)
+                .hint_text(hint),
+        );
+    });
+}
+
 /// A read-only field styled like [`text_edit`] but not editable — used to
 /// display a hotkey binding.
 fn read_only_field(ui: &mut egui::Ui, text: &str, width: f32, color: egui::Color32) {
@@ -572,41 +595,47 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     // Account & session
     card(ui, app, "Account & session", None, |ui, app| {
         subsection(ui, app, true, "Session", |ui, app| {
-            kv_row(ui, "logged in", |ui| {
-                let mut callsign = app.ui.callsign.clone();
-                text_edit(ui, &mut callsign, 140.0, "callsign");
-                if callsign != app.ui.callsign {
-                    app.ui.callsign = callsign.clone();
-                    app.config.callsign = callsign.clone();
-                    let g = app.store.lock().unwrap();
-                    let mut general = settings::get_general(&g).unwrap_or_default();
-                    general.callsign = callsign;
-                    let _ = settings::set_general(&g, &general);
+            kv_row(ui, "relay token", |ui| {
+                password_edit(ui, &mut app.ui.token, 220.0, "paste relay token");
+            });
+            kv_row(ui, "callsign", |ui| {
+                text_edit(ui, &mut app.ui.callsign, 140.0, "callsign");
+            });
+            ui.horizontal(|ui| {
+                if btn(ui, "Save", true) {
+                    save_account(app);
                 }
-                ui.label(egui::RichText::new(" · ").color(MUTED).size(11.0));
+                if btn(ui, "Log out", false) {
+                    log_out(app);
+                }
                 if logged_in {
-                    pill(ui, "role verified", GREEN);
+                    pill(ui, "token stored", GREEN);
                 } else {
                     pill(ui, "no token", MUTED);
                 }
             });
-        });
-        subsection(ui, app, false, "Auth", |ui, app| {
-            ui.horizontal(|ui| {
-                if btn(ui, "Log in with Discord", true) {
-                    open_login_url(&app.config.server_grpc_addr);
-                    app.ui.account_notice = Some("Opening server login…".into());
-                }
-                if btn(ui, "Log out", false) {
-                    let g = app.store.lock().unwrap();
-                    let _ = g.secret_delete(SECRET_RELAY_TOKEN);
-                    drop(g);
-                    app.config.auth_token.clear();
-                    app.ui.account_notice = Some("Logged out — token dropped.".into());
-                }
-            });
+            // Notice area: inline save/logout feedback, then any relay auth
+            // failure so a wrong token is never a silent "ERR" pill.
             if let Some(msg) = app.ui.account_notice.clone() {
                 ui.label(egui::RichText::new(msg).size(10.0).color(MUTED));
+            }
+            let relay_status = app.hud_state.lock().unwrap().relay_status.clone();
+            match relay_status {
+                LinkStatus::Unauthenticated => {
+                    ui.label(
+                        egui::RichText::new("Relay rejected the token — paste a valid one and Save.")
+                            .size(10.0)
+                            .color(RED),
+                    );
+                }
+                LinkStatus::Error(msg) => {
+                    ui.label(
+                        egui::RichText::new(format!("Relay error: {msg}"))
+                            .size(10.0)
+                            .color(RED),
+                    );
+                }
+                _ => {}
             }
         });
     });
@@ -763,16 +792,40 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     });
 }
 
-/// Stub for S6: open the server login page in the default browser.
-fn open_login_url(server_addr: &str) {
-    let host = server_addr
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    let url = format!("https://{host}/login");
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .spawn();
+/// Save the pasted relay token + callsign: encrypt the token into the store,
+/// persist the callsign, update the live config, and push the new bearer to the
+/// relay loop so it reconnects with it.
+fn save_account(app: &mut OrbHudApp) {
+    let token = app.ui.token.trim().to_string();
+    if token.is_empty() {
+        app.ui.account_notice = Some("Paste a relay token before saving.".into());
+        return;
+    }
+    let callsign = app.ui.callsign.trim().to_string();
+
+    {
+        let g = app.store.lock().unwrap();
+        let _ = g.secret_set(SECRET_RELAY_TOKEN, token.as_bytes());
+        let mut general = settings::get_general(&g).unwrap_or_default();
+        general.callsign = callsign.clone();
+        let _ = settings::set_general(&g, &general);
+    }
+    app.config.auth_token = token.clone();
+    app.config.callsign = callsign.clone();
+    app.ui.callsign = callsign;
+    let _ = app.relay_token_tx.send(token);
+    app.ui.account_notice = Some("Account saved — relay reconnecting.".into());
+}
+
+/// Drop the stored relay token and clear the live bearer; the relay loop
+/// reconnects without an authorization header.
+fn log_out(app: &mut OrbHudApp) {
+    let g = app.store.lock().unwrap();
+    let _ = g.secret_delete(SECRET_RELAY_TOKEN);
+    drop(g);
+    app.config.auth_token.clear();
+    let _ = app.relay_token_tx.send(String::new());
+    app.ui.account_notice = Some("Logged out — token dropped.".into());
 }
 
 fn save_hotkeys(app: &mut OrbHudApp) -> bool {

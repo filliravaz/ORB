@@ -36,6 +36,9 @@ pub struct OrbHudApp {
     relay_tx: mpsc::Sender<ClientPacket>,
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+    /// Carries the EFFECTIVE relay bearer to the relay loop; the Account card
+    /// sends a pasted token (or "" on log out) here to force a reconnect.
+    relay_token_tx: watch::Sender<String>,
     hwnd: Option<isize>,
     last_click_through: Option<bool>,
     ctx_sent: bool,
@@ -52,6 +55,7 @@ impl OrbHudApp {
         relay_tx: mpsc::Sender<ClientPacket>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
+        relay_token_tx: watch::Sender<String>,
         store: Arc<Mutex<Store>>,
         hotkeys: HotkeyHandle,
     ) -> Self {
@@ -72,6 +76,7 @@ impl OrbHudApp {
             relay_tx,
             passphrase_tx,
             egui_ctx_tx,
+            relay_token_tx,
             hwnd: None,
             last_click_through: None,
             ctx_sent: false,
