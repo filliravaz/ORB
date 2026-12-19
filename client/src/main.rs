@@ -107,6 +107,12 @@ fn main() -> eframe::Result<()> {
                     HotkeyAction::ToggleInteract => {
                         let mut guard = hud_state.lock().unwrap();
                         guard.interactive = !guard.interactive;
+                        drop(guard);
+                        // Re-run the overlay's min-size enforcement immediately so
+                        // locking/unlocking never leaves a sub-min window.
+                        if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
                     }
                     HotkeyAction::ToggleHud => {
                         let mut guard = hud_state.lock().unwrap();

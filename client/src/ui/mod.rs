@@ -237,6 +237,13 @@ impl eframe::App for OrbHudApp {
             }
         }
 
+        // Keep the overlay repainting every frame so the min-size guard above
+        // re-fires even while the overlay is locked (click-through) and egui
+        // would otherwise go idle.
+        if surface == AppSurface::Overlay && visible {
+            ctx.request_repaint();
+        }
+
         // (f) Dispatch to the active surface.
         match surface {
             AppSurface::Overlay => {
