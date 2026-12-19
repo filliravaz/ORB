@@ -2,12 +2,19 @@ use eframe::egui;
 
 use crate::proto::orb::relay::v1::AlertKind;
 use crate::state::LinkStatus;
+use crate::store::settings;
+use crate::win32_overlay;
 
 use super::OrbHudApp;
 
+/// Size of the bottom-right resize grip, in points.
+const GRIP: f32 = 14.0;
+/// Gap between the grip and the window's bottom-right corner, in points.
+const GRIP_MARGIN: f32 = 4.0;
+
 /// Overlay UI surface: the in-game HUD. Moved verbatim from the old `hud.rs`
 /// so behaviour is byte-identical when the Client UI is closed.
-pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
+pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     let (
         visible,
         interactive,
@@ -57,6 +64,11 @@ pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
+            // The CentralPanel fills the window and the teal frame is drawn on
+            // top of it, so the CentralPanel rect *is* the visible panel's rect.
+            // Anchor the resize grip to its bottom-right corner (not the OS
+            // window rect) so it always sits on the teal-bordered panel.
+            let panel_rect = ui.max_rect();
             frame_style.show(ui, |ui| {
                 // Header bar
                 let header_resp = ui.horizontal(|ui| {
@@ -98,7 +110,12 @@ pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
                         egui::Sense::drag(),
                     );
                     if drag.drag_started() {
+                        app.overlay_dragging = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag.drag_stopped() {
+                        app.overlay_dragging = false;
+                        persist_geometry(app);
                     }
                 }
 
@@ -334,8 +351,70 @@ pub fn show(ctx: &egui::Context, app: &OrbHudApp) {
                         app.hud_state.lock().unwrap().draft_message = draft;
                     });
                 }
+
+                // Bottom-right resize grip. Only while the overlay is both
+                // interactive and resizable; dragging it resizes south-east.
+                if interactive && app.overlay.resizable {
+                    let grip_rect = egui::Rect::from_min_size(
+                        panel_rect.max - egui::vec2(GRIP + GRIP_MARGIN, GRIP + GRIP_MARGIN),
+                        egui::vec2(GRIP, GRIP),
+                    );
+                    let grip = ui.interact(
+                        grip_rect,
+                        ui.id().with("overlay_resize_grip"),
+                        egui::Sense::drag(),
+                    );
+                    if grip.drag_started() {
+                        app.overlay_dragging = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
+                            egui::ResizeDirection::SouthEast,
+                        ));
+                    }
+                    if grip.drag_stopped() {
+                        app.overlay_dragging = false;
+                        persist_geometry(app);
+                    }
+                    ui.painter().add(egui::Shape::line(
+                        vec![
+                            egui::pos2(grip_rect.max.x - 3.0, grip_rect.min.y + 3.0),
+                            egui::pos2(grip_rect.min.x + 3.0, grip_rect.max.y - 3.0),
+                            egui::pos2(grip_rect.max.x - 7.0, grip_rect.max.y - 3.0),
+                            egui::pos2(grip_rect.min.x + 3.0, grip_rect.min.y + 7.0),
+                        ],
+                        egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 140),
+                        ),
+                    ));
+                }
             });
         });
+}
+
+/// Read the window's current geometry back from Win32, mirror it into the
+/// Client UI drafts and persist it, so a drag/resize survives a restart.
+fn persist_geometry(app: &mut OrbHudApp) {
+    let Some(hwnd) = app.hwnd else {
+        return;
+    };
+    let Some((x, y, right, bottom)) = win32_overlay::window_rect(hwnd) else {
+        return;
+    };
+    let w = (right - x).max(1) as u32;
+    let h = (bottom - y).max(1) as u32;
+
+    app.ui.overlay_x = x;
+    app.ui.overlay_y = y;
+    app.ui.overlay_w = w;
+    app.ui.overlay_h = h;
+
+    let guard = app.store.lock().unwrap();
+    let mut o = settings::get_overlay(&guard).unwrap_or_default();
+    o.x = x;
+    o.y = y;
+    o.w = w;
+    o.h = h;
+    let _ = settings::set_overlay(&guard, &o);
 }
 
 fn status_pill(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {

@@ -13,6 +13,8 @@ use crate::hotkeys::HotkeyHandle;
 use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
 use crate::state::{AppSurface, SharedHudState, now_ms};
 use crate::store::Store;
+use crate::store::settings;
+use crate::store::settings::{OverlayGroup, OVERLAY_MIN_H, OVERLAY_MIN_W};
 use crate::tray;
 use crate::win32_overlay;
 
@@ -24,6 +26,13 @@ pub struct OrbHudApp {
     pub store: Arc<Mutex<Store>>,
     pub hotkeys: HotkeyHandle,
     pub ui: client::ClientUiState,
+    /// Persisted overlay geometry / options, seeded from the store on start.
+    pub overlay: OverlayGroup,
+    /// True while a header drag or corner resize is in flight; the per-frame
+    /// work-area clamp stands down so it cannot fight the OS drag loop.
+    pub overlay_dragging: bool,
+    /// One-shot flag so the min-size diagnostic prints only on the first fire.
+    min_diag_done: bool,
     relay_tx: mpsc::Sender<ClientPacket>,
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
@@ -46,6 +55,15 @@ impl OrbHudApp {
         store: Arc<Mutex<Store>>,
         hotkeys: HotkeyHandle,
     ) -> Self {
+        // Restore the last overlay geometry / options from the DB, clamping the
+        // size up to the minimum so a too-small stored row (e.g. persisted by an
+        // earlier buggy run) can never shrink the window. Self-heal the row.
+        let mut overlay = settings::get_overlay(&store.lock().unwrap()).unwrap_or_default();
+        if overlay.w < OVERLAY_MIN_W || overlay.h < OVERLAY_MIN_H {
+            overlay.w = overlay.w.max(OVERLAY_MIN_W);
+            overlay.h = overlay.h.max(OVERLAY_MIN_H);
+            let _ = settings::set_overlay(&store.lock().unwrap(), &overlay);
+        }
         Self {
             config,
             hud_state,
@@ -61,6 +79,9 @@ impl OrbHudApp {
             tray: None,
             tray_exit: Arc::new(AtomicBool::new(false)),
             ui: client::ClientUiState::default(),
+            overlay,
+            overlay_dragging: false,
+            min_diag_done: false,
         }
     }
 
@@ -124,7 +145,21 @@ impl eframe::App for OrbHudApp {
             match surface {
                 AppSurface::Overlay => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([380.0, 260.0].into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
+                        self.overlay.w.max(OVERLAY_MIN_W) as f32,
+                        self.overlay.h.max(OVERLAY_MIN_H) as f32,
+                    ]
+                    .into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition([
+                        self.overlay.x as f32,
+                        self.overlay.y as f32,
+                    ]
+                    .into()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize([
+                        OVERLAY_MIN_W as f32,
+                        OVERLAY_MIN_H as f32,
+                    ]
+                    .into()));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title("ORB HUD".to_owned()));
                 }
                 AppSurface::ClientUi => {
@@ -137,14 +172,15 @@ impl eframe::App for OrbHudApp {
         }
 
         // (e) Click-through. The settings window always takes input; the overlay
-        // only does while it is both visible and in interactive mode.
+        // only does while it is both visible and in interactive mode, and never
+        // while resizing is disabled (a frozen HUD must not eat mouse clicks).
         let (visible, interactive) = {
             let guard = self.hud_state.lock().unwrap();
             (guard.visible, guard.interactive)
         };
         let click_through = match surface {
             AppSurface::ClientUi => false,
-            AppSurface::Overlay => !interactive || !visible,
+            AppSurface::Overlay => !interactive || !visible || !self.overlay.resizable,
         };
         if self.last_click_through != Some(click_through) {
             if let Some(hwnd) = self.hwnd {
@@ -152,6 +188,60 @@ impl eframe::App for OrbHudApp {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(click_through));
             self.last_click_through = Some(click_through);
+        }
+
+        // (e2) Keep the overlay on-screen. Skipped while a drag/resize is in
+        // flight so the clamp cannot fight the OS drag loop; the frame after it
+        // stops still clamps once, which is what pulls a dragged window back.
+        if surface == AppSurface::Overlay
+            && visible
+            && !self.overlay_dragging
+            && let Some(hwnd) = self.hwnd
+            && let Some(rect) = win32_overlay::window_rect(hwnd)
+        {
+            let clamped = win32_overlay::clamp_to_work_area(rect, win32_overlay::work_area());
+            if clamped != rect {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition([
+                    clamped.0 as f32,
+                    clamped.1 as f32,
+                ]
+                .into()));
+            }
+            // Enforce the minimum size even if MinInnerSize was lost. The window
+            // rect is in physical pixels, so scale the point-based minimum by the
+            // current pixels-per-point before comparing; send InnerSize back in
+            // points so the two guards stay unit-consistent on DPI-scaled displays.
+            let ppp = ctx.pixels_per_point();
+            let min_w_px = (OVERLAY_MIN_W as f32 * ppp).ceil() as i32;
+            let min_h_px = (OVERLAY_MIN_H as f32 * ppp).ceil() as i32;
+            let w = rect.2 - rect.0;
+            let h = rect.3 - rect.1;
+            if w < min_w_px || h < min_h_px {
+                // egui's ViewportCommand path is not always honoured by the
+                // winit backend, so force the OS window size directly too.
+                win32_overlay::set_window_size(hwnd, w.max(min_w_px), h.max(min_h_px));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
+                    (w.max(min_w_px) as f32) / ppp,
+                    (h.max(min_h_px) as f32) / ppp,
+                ]
+                .into()));
+                // Keep repainting so the guard keeps enforcing even while the
+                // overlay is locked (click-through) and would otherwise go idle.
+                ctx.request_repaint();
+                if !self.min_diag_done {
+                    self.min_diag_done = true;
+                    eprintln!(
+                        "[orb] min-guard rect={rect:?} ppp={ppp} min_w_px={min_w_px} min_h_px={min_h_px}"
+                    );
+                }
+            }
+        }
+
+        // Keep the overlay repainting every frame so the min-size guard above
+        // re-fires even while the overlay is locked (click-through) and egui
+        // would otherwise go idle.
+        if surface == AppSurface::Overlay && visible {
+            ctx.request_repaint();
         }
 
         // (f) Dispatch to the active surface.
