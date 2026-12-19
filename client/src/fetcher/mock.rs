@@ -161,10 +161,10 @@ pub(crate) async fn run_mock_telemetry(
 mod tests {
     use super::*;
     use crate::fetcher::{BoxFuture, TelemetrySource, pump};
-    use crate::proto::orb::relay::v1::{ClientPacket, DiscreteEventKind, client_packet};
+    use crate::proto::orb::relay::v1::{ClientPacket, DiscreteEventKind, TelemetryProfile, client_packet};
     use crate::state::HudState;
     use sc_telemetry_proto::v1::{EventsFrame, GameEvent, game_event::GameEventType};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, RwLock};
     use tokio::sync::mpsc;
 
     /// A [`TelemetrySource`] that yields a fixed list of frames, then ends.
@@ -286,8 +286,10 @@ mod tests {
         let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
         let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(32);
 
+        let mut prof = TelemetryProfile::client_default();
+        prof.callsign = "TestPilot".to_string();
         let throttler = TelemetryThrottler::new(
-            "TestPilot".to_string(),
+            Arc::new(RwLock::new(prof)),
             Arc::clone(&hud_state),
             relay_tx,
         );

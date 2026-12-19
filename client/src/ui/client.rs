@@ -470,25 +470,6 @@ fn btn(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
     ui.add(b).clicked()
 }
 
-/// A monospace single-line text edit styled to the palette.
-fn text_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
-    let frame = egui::Frame::new()
-        .fill(INPUT_BG)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 3));
-    frame.show(ui, |ui| {
-        ui.add_sized(
-            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 6.0),
-            egui::TextEdit::singleline(s)
-                .frame(false)
-                .font(egui::FontId::monospace(11.0))
-                .text_color(TXT)
-                .hint_text(hint),
-        );
-    });
-}
-
 /// A monospace single-line password edit styled to the palette (masks input).
 fn password_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
     let frame = egui::Frame::new()
@@ -509,8 +490,8 @@ fn password_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
     });
 }
 
-/// A read-only field styled like [`text_edit`] but not editable — used to
-/// display a hotkey binding.
+/// A read-only field styled like an input but not editable — used to display a
+/// hotkey binding or a server-authored value such as the callsign.
 fn read_only_field(ui: &mut egui::Ui, text: &str, width: f32, color: egui::Color32) {
     let frame = egui::Frame::new()
         .fill(INPUT_BG)
@@ -535,9 +516,9 @@ fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         (g.sc_status.clone(), g.relay_status.clone())
     };
     let (pos_hz, status_hz) = {
-        let g = app.store.lock().unwrap();
-        let t = settings::get_telemetry(&g).unwrap_or_default();
-        (t.position_hz, t.status_hz)
+        // S8: rates come from the live server profile, not the store mirror.
+        let p = app.profile.read().unwrap();
+        (p.position_hz, p.status_hz)
     };
 
     // Connection
@@ -605,7 +586,10 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 password_edit(ui, &mut app.ui.token, 220.0, t("client.hint_token"));
             });
             kv_row(ui, t("client.kv_callsign"), |ui| {
-                text_edit(ui, &mut app.ui.callsign, 140.0, t("client.hint_callsign"));
+                // Callsign is server-authored (S8): display the live profile
+                // value read-only instead of a free-text edit.
+                let callsign = app.profile.read().unwrap().callsign.clone();
+                read_only_field(ui, &callsign, 140.0, TXT);
             });
             kv_row(ui, t("client.kv_language"), |ui| {
                 lang_button(ui, app, "EN", i18n::Locale::En);

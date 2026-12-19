@@ -11,17 +11,21 @@ use crate::config::ClientConfig;
 use crate::proto::orb::relay::v1::{
     ClientPacket, ServerPacket, relay_service_client::RelayServiceClient, server_packet,
 };
-use crate::state::{AlertItem, LinkStatus, SharedHudState};
+use crate::state::{AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile};
 
 pub async fn run_relay_loop(
     config: ClientConfig,
     hud_state: SharedHudState,
+    profile: SharedTelemetryProfile,
     mut outbound_rx: mpsc::Receiver<ClientPacket>,
     egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
     mut auth_token_rx: watch::Receiver<String>,
 ) {
     let mut backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
+    // Highest telemetry-profile revision applied so far; monotonic across
+    // reconnects so a re-pushed profile is only applied when it is newer.
+    let mut last_rev: u64 = 0;
 
     // ORB_TOKEN precedence: `config.auth_token` is the effective token resolved
     // at bootstrap (env ORB_TOKEN > store secret) and seeds the watch channel.
@@ -67,7 +71,13 @@ pub async fn run_relay_loop(
                                 maybe_in = inbound.message() => {
                                     match maybe_in {
                                         Ok(Some(pkt)) => {
-                                            handle_server_packet(pkt, &hud_state, &egui_ctx_rx);
+                                            handle_server_packet(
+                                                pkt,
+                                                &hud_state,
+                                                &egui_ctx_rx,
+                                                &profile,
+                                                &mut last_rev,
+                                            );
                                         }
                                         Ok(None) => {
                                             tracing::warn!("Relay stream closed by server");
@@ -151,7 +161,19 @@ fn handle_server_packet(
     pkt: ServerPacket,
     hud_state: &SharedHudState,
     egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
+    profile: &SharedTelemetryProfile,
+    last_rev: &mut u64,
 ) {
+    // The server telemetry profile is applied OUTSIDE the hud_state lock so a
+    // profile write never blocks on (or is blocked by) HUD updates. Only a
+    // strictly newer revision is applied.
+    if let Some(server_packet::Payload::Profile(p)) = &pkt.payload
+        && p.revision > *last_rev
+    {
+        *last_rev = p.revision;
+        *profile.write().unwrap() = p.clone();
+    }
+
     {
         let mut guard = hud_state.lock().unwrap();
         match pkt.payload {
@@ -168,7 +190,7 @@ fn handle_server_packet(
                 guard.last_notice = Some(format!("[{}] {}", notice.level, notice.message));
             }
             Some(server_packet::Payload::Profile(_)) => {
-                // Telemetry profile application lands in a later sprint; ignore for now.
+                // Applied above, outside the lock.
             }
             None => {}
         }
@@ -198,10 +220,10 @@ fn set_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::orb::relay::v1::ClientPacket;
+    use crate::proto::orb::relay::v1::{ClientPacket, TelemetryProfile};
     use crate::state::HudState;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, RwLock};
 
     // A TCP server that accepts and immediately closes each connection: the
     // relay's stream_relay fails, so the loop reconnects — letting us count
@@ -234,6 +256,7 @@ mod tests {
         let handle = tokio::spawn(run_relay_loop(
             config,
             Arc::clone(&hud_state),
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
             outbound_rx,
             ctx_rx,
             token_rx,

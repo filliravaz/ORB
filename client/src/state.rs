@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use crate::proto::orb::relay::v1::{AlertKind, FleetAlert};
+use crate::proto::orb::relay::v1::{AlertKind, FleetAlert, TelemetryCategory, TelemetryProfile};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkStatus {
@@ -106,6 +106,32 @@ impl Default for HudState {
 }
 
 pub type SharedHudState = Arc<Mutex<HudState>>;
+
+/// Server-authored telemetry profile shared between the relay loop (writer) and
+/// the throttler / UI (readers). See [`TelemetryProfile`] for the semantics.
+pub type SharedTelemetryProfile = Arc<RwLock<TelemetryProfile>>;
+
+impl TelemetryProfile {
+    /// Local fallback used before the server pushes its first profile: the
+    /// historical 5 Hz position / 1 Hz status cadence, nothing blacklisted and
+    /// no server callsign yet.
+    pub fn client_default() -> Self {
+        Self {
+            revision: 0,
+            position_hz: 5.0,
+            status_hz: 1.0,
+            disabled_fields: Vec::new(),
+            disabled_categories: Vec::new(),
+            callsign: String::new(),
+        }
+    }
+
+    /// True when the COMMS category is blacklisted (fleet comms are suppressed).
+    pub fn is_comms_disabled(&self) -> bool {
+        self.disabled_categories
+            .contains(&(TelemetryCategory::Comms as i32))
+    }
+}
 
 impl HudState {
     pub fn push_alert(&mut self, alert: AlertItem) {

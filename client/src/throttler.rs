@@ -13,15 +13,15 @@ use tokio::sync::mpsc;
 use crate::proto::orb::relay::v1::{
     ActorHealthState, AmmoLevel, AmmoState, AnnunciatorLevel, AnnunciatorStates, ClientPacket,
     Direction3, DiscreteEvent, DiscreteEventKind, FuelState, InjurySeverity, PositionUpdate,
-    ShipHealthState, StatusUpdate, Vec3, client_packet,
+    ShipHealthState, StatusUpdate, TelemetryCategory, Vec3, client_packet,
 };
-use crate::state::{SharedHudState, TelemetryView, now_ms};
+use crate::state::{SharedHudState, SharedTelemetryProfile, TelemetryView, now_ms};
 
-const FAST_INTERVAL: Duration = Duration::from_millis(200); // 5 Hz position
-const SLOW_INTERVAL: Duration = Duration::from_millis(1000); // 1 Hz status
+const FAST_INTERVAL: Duration = Duration::from_millis(200); // 5 Hz position (HUD fallback cadence)
+const SLOW_INTERVAL: Duration = Duration::from_millis(1000); // 1 Hz status (unused once profile-driven)
 
 pub struct TelemetryThrottler {
-    callsign: String,
+    profile: SharedTelemetryProfile,
     hud_state: SharedHudState,
     egui_ctx: Option<egui::Context>,
     relay_tx: mpsc::Sender<ClientPacket>,
@@ -59,13 +59,13 @@ struct SlowFields {
 
 impl TelemetryThrottler {
     pub fn new(
-        callsign: String,
+        profile: SharedTelemetryProfile,
         hud_state: SharedHudState,
         relay_tx: mpsc::Sender<ClientPacket>,
     ) -> Self {
         let now = Instant::now();
         Self {
-            callsign,
+            profile,
             hud_state,
             egui_ctx: None,
             relay_tx,
@@ -87,8 +87,25 @@ impl TelemetryThrottler {
         let now = Instant::now();
         let ts = now_ms();
 
+        // Snapshot the active server profile under one short read lock, then
+        // work on owned locals so the lock is never held across awaits or sends.
+        let (pos_hz, status_hz, disabled_categories, disabled_fields, profile_callsign) = {
+            let p = self.profile.read().unwrap();
+            (
+                p.position_hz,
+                p.status_hz,
+                p.disabled_categories.clone(),
+                p.disabled_fields.clone(),
+                p.callsign.clone(),
+            )
+        };
+        let cat_disabled = |cat: TelemetryCategory| disabled_categories.contains(&(cat as i32));
+        let field_off = |name: &str| disabled_fields.iter().any(|f| f == name);
+
         // 1. Immediate discrete events from EventsFrame
-        if let Some(events_frame) = &frame.events {
+        if !cat_disabled(TelemetryCategory::Events)
+            && let Some(events_frame) = &frame.events
+        {
             for ev in &events_frame.events {
                 let kind = match GameEventType::try_from(ev.r#type)
                     .unwrap_or(GameEventType::Unspecified)
@@ -279,8 +296,15 @@ impl TelemetryThrottler {
             }
         }
 
-        // 6. Send StatusUpdate at 1 Hz (health, ship health, annunciators, ammo, fuel, metadata)
-        if now.duration_since(self.last_slow_send) >= SLOW_INTERVAL {
+        // 6. Send StatusUpdate at the profile's status_hz (1 Hz by default).
+        // A blacklisted STATUS category skips the send entirely and leaves
+        // last_slow_send untouched so the next enabled frame still fires.
+        let status_interval =
+            (status_hz > 0.0).then(|| Duration::from_secs_f32(1.0 / status_hz));
+        if let Some(si) = status_interval
+            && now.duration_since(self.last_slow_send) >= si
+            && !cat_disabled(TelemetryCategory::Status)
+        {
             self.last_slow_send = now;
 
             if let Some(vs) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
@@ -408,17 +432,35 @@ impl TelemetryThrottler {
                 extra.insert("qt_eta_s".to_string(), qt_eta_str);
             }
 
+            // Blacklisted CONTRACTS fields are dropped from the extra map.
+            if field_off("contracts") {
+                extra.remove("contract_title");
+                extra.remove("contract_objective");
+            }
+
             let status = StatusUpdate {
-                callsign: self.callsign.clone(),
+                callsign: profile_callsign.clone(),
                 ship_name: self.cached_slow.ship_name.clone(),
                 ship_class: self.cached_slow.ship_class.clone(),
                 master_mode: master_mode.clone(),
                 qdrv_spooled,
                 locomotion: self.cached_slow.locomotion.clone(),
                 crew_role: self.cached_slow.crew_role.clone(),
-                crime_stat: self.cached_slow.crime_stat,
-                location: self.cached_slow.location.clone(),
-                uec_balance: self.cached_slow.uec_balance,
+                crime_stat: if field_off("crime_stat") {
+                    0
+                } else {
+                    self.cached_slow.crime_stat
+                },
+                location: if field_off("location") {
+                    String::new()
+                } else {
+                    self.cached_slow.location.clone()
+                },
+                uec_balance: if field_off("uec") {
+                    0
+                } else {
+                    self.cached_slow.uec_balance
+                },
                 actor_health: Some(ActorHealthState {
                     health: self.cached_slow.actor_health,
                     oxygen: self.cached_slow.actor_oxygen,
@@ -435,21 +477,33 @@ impl TelemetryThrottler {
                     shield_level,
                     shield_faces,
                 }),
-                annunciators,
-                ammo: Some(AmmoState {
-                    overall: AmmoLevel::Unspecified as i32,
-                    guns: AmmoLevel::Unspecified as i32,
-                    missiles: AmmoLevel::Unspecified as i32,
-                    torpedoes: AmmoLevel::Unspecified as i32,
-                    bombs: AmmoLevel::Unspecified as i32,
-                    decoy_count: self.cached_slow.decoy_count,
-                    noise_count: self.cached_slow.noise_count,
-                }),
-                fuel: Some(FuelState {
-                    hydrogen: self.cached_slow.hydrogen_fuel,
-                    quantum: self.cached_slow.quantum_fuel,
-                    boost_reserves: self.cached_slow.boost_reserves,
-                }),
+                annunciators: if field_off("annunciators") {
+                    None
+                } else {
+                    annunciators
+                },
+                ammo: if field_off("ammo") {
+                    None
+                } else {
+                    Some(AmmoState {
+                        overall: AmmoLevel::Unspecified as i32,
+                        guns: AmmoLevel::Unspecified as i32,
+                        missiles: AmmoLevel::Unspecified as i32,
+                        torpedoes: AmmoLevel::Unspecified as i32,
+                        bombs: AmmoLevel::Unspecified as i32,
+                        decoy_count: self.cached_slow.decoy_count,
+                        noise_count: self.cached_slow.noise_count,
+                    })
+                },
+                fuel: if field_off("fuel") {
+                    None
+                } else {
+                    Some(FuelState {
+                        hydrogen: self.cached_slow.hydrogen_fuel,
+                        quantum: self.cached_slow.quantum_fuel,
+                        boost_reserves: self.cached_slow.boost_reserves,
+                    })
+                },
                 extra,
             };
 
@@ -460,8 +514,16 @@ impl TelemetryThrottler {
             let _ = self.relay_tx.try_send(status_pkt);
         }
 
-        // 7. Downsample position telemetry & HUD repaint to 5 Hz (200ms)
-        if now.duration_since(self.last_fast_send) < FAST_INTERVAL {
+        // 7. Downsample position telemetry & HUD repaint to the profile's
+        // position_hz. pos_hz <= 0 disables position sends but keeps the HUD on
+        // the fallback cadence; a blacklisted POSITION category likewise skips
+        // only the send while the HUD view keeps updating.
+        let pos_interval = if pos_hz > 0.0 {
+            Duration::from_secs_f32(1.0 / pos_hz)
+        } else {
+            FAST_INTERVAL
+        };
+        if now.duration_since(self.last_fast_send) < pos_interval {
             return;
         }
         self.last_fast_send = now;
@@ -486,9 +548,13 @@ impl TelemetryThrottler {
             ctx.request_repaint();
         }
 
+        if pos_hz <= 0.0 || cat_disabled(TelemetryCategory::Position) {
+            return;
+        }
+
         let heading_rad = heading.to_radians();
         let position = PositionUpdate {
-            callsign: self.callsign.clone(),
+            callsign: profile_callsign.clone(),
             coords: Some(Vec3 {
                 x: 0.0,
                 y: 0.0,
@@ -537,4 +603,240 @@ fn is_alert_level(level: AnnunciatorLevel) -> bool {
             | AnnunciatorLevel::MajorOn
             | AnnunciatorLevel::MajorFlashing
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::orb::relay::v1::TelemetryProfile;
+    use crate::state::HudState;
+    use sc_telemetry_proto::v1::{
+        ActorCrewRole, ActorFrame, ActorLocomotionState, ActorState, FrameHeader, GameFrame,
+        GameState, VehicleAnnunciator, VehicleFlight, VehicleFlightInstruments, VehicleFlightState,
+        VehicleFrame, VehicleMasterMode, VehicleMasterModeState, VehicleShields, VehicleState,
+        VehicleType,
+    };
+    use std::sync::{Arc, Mutex, RwLock};
+    use tokio::sync::mpsc;
+
+    /// A synthetic in-game frame: one ship + one seated pilot, no events.
+    fn synth_frame() -> TelemetryStreamResponse {
+        TelemetryStreamResponse {
+            header: Some(FrameHeader {
+                sequence: 0,
+                game_time_unix_ms: 0,
+            }),
+            game: Some(GameFrame {
+                state: GameState::InGame as i32,
+                menu_open: false,
+                game_mode: String::new(),
+                debug: None,
+            }),
+            vehicle: Some(VehicleFrame {
+                state: Some(VehicleState {
+                    name: "TestShip".to_string(),
+                    class_name: "TST".to_string(),
+                    manufacturer: String::new(),
+                    r#type: VehicleType::Spaceship as i32,
+                    lights_enabled: false,
+                    health: Some(1.0),
+                    shields: Some(VehicleShields {
+                        level: 0.5,
+                        faces: vec![0.5; 4],
+                    }),
+                    master_mode: Some(VehicleMasterModeState {
+                        mode: VehicleMasterMode::Scm as i32,
+                        spooled: false,
+                    }),
+                    flight: Some(VehicleFlight {
+                        state: Some(VehicleFlightState {
+                            is_landed: false,
+                            gear: None,
+                            vtol: None,
+                            transformation: None,
+                        }),
+                        settings: None,
+                        instruments: Some(VehicleFlightInstruments {
+                            speed: 100.0,
+                            hydrogen_fuel: 0.5,
+                            quantum_fuel: Some(0.5),
+                            g_meter: None,
+                            boost: None,
+                            altitude: Some(500.0),
+                            radar_altitude: 0.0,
+                            vertical_speed_indicator: 0.0,
+                            atmospheric_density: 0.0,
+                            heading: 90.0,
+                        }),
+                    }),
+                    doors: None,
+                    annunciators: None,
+                    power: None,
+                    quantum_travel: None,
+                }),
+            }),
+            actor: Some(ActorFrame {
+                vitals: None,
+                state: Some(ActorState {
+                    locomotion: ActorLocomotionState::Seated as i32,
+                    crew_role: ActorCrewRole::Pilot as i32,
+                    seat_name: String::new(),
+                    uec_balance: 100,
+                    operator_mode: None,
+                    location: None,
+                    tracked_contract: None,
+                    crime_stat: 0,
+                    player_name: "Synth".to_string(),
+                }),
+                environment: None,
+            }),
+            weapons: None,
+            events: None,
+            force_feedback: None,
+            turret: None,
+        }
+    }
+
+    /// Same as [`synth_frame`] but with a full annunciator panel so the Status
+    /// payload carries `annunciators: Some(..)`.
+    fn synth_frame_annunciators() -> TelemetryStreamResponse {
+        let mut frame = synth_frame();
+        if let Some(vs) = frame
+            .vehicle
+            .as_mut()
+            .and_then(|v| v.state.as_mut())
+        {
+            vs.annunciators = Some(VehicleAnnunciator {
+                pwr: AnnunciatorState::Nominal as i32,
+                wpn: AnnunciatorState::Nominal as i32,
+                thr: AnnunciatorState::Nominal as i32,
+                shld: AnnunciatorState::Nominal as i32,
+                cool: AnnunciatorState::Nominal as i32,
+                qdrv: AnnunciatorState::Nominal as i32,
+                radr: AnnunciatorState::Nominal as i32,
+                prox: AnnunciatorState::Nominal as i32,
+                hit: AnnunciatorState::Nominal as i32,
+                misl: AnnunciatorState::Nominal as i32,
+            });
+        }
+        frame
+    }
+
+    fn profile(profile: TelemetryProfile) -> SharedTelemetryProfile {
+        Arc::new(RwLock::new(profile))
+    }
+
+    /// Feed synthetic frames into the throttler for `dur`, then drain the relay
+    /// channel into a vector.
+    async fn run_for(
+        throttler: &mut TelemetryThrottler,
+        rx: &mut mpsc::Receiver<ClientPacket>,
+        dur: Duration,
+    ) -> Vec<ClientPacket> {
+        let start = Instant::now();
+        while start.elapsed() < dur {
+            throttler.ingest(synth_frame()).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut packets = Vec::new();
+        while let Ok(pkt) = rx.try_recv() {
+            packets.push(pkt);
+        }
+        packets
+    }
+
+    fn count_positions(packets: &[ClientPacket]) -> usize {
+        packets
+            .iter()
+            .filter(|p| matches!(p.payload, Some(client_packet::Payload::Position(_))))
+            .count()
+    }
+
+    // (a) position_hz = 1 => at most ~4 Position packets over 3 s.
+    #[tokio::test]
+    async fn position_hz_one_caps_position_packets() {
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(512);
+        let mut prof = TelemetryProfile::client_default();
+        prof.position_hz = 1.0;
+        let mut throttler = TelemetryThrottler::new(profile(prof), hud_state, relay_tx);
+
+        let packets = run_for(&mut throttler, &mut relay_rx, Duration::from_secs(3)).await;
+        let positions = count_positions(&packets);
+        assert!(
+            positions <= 4,
+            "expected <= 4 Position packets at 1 Hz over 3 s, got {positions}"
+        );
+    }
+
+    // (b) disabled STATUS => zero Status, at least one Position over 2 s.
+    #[tokio::test]
+    async fn disabled_status_suppresses_status_only() {
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(512);
+        let mut prof = TelemetryProfile::client_default();
+        prof.disabled_categories = vec![TelemetryCategory::Status as i32];
+        let mut throttler = TelemetryThrottler::new(profile(prof), hud_state, relay_tx);
+
+        let packets = run_for(&mut throttler, &mut relay_rx, Duration::from_secs(2)).await;
+        let status = packets
+            .iter()
+            .filter(|p| matches!(p.payload, Some(client_packet::Payload::Status(_))))
+            .count();
+        let position = packets
+            .iter()
+            .filter(|p| matches!(p.payload, Some(client_packet::Payload::Position(_))))
+            .count();
+        assert_eq!(status, 0, "STATUS disabled but {status} Status packets sent");
+        assert!(position >= 1, "expected at least one Position packet");
+    }
+
+    // (c) disabled_fields = ["fuel"] => StatusUpdate.fuel is None, annunciators kept.
+    #[tokio::test]
+    async fn disabled_fuel_field_drops_fuel_keeps_annunciators() {
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(512);
+        let mut prof = TelemetryProfile::client_default();
+        prof.disabled_fields = vec!["fuel".to_string()];
+        let mut throttler = TelemetryThrottler::new(profile(prof), hud_state, relay_tx);
+
+        // One frame is enough: the first ingest fires the 1 Hz status immediately.
+        throttler.ingest(synth_frame_annunciators()).await;
+        let status = {
+            let mut found = None;
+            while let Ok(pkt) = relay_rx.try_recv() {
+                if let Some(client_packet::Payload::Status(s)) = pkt.payload {
+                    found = Some(s);
+                    break;
+                }
+            }
+            found.expect("expected a Status packet")
+        };
+        assert!(status.fuel.is_none(), "fuel should be dropped");
+        assert!(
+            status.annunciators.is_some(),
+            "annunciators should be kept"
+        );
+    }
+
+    // (d) client_default => both Position and Status appear over 2 s.
+    #[tokio::test]
+    async fn client_default_emits_position_and_status() {
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(512);
+        let mut throttler =
+            TelemetryThrottler::new(profile(TelemetryProfile::client_default()), hud_state, relay_tx);
+
+        let packets = run_for(&mut throttler, &mut relay_rx, Duration::from_secs(2)).await;
+        let status = packets
+            .iter()
+            .filter(|p| matches!(p.payload, Some(client_packet::Payload::Status(_))))
+            .count();
+        let position = packets
+            .iter()
+            .filter(|p| matches!(p.payload, Some(client_packet::Payload::Position(_))))
+            .count();
+        assert!(status >= 1, "expected at least one Status packet");
+        assert!(position >= 1, "expected at least one Position packet");
+    }
 }
