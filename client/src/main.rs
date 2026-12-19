@@ -161,7 +161,10 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([720.0, 480.0])
             .with_position([24.0, 24.0])
             .with_decorations(true)
-            .with_transparent(false)
+            // Always transparent: the Overlay surface relies on undrawn egui
+            // areas being see-through. The Client UI paints its own opaque
+            // background (see ui::client) so it still looks like a normal window.
+            .with_transparent(true)
             .with_always_on_top()
             .with_mouse_passthrough(false)
             .with_taskbar(false),
