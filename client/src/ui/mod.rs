@@ -31,6 +31,8 @@ pub struct OrbHudApp {
     /// True while a header drag or corner resize is in flight; the per-frame
     /// work-area clamp stands down so it cannot fight the OS drag loop.
     pub overlay_dragging: bool,
+    /// One-shot flag so the min-size diagnostic prints only on the first fire.
+    min_diag_done: bool,
     relay_tx: mpsc::Sender<ClientPacket>,
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
@@ -79,6 +81,7 @@ impl OrbHudApp {
             ui: client::ClientUiState::default(),
             overlay,
             overlay_dragging: false,
+            min_diag_done: false,
         }
     }
 
@@ -214,11 +217,20 @@ impl eframe::App for OrbHudApp {
             let w = rect.2 - rect.0;
             let h = rect.3 - rect.1;
             if w < min_w_px || h < min_h_px {
+                // egui's ViewportCommand path is not always honoured by the
+                // winit backend, so force the OS window size directly too.
+                win32_overlay::set_window_size(hwnd, w.max(min_w_px), h.max(min_h_px));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
                     (w.max(min_w_px) as f32) / ppp,
                     (h.max(min_h_px) as f32) / ppp,
                 ]
                 .into()));
+                if !self.min_diag_done {
+                    self.min_diag_done = true;
+                    eprintln!(
+                        "[orb] min-guard rect={rect:?} ppp={ppp} min_w_px={min_w_px} min_h_px={min_h_px}"
+                    );
+                }
             }
         }
 

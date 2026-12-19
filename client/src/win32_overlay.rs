@@ -97,6 +97,30 @@ pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     None
 }
 
+/// Force the window's outer size in physical pixels, leaving position and Z-order alone.
+#[cfg(windows)]
+pub fn set_window_size(hwnd: isize, w_px: i32, h_px: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        SetWindowPos(
+            hwnd_ptr,
+            std::ptr::null_mut(),
+            0,
+            0,
+            w_px,
+            h_px,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_window_size(_hwnd: isize, _w_px: i32, _h_px: i32) {}
+
 #[cfg(not(windows))]
 pub fn work_area() -> (i32, i32, i32, i32) {
     (0, 0, 1920, 1080)
