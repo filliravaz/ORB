@@ -1,5 +1,6 @@
 mod config;
 mod hotkeys;
+mod i18n;
 mod proto;
 mod relay_client;
 mod fetcher;
@@ -138,7 +139,7 @@ fn main() -> eframe::Result<()> {
                                 alert_id: format!("local-{ts}"),
                                 sender: callsign.clone(),
                                 kind: AlertKind::Help,
-                                message: "Requesting immediate assistance!".to_string(),
+                                message: i18n::t("common.comms_help").to_string(),
                                 acked_by: Vec::new(),
                                 received_at: std::time::Instant::now(),
                             });
@@ -148,7 +149,7 @@ fn main() -> eframe::Result<()> {
                             timestamp_ms: ts,
                             payload: Some(client_packet::Payload::Comms(FleetComms {
                                 kind: AlertKind::Help as i32,
-                                message: "Requesting immediate assistance!".to_string(),
+                                message: i18n::t("common.comms_help").to_string(),
                                 target_alert_id: String::new(),
                                 ship_name: ship,
                             })),
@@ -169,7 +170,7 @@ fn main() -> eframe::Result<()> {
                                 timestamp_ms: ts,
                                 payload: Some(client_packet::Payload::Comms(FleetComms {
                                     kind: AlertKind::Ack as i32,
-                                    message: "Copy / En route".to_string(),
+                                    message: i18n::t("common.comms_ack").to_string(),
                                     target_alert_id: alert_id,
                                     ship_name: ship,
                                 })),
@@ -186,7 +187,7 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("ORB — Settings")
+            .with_title(i18n::t("window.title_settings"))
             .with_inner_size([720.0, 480.0])
             .with_position([24.0, 24.0])
             .with_decorations(true)
@@ -201,7 +202,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "ORB HUD",
+        i18n::t("window.title_hud"),
         native_options,
         Box::new(move |_cc| {
             Ok(Box::new(OrbHudApp::new(

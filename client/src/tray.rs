@@ -67,7 +67,11 @@ pub fn register(
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAYICON;
             nid.hIcon = hicon;
-            for (i, c) in "ORB HUD".encode_utf16().chain(std::iter::once(0)).enumerate() {
+            for (i, c) in crate::i18n::t("tray.tooltip")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .enumerate()
+            {
                 if i < nid.szTip.len() {
                     nid.szTip[i] = c;
                 }
@@ -182,8 +186,16 @@ unsafe fn show_menu(hwnd: windows_sys::Win32::Foundation::HWND) {
         if menu.is_null() {
             return;
         }
-        AppendMenuW(menu, MF_STRING, MENU_SHOW_OVERLAY, windows_sys::core::w!("Show overlay"));
-        AppendMenuW(menu, MF_STRING, MENU_EXIT, windows_sys::core::w!("Exit"));
+        let show = crate::i18n::t("tray.show_overlay")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>();
+        let exit = crate::i18n::t("tray.exit")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>();
+        AppendMenuW(menu, MF_STRING, MENU_SHOW_OVERLAY, show.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_EXIT, exit.as_ptr());
         let mut pos = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pos);
         // Required so the menu dismisses when the user clicks elsewhere.

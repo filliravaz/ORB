@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::config::HotkeyConfig;
 use crate::hotkeys::{self, HotkeyAction};
+use crate::i18n::{self, t, t_fmt};
 use crate::state::LinkStatus;
 use crate::store::db::SECRET_RELAY_TOKEN;
 use crate::store::settings::{
@@ -158,11 +159,11 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                kbd_hint(ui, &app.config.hotkeys.toggle_settings, "settings");
+                kbd_hint(ui, &app.config.hotkeys.toggle_settings, t("client.hint_settings"));
                 ui.add_space(24.0);
-                kbd_hint(ui, &app.config.hotkeys.toggle_hud, "hud");
+                kbd_hint(ui, &app.config.hotkeys.toggle_hud, t("client.hint_hud"));
                 ui.add_space(24.0);
-                kbd_hint(ui, &app.config.hotkeys.call_for_help, "help");
+                kbd_hint(ui, &app.config.hotkeys.call_for_help, t("client.hint_help"));
             });
         });
 
@@ -206,8 +207,8 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let w = ui.available_width() / 2.0;
-                        tab_button(ui, app, "STATUS", app.ui.tab == UiTab::Status, w);
-                        tab_button(ui, app, "SETTINGS", app.ui.tab == UiTab::Settings, w);
+                        tab_button(ui, app, t("client.tab_status"), UiTab::Status, w);
+                        tab_button(ui, app, t("client.tab_settings"), UiTab::Settings, w);
                     });
                 })
                 .response;
@@ -240,13 +241,13 @@ fn segmented(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         .inner_margin(egui::Margin::ZERO);
     outer.show(ui, |ui| {
         ui.horizontal(|ui| {
-            segment(ui, app, "Simple", app.ui.simple);
-            segment(ui, app, "Advanced", !app.ui.simple);
+            segment(ui, app, t("client.simple"), app.ui.simple, true);
+            segment(ui, app, t("client.advanced"), !app.ui.simple, false);
         });
     });
 }
 
-fn segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool) {
+fn segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool, selects_simple: bool) {
     let color = if active { KNOB_ON } else { MUTED };
     let galley = ui.fonts(|f| {
         f.layout_no_wrap(label.to_string(), egui::FontId::proportional(10.0), color)
@@ -262,12 +263,42 @@ fn segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool) {
         color,
     );
     if resp.clicked() {
-        app.ui.simple = label == "Simple";
+        app.ui.simple = selects_simple;
     }
 }
 
-fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool, w: f32) {
+/// EN/IT language segment button: persists `general.lang`, switches the live
+/// locale and repaints so every surface re-renders in the new language.
+fn lang_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18n::Locale) {
+    let active = i18n::locale() == locale;
+    let color = if active { KNOB_ON } else { MUTED };
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), egui::FontId::proportional(10.0), color)
+    });
+    let size = egui::vec2(galley.rect.width() + 16.0, 18.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, 4.0, ACCENT);
+    }
+    ui.painter().galley(
+        rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
+        galley,
+        color,
+    );
+    if resp.clicked() && !active {
+        let g = app.store.lock().unwrap();
+        let mut general = settings::get_general(&g).unwrap_or_default();
+        general.lang = if locale == i18n::Locale::It { "it" } else { "en" }.to_string();
+        let _ = settings::set_general(&g, &general);
+        drop(g);
+        i18n::set_locale(locale);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, tab: UiTab, w: f32) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+    let active = app.ui.tab == tab;
     let color = if active { ACCENT } else { MUTED };
     let galley = ui.fonts(|f| {
         f.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.0), color)
@@ -282,7 +313,7 @@ fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool,
             .hline(rect.x_range(), rect.max.y - 1.0, egui::Stroke::new(2.0_f32, ACCENT));
     }
     if resp.clicked() {
-        app.ui.tab = if label == "STATUS" { UiTab::Status } else { UiTab::Settings };
+        app.ui.tab = tab;
     }
 }
 
@@ -404,16 +435,17 @@ fn pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     );
 }
 
-/// Map a link status to a colored pill.
+/// Map a link status to a colored pill. The text comes from
+/// [`LinkStatus::label`] so both surfaces share one translated copy.
 fn status_pill(ui: &mut egui::Ui, status: &LinkStatus) {
-    let (text, color) = match status {
-        LinkStatus::Connected => ("ONLINE", GREEN),
-        LinkStatus::Connecting => ("CONNECTING", AMBER),
-        LinkStatus::Disconnected => ("OFFLINE", MUTED),
-        LinkStatus::Unauthenticated => ("AUTH", AMBER),
-        LinkStatus::Error(_) => ("ERR", RED),
+    let color = match status {
+        LinkStatus::Connected => GREEN,
+        LinkStatus::Connecting => AMBER,
+        LinkStatus::Disconnected => MUTED,
+        LinkStatus::Unauthenticated => AMBER,
+        LinkStatus::Error(_) => RED,
     };
-    pill(ui, text, color);
+    pill(ui, status.label(), color);
 }
 
 /// A pill-style toggle switch (34x18). Returns the new state.
@@ -538,39 +570,42 @@ fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     };
 
     // Connection
-    card(ui, app, "Connection", Some(("DEBUG", DIM)), |ui, _app| {
+    card(ui, app, t("client.card_connection"), Some((t("client.tag_debug"), DIM)), |ui, _app| {
         subsection(ui, _app, true, "", |ui, _app| {
-            kv_row(ui, "SC gRPC", |ui| status_pill(ui, &sc_status));
-            kv_row(ui, "Relay TLS", |ui| status_pill(ui, &relay_status));
-            kv_row(ui, "RTT", |ui| {
+            kv_row(ui, t("client.kv_sc_grpc"), |ui| status_pill(ui, &sc_status));
+            kv_row(ui, t("client.kv_relay_tls"), |ui| status_pill(ui, &relay_status));
+            kv_row(ui, t("client.kv_rtt"), |ui| {
                 ui.label(egui::RichText::new("—").monospace().color(DIM).size(11.0));
             });
         });
     });
 
     // Client service
-    card(ui, app, "Client service", Some(("DEBUG", DIM)), |ui, _app| {
+    card(ui, app, t("client.card_client_service"), Some((t("client.tag_debug"), DIM)), |ui, _app| {
         subsection(ui, _app, true, "", |ui, _app| {
-            kv_row(ui, "fetcher", |ui| match sc_status {
-                LinkStatus::Connected => pill(ui, "OK", GREEN),
-                _ => pill(ui, "OFF", MUTED),
+            kv_row(ui, t("client.kv_fetcher"), |ui| match sc_status {
+                LinkStatus::Connected => pill(ui, t("client.pill_ok"), GREEN),
+                _ => pill(ui, t("client.pill_off"), MUTED),
             });
-            kv_row(ui, "throttler", |ui| {
+            kv_row(ui, t("client.kv_throttler"), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("{pos_hz} Hz / {status_hz} Hz"))
-                        .monospace()
-                        .color(TXT)
-                        .size(11.0),
+                    egui::RichText::new(t_fmt(
+                        "client.rates",
+                        &[&pos_hz.to_string(), &status_hz.to_string()],
+                    ))
+                    .monospace()
+                    .color(TXT)
+                    .size(11.0),
                 );
             });
-            kv_row(ui, "store", |ui| pill(ui, "OK", GREEN));
+            kv_row(ui, t("client.kv_store"), |ui| pill(ui, t("client.pill_ok"), GREEN));
         });
     });
 
     // Fleet
-    card(ui, app, "Fleet", Some(("TBD", DIM)), |ui, _app| {
+    card(ui, app, t("client.card_fleet"), Some((t("client.tag_tbd"), DIM)), |ui, _app| {
         ui.label(
-            egui::RichText::new("server sends \"info\" — rendered info-by-info when ready")
+            egui::RichText::new(t("client.fleet_hint"))
                 .color(DIM)
                 .size(10.5),
         );
@@ -593,25 +628,29 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     };
 
     // Account & session
-    card(ui, app, "Account & session", None, |ui, app| {
-        subsection(ui, app, true, "Session", |ui, app| {
-            kv_row(ui, "relay token", |ui| {
-                password_edit(ui, &mut app.ui.token, 220.0, "paste relay token");
+    card(ui, app, t("client.card_account"), None, |ui, app| {
+        subsection(ui, app, true, t("client.sub_session"), |ui, app| {
+            kv_row(ui, t("client.kv_relay_token"), |ui| {
+                password_edit(ui, &mut app.ui.token, 220.0, t("client.hint_token"));
             });
-            kv_row(ui, "callsign", |ui| {
-                text_edit(ui, &mut app.ui.callsign, 140.0, "callsign");
+            kv_row(ui, t("client.kv_callsign"), |ui| {
+                text_edit(ui, &mut app.ui.callsign, 140.0, t("client.hint_callsign"));
+            });
+            kv_row(ui, t("client.kv_language"), |ui| {
+                lang_button(ui, app, "EN", i18n::Locale::En);
+                lang_button(ui, app, "IT", i18n::Locale::It);
             });
             ui.horizontal(|ui| {
-                if btn(ui, "Save", true) {
+                if btn(ui, t("client.save"), true) {
                     save_account(app);
                 }
-                if btn(ui, "Log out", false) {
+                if btn(ui, t("client.log_out"), false) {
                     log_out(app);
                 }
                 if logged_in {
-                    pill(ui, "token stored", GREEN);
+                    pill(ui, t("client.pill_token_stored"), GREEN);
                 } else {
-                    pill(ui, "no token", MUTED);
+                    pill(ui, t("client.pill_no_token"), MUTED);
                 }
             });
             // Notice area: inline save/logout feedback, then any relay auth
@@ -623,14 +662,14 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             match relay_status {
                 LinkStatus::Unauthenticated => {
                     ui.label(
-                        egui::RichText::new("Relay rejected the token — paste a valid one and Save.")
+                        egui::RichText::new(t("client.relay_rejected"))
                             .size(10.0)
                             .color(RED),
                     );
                 }
                 LinkStatus::Error(msg) => {
                     ui.label(
-                        egui::RichText::new(format!("Relay error: {msg}"))
+                        egui::RichText::new(t_fmt("client.relay_error", &[&msg]))
                             .size(10.0)
                             .color(RED),
                     );
@@ -641,25 +680,25 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     });
 
     // Hotkeys & input
-    card(ui, app, "Hotkeys & input", None, |ui, app| {
-        subsection(ui, app, true, "Bindings", |ui, app| {
+    card(ui, app, t("client.card_hotkeys"), None, |ui, app| {
+        subsection(ui, app, true, t("client.sub_bindings"), |ui, app| {
             poll_hotkey_capture(ui, app);
             let labels = [
-                ("Toggle HUD", 0),
-                ("Toggle Interact", 1),
-                ("Call For Help", 2),
-                ("Ack Alert", 3),
-                ("Settings", 4),
+                (t("hotkey.toggle_hud"), 0),
+                (t("hotkey.toggle_interact"), 1),
+                (t("hotkey.call_for_help"), 2),
+                (t("hotkey.ack_alert"), 3),
+                (t("hotkey.settings"), 4),
             ];
             for (label, idx) in labels {
                 kv_row(ui, label, |ui| {
                     let capturing = app.ui.capture == Some(idx);
                     if capturing {
-                        read_only_field(ui, "press a key…", 140.0, ACCENT);
+                        read_only_field(ui, t("client.press_key"), 140.0, ACCENT);
                     } else {
                         read_only_field(ui, &app.ui.hotkeys[idx], 140.0, TXT);
                     }
-                    if btn(ui, "Record", false) {
+                    if btn(ui, t("client.record"), false) {
                         // Toggle this row's capture; only one row captures at a time.
                         set_capture(app, if capturing { None } else { Some(idx) });
                     }
@@ -669,14 +708,14 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             if let Some(err) = app.ui.hotkey_error.clone() {
                 ui.label(egui::RichText::new(err).size(10.5).color(RED));
             } else if app.ui.hotkey_saved {
-                ui.label(egui::RichText::new("Saved.").size(10.5).color(GREEN));
+                ui.label(egui::RichText::new(t("client.saved")).size(10.5).color(GREEN));
             }
 
             ui.horizontal(|ui| {
-                if btn(ui, "Save", false) {
+                if btn(ui, t("client.save"), false) {
                     save_hotkeys(app);
                 }
-                if btn(ui, "Reset defaults", false) {
+                if btn(ui, t("client.reset_defaults"), false) {
                     let d = HotkeyGroup::defaults();
                     app.ui.hotkeys = [
                         d.toggle_hud,
@@ -694,30 +733,33 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     });
 
     // Telemetry & profile
-    card(ui, app, "Telemetry & profile", None, |ui, app| {
-        subsection(ui, app, true, "Profile", |ui, _app| {
-            kv_row(ui, "source", |ui| {
+    card(ui, app, t("client.card_telemetry"), None, |ui, app| {
+        subsection(ui, app, true, t("client.sub_profile"), |ui, _app| {
+            kv_row(ui, t("client.kv_source"), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("server · rev {rev}"))
+                    egui::RichText::new(t_fmt("client.source_rev", &[&rev.to_string()]))
                         .color(MUTED)
                         .size(11.0),
                 );
             });
-            kv_row(ui, "rates", |ui| {
+            kv_row(ui, t("client.kv_rates"), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("{pos_hz} Hz / {status_hz} Hz"))
-                        .monospace()
-                        .color(TXT)
-                        .size(11.0),
+                    egui::RichText::new(t_fmt(
+                        "client.rates",
+                        &[&pos_hz.to_string(), &status_hz.to_string()],
+                    ))
+                    .monospace()
+                    .color(TXT)
+                    .size(11.0),
                 );
                 ui.label(
-                    egui::RichText::new(" (read-only)")
+                    egui::RichText::new(t("client.read_only"))
                         .color(DIM)
                         .size(10.0),
                 );
             });
         });
-        subsection(ui, app, false, "Blacklist", |ui, app| {
+        subsection(ui, app, false, t("client.sub_blacklist"), |ui, app| {
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
                 for field in BLACKLIST_FIELDS {
@@ -742,7 +784,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 }
             });
             ui.label(
-                egui::RichText::new("toggled off = not sent to server")
+                egui::RichText::new(t("client.blacklist_hint"))
                     .color(DIM)
                     .size(10.0),
             );
@@ -757,8 +799,8 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     });
 
     // Overlay & display
-    card(ui, app, "Overlay & display", None, |ui, app| {
-        subsection(ui, app, true, "Geometry", |ui, app| {
+    card(ui, app, t("client.card_overlay"), None, |ui, app| {
+        subsection(ui, app, true, t("client.sub_geometry"), |ui, app| {
             ui.horizontal(|ui| {
                 let resizable = app.ui.overlay_resizable;
                 let new = toggle_switch(ui, "resizable", resizable);
@@ -766,15 +808,15 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     app.ui.overlay_resizable = new;
                     persist_overlay(app);
                 }
-                ui.label(egui::RichText::new("resizable").color(MUTED).size(10.5));
+                ui.label(egui::RichText::new(t("client.resizable")).color(MUTED).size(10.5));
                 ui.label(
-                    egui::RichText::new("drag header · resize corner · min 320×160")
+                    egui::RichText::new(t("client.geometry_hint"))
                         .color(DIM)
                         .size(10.0),
                 );
             });
         });
-        subsection(ui, app, false, "Debug", |ui, app| {
+        subsection(ui, app, false, t("client.sub_debug"), |ui, app| {
             ui.horizontal(|ui| {
                 let debug = app.ui.overlay_debug;
                 let new = toggle_switch(ui, "debug", debug);
@@ -783,7 +825,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     persist_overlay(app);
                 }
                 ui.label(
-                    egui::RichText::new("show debug line on overlay")
+                    egui::RichText::new(t("client.debug_hint"))
                         .color(MUTED)
                         .size(10.5),
                 );
@@ -798,7 +840,7 @@ fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
 fn save_account(app: &mut OrbHudApp) {
     let token = app.ui.token.trim().to_string();
     if token.is_empty() {
-        app.ui.account_notice = Some("Paste a relay token before saving.".into());
+        app.ui.account_notice = Some(t("client.notice_token_empty").into());
         return;
     }
     let callsign = app.ui.callsign.trim().to_string();
@@ -814,7 +856,7 @@ fn save_account(app: &mut OrbHudApp) {
     app.config.callsign = callsign.clone();
     app.ui.callsign = callsign;
     let _ = app.relay_token_tx.send(token);
-    app.ui.account_notice = Some("Account saved — relay reconnecting.".into());
+    app.ui.account_notice = Some(t("client.notice_saved").into());
 }
 
 /// Drop the stored relay token and clear the live bearer; the relay loop
@@ -825,7 +867,7 @@ fn log_out(app: &mut OrbHudApp) {
     drop(g);
     app.config.auth_token.clear();
     let _ = app.relay_token_tx.send(String::new());
-    app.ui.account_notice = Some("Logged out — token dropped.".into());
+    app.ui.account_notice = Some(t("client.notice_logged_out").into());
 }
 
 fn save_hotkeys(app: &mut OrbHudApp) -> bool {
@@ -950,8 +992,9 @@ fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
         let bindings = [(actions[0], app.ui.hotkeys[0].as_str()), (actions[1], app.ui.hotkeys[1].as_str()),
                         (actions[2], app.ui.hotkeys[2].as_str()), (actions[3], app.ui.hotkeys[3].as_str()),
                         (actions[4], app.ui.hotkeys[4].as_str())];
-        app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx)
-            .map(|other| format!("'{combo}' is already used by {} — pick a different key for {}", other.label(), actions[idx].label()));
+        app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx).map(|other| {
+            t_fmt("hotkey.conflict", &[&combo, other.label(), actions[idx].label()])
+        });
     }
 }
 

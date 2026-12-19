@@ -394,6 +394,8 @@ pub struct GeneralGroup {
     pub tls_ca_cert_path: Option<String>,
     pub tls_domain_name: Option<String>,
     pub mock_sc: bool,
+    /// UI language: "en" or "it" (S14 i18n). Legacy rows without it read "en".
+    pub lang: String,
 }
 
 impl GeneralGroup {
@@ -405,6 +407,7 @@ impl GeneralGroup {
             tls_ca_cert_path: None,
             tls_domain_name: None,
             mock_sc: false,
+            lang: "en".into(),
         }
     }
 
@@ -414,6 +417,7 @@ impl GeneralGroup {
             ("sc_grpc_addr".into(), Json::Str(self.sc_grpc_addr.clone())),
             ("server_grpc_addr".into(), Json::Str(self.server_grpc_addr.clone())),
             ("mock_sc".into(), Json::Bool(self.mock_sc)),
+            ("lang".into(), Json::Str(self.lang.clone())),
         ];
         if let Some(p) = &self.tls_ca_cert_path {
             entries.push(("tls_ca_cert_path".into(), Json::Str(p.clone())));
@@ -432,6 +436,7 @@ impl GeneralGroup {
             tls_ca_cert_path: v.get("tls_ca_cert_path").and_then(Json::as_str).map(str::to_string),
             tls_domain_name: v.get("tls_domain_name").and_then(Json::as_str).map(str::to_string),
             mock_sc: v.bool_or("mock_sc", false),
+            lang: v.str_or("lang", "en"),
         }
     }
 }
@@ -634,9 +639,29 @@ mod tests {
             tls_ca_cert_path: Some("ca.pem".into()),
             tls_domain_name: None,
             mock_sc: true,
+            lang: "en".into(),
         };
         set_general(&s, &g).unwrap();
         assert_eq!(get_general(&s).unwrap(), g);
+    }
+
+    #[test]
+    fn general_round_trip_lang_it() {
+        let s = temp_store("general-lang");
+        let g = GeneralGroup {
+            lang: "it".into(),
+            ..GeneralGroup::defaults()
+        };
+        set_general(&s, &g).unwrap();
+        assert_eq!(get_general(&s).unwrap().lang, "it");
+    }
+
+    #[test]
+    fn general_legacy_row_without_lang_defaults_to_en() {
+        let s = temp_store("general-legacy");
+        s.settings_set(GROUP_GENERAL, r#"{"callsign":"Ripley","mock_sc":false}"#)
+            .unwrap();
+        assert_eq!(get_general(&s).unwrap().lang, "en");
     }
 
     #[test]

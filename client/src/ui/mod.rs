@@ -68,6 +68,16 @@ impl OrbHudApp {
             overlay.h = overlay.h.max(OVERLAY_MIN_H);
             let _ = settings::set_overlay(&store.lock().unwrap(), &overlay);
         }
+        // S14: seed the UI locale from the persisted general.lang before any
+        // surface renders. Unknown/legacy values fall back to English.
+        let lang = settings::get_general(&store.lock().unwrap())
+            .map(|g| g.lang)
+            .unwrap_or_default();
+        crate::i18n::set_locale(if lang == "it" {
+            crate::i18n::Locale::It
+        } else {
+            crate::i18n::Locale::En
+        });
         Self {
             config,
             hud_state,
@@ -165,12 +175,16 @@ impl eframe::App for OrbHudApp {
                         OVERLAY_MIN_H as f32,
                     ]
                     .into()));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("ORB HUD".to_owned()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                        crate::i18n::t("window.title_hud").to_owned(),
+                    ));
                 }
                 AppSurface::ClientUi => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([720.0, 480.0].into()));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("ORB — Settings".to_owned()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                        crate::i18n::t("window.title_settings").to_owned(),
+                    ));
                 }
             }
             self.last_surface = Some(surface);

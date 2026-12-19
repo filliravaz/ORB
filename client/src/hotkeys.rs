@@ -14,11 +14,11 @@ pub enum HotkeyAction {
 impl HotkeyAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::ToggleInteract => "Toggle Interact",
-            Self::CallForHelp => "Call For Help",
-            Self::AckAlert => "Ack Alert",
-            Self::ToggleHud => "Toggle HUD",
-            Self::ToggleSettings => "Settings",
+            Self::ToggleInteract => crate::i18n::t("hotkey.toggle_interact"),
+            Self::CallForHelp => crate::i18n::t("hotkey.call_for_help"),
+            Self::AckAlert => crate::i18n::t("hotkey.ack_alert"),
+            Self::ToggleHud => crate::i18n::t("hotkey.toggle_hud"),
+            Self::ToggleSettings => crate::i18n::t("hotkey.settings"),
         }
     }
 }
@@ -101,14 +101,13 @@ pub fn validate(bindings: &[(HotkeyAction, &str)]) -> Result<(), String> {
     let mut seen: Vec<(HotkeySpec, HotkeyAction)> = Vec::new();
 
     for (action, spec) in bindings {
-        let parsed = parse_hotkey(spec)
-            .ok_or_else(|| format!("'{}' is not a valid binding for {}", spec, action.label()))?;
+        let parsed = parse_hotkey(spec).ok_or_else(|| {
+            crate::i18n::t_fmt("hotkey.invalid_binding", &[spec, action.label()])
+        })?;
         if let Some((_, other)) = seen.iter().find(|(s, _)| s == &parsed) {
-            return Err(format!(
-                "'{}' is already used by {} — pick a different key for {}",
-                spec,
-                other.label(),
-                action.label()
+            return Err(crate::i18n::t_fmt(
+                "hotkey.conflict",
+                &[spec, other.label(), action.label()],
             ));
         }
         seen.push((parsed, *action));
@@ -370,14 +369,14 @@ mod tests {
             (HotkeyAction::CallForHelp, "F8"),
         ])
         .unwrap_err();
-        assert!(err.contains("Toggle HUD"), "{err}");
-        assert!(err.contains("Call For Help"), "{err}");
+        assert!(err.contains(crate::i18n::t("hotkey.toggle_hud")), "{err}");
+        assert!(err.contains(crate::i18n::t("hotkey.call_for_help")), "{err}");
     }
 
     #[test]
     fn validate_rejects_invalid_syntax() {
         let err = validate(&[(HotkeyAction::ToggleHud, "F13")]).unwrap_err();
-        assert!(err.contains("Toggle HUD"), "{err}");
+        assert!(err.contains(crate::i18n::t("hotkey.toggle_hud")), "{err}");
         assert!(validate(&[(HotkeyAction::ToggleHud, "CTRL+")]).is_err());
     }
 
