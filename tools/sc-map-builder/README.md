@@ -59,10 +59,21 @@ Basic JSON compilation and geometry-only GLB optimization (`--textures none`) wo
        }
        ```
 
-3. **Convert `.cgf` meshes to `.glb` (`cgf-converter`):**
-   - Use `cgf-converter` to convert the building/interior `.cgf`/`.cga` geometry referenced by your `.socpak` layouts into `.glb` or `.gltf` files.
+3. **Convert `.socpak` / `.cgf` meshes to `.glb` (`starbreaker.exe` or `cgf-converter`):**
+   - With `starbreaker.exe`: export both the exterior and interior `.socpak` containers (e.g. `covalexshippinghub.socpak` and `covalexshippinghub_int.socpak`).
+   - Because `starbreaker.exe socpak export` records `.tif` texture paths in `material.extras` instead of embedding bitmap images, run `embed-textures.mjs` before compiling with `--textures low|standard`:
+
+     ```powershell
+     node src/embed-textures.mjs `
+       --p4k "D:\RSI\StarCitizen\LIVE\Data.p4k" `
+       --starbreaker "C:\path\to\starbreaker.exe" `
+       --in-place `
+       C:\orb-staging\raw-modules\station\*.glb
+     ```
+
+     (Extracted PNGs are cached in a shared temp folder across runs. Pass `--normals` to include normal/ddna maps, or `--texture-dir <dir>` to reuse already-extracted PNGs without `Data.p4k`.)
    - Place the converted modules under `raw-modules/` (preserving subfolders is supported, e.g. `raw-modules/station/hab_block_a.glb`).
-   - Reference them inside each POI's `manifest.json` via `modules[].assetPath` (e.g. `"station/hab_block_a.glb"`).
+   - Reference them inside each POI's `manifest.json` via `modules[].assetPath` (e.g. `"station/hab_block_a.glb"`). Set `"category": "interior"` on indoor modules so ORB's automatic floor detector ignores exterior hulls and terrain.
 
 4. **Convert planet `.dds` textures (optional, `planets` tier):**
    - Convert equirectangular planet/moon `.dds` maps to `.png`, `.jpg`, or `.webp` before staging them in `planets/`.

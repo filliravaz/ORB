@@ -11,6 +11,7 @@ import {
   Loader2,
   Radar,
   Scan,
+  SlidersHorizontal,
   Users,
 } from 'lucide-react';
 import {
@@ -27,8 +28,10 @@ import {
   discoverLocalCatalog,
 } from '../../map/detailed/PoiAssetLoader';
 import {
+  DEFAULT_RENDERER_SETTINGS,
   PoiTacticalEngine,
   type CameraPresetMode,
+  type RendererSettings,
 } from '../../map/detailed/PoiTacticalEngine';
 import {
   classifyPilotStatus,
@@ -90,6 +93,10 @@ export function DetailedView() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [rendererMenuOpen, setRendererMenuOpen] = useState(false);
+  const [rendererSettings, setRendererSettings] = useState<RendererSettings>(
+    DEFAULT_RENDERER_SETTINGS,
+  );
 
   // Zero-Host Local Folder state
   const [localFileMap, setLocalFileMap] = useState<Map<string, File> | null>(
@@ -258,6 +265,22 @@ export function DetailedView() {
 
   const handleFloorPreset = useCallback((presetId: string) => {
     engineRef.current?.applyFloorPreset(presetId);
+  }, []);
+
+  const handleUpdateRenderer = useCallback(
+    (partial: Partial<RendererSettings>) => {
+      setRendererSettings((prev) => {
+        const next = { ...prev, ...partial };
+        engineRef.current?.setRendererSettings(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleResetRenderer = useCallback(() => {
+    setRendererSettings({ ...DEFAULT_RENDERER_SETTINGS });
+    engineRef.current?.setRendererSettings(DEFAULT_RENDERER_SETTINGS);
   }, []);
 
   const handleCameraMode = useCallback((mode: CameraPresetMode) => {
@@ -622,6 +645,110 @@ export function DetailedView() {
             <Scan className="h-3.5 w-3.5" />
             <span>X-Ray</span>
           </button>
+
+          {/* RENDERER SETTINGS POPOVER */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setRendererMenuOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                rendererMenuOpen
+                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-100'
+                  : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-sky-400/40 hover:text-sky-100'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Render</span>
+            </button>
+
+            {rendererMenuOpen && (
+              <div className="glass-panel-elevated absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-sky-400/25 p-3 shadow-2xl">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold tracking-wider text-sky-200 uppercase">
+                    Renderer Settings
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetRenderer}
+                    className="text-[10px] font-medium text-slate-400 hover:text-sky-200"
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  <label className="flex cursor-pointer items-center justify-between text-slate-300">
+                    <span>Atmospheric Fog</span>
+                    <input
+                      type="checkbox"
+                      checked={rendererSettings.fogEnabled}
+                      onChange={(e) =>
+                        handleUpdateRenderer({ fogEnabled: e.target.checked })
+                      }
+                      className="h-3.5 w-3.5 accent-sky-400"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Fog Density</span>
+                      <span className="mono-telemetry text-slate-200">
+                        {rendererSettings.fogDensity.toFixed(4)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.0005}
+                      max={0.008}
+                      step={0.0005}
+                      disabled={!rendererSettings.fogEnabled}
+                      value={rendererSettings.fogDensity}
+                      onChange={(e) =>
+                        handleUpdateRenderer({
+                          fogDensity: Number(e.target.value),
+                        })
+                      }
+                      className="h-1.5 w-full cursor-pointer accent-sky-400 disabled:opacity-40"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Exposure</span>
+                      <span className="mono-telemetry text-slate-200">
+                        {rendererSettings.exposure.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.2}
+                      step={0.05}
+                      value={rendererSettings.exposure}
+                      onChange={(e) =>
+                        handleUpdateRenderer({
+                          exposure: Number(e.target.value),
+                        })
+                      }
+                      className="h-1.5 w-full cursor-pointer accent-sky-400"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between text-slate-300">
+                    <span>Floor Grid</span>
+                    <input
+                      type="checkbox"
+                      checked={rendererSettings.gridVisible}
+                      onChange={(e) =>
+                        handleUpdateRenderer({ gridVisible: e.target.checked })
+                      }
+                      className="h-3.5 w-3.5 accent-sky-400"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="h-6 w-px bg-sky-400/15" />
 

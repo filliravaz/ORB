@@ -139,6 +139,7 @@ function applyModuleTransform(
   mod: PoiModuleInstance,
 ): void {
   obj.name = mod.id;
+  obj.userData.__orbModuleCategory = (mod.category ?? '').toLowerCase();
   obj.position.set(mod.position[0], mod.position[1], mod.position[2]);
 
   if (mod.rotationQuat && mod.rotationQuat.length === 4) {

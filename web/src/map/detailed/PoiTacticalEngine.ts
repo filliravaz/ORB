@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useFleetStore } from '../../store/fleetStore';
 import type { PoiManifest } from '../../types/assets';
+import { detectFloorPresets } from './detectFloorPresets';
 import {
   HeightSliceController,
   type HeightSliceState,
@@ -18,6 +19,20 @@ import {
 } from './TacticalMaterials';
 
 export type CameraPresetMode = '3d' | 'top' | 'follow';
+
+export interface RendererSettings {
+  fogEnabled: boolean;
+  fogDensity: number;
+  exposure: number;
+  gridVisible: boolean;
+}
+
+export const DEFAULT_RENDERER_SETTINGS: RendererSettings = {
+  fogEnabled: false,
+  fogDensity: 0.002,
+  exposure: 1.05,
+  gridVisible: true,
+};
 
 export interface PoiEngineCallbacks {
   onPoiLoaded?: (info: {
@@ -50,6 +65,7 @@ export class PoiTacticalEngine {
   private currentLook: TacticalLook = 'holo';
   private xrayEnabled = false;
   private cameraMode: CameraPresetMode = '3d';
+  private rendererSettings: RendererSettings = { ...DEFAULT_RENDERER_SETTINGS };
 
   // Camera smooth transition state (cancelled on user drag)
   private transitionPos: THREE.Vector3 | null = null;
@@ -71,7 +87,9 @@ export class PoiTacticalEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#050a12');
-    this.scene.fog = new THREE.FogExp2('#050a12', 0.0028);
+    this.scene.fog = this.rendererSettings.fogEnabled
+      ? new THREE.FogExp2('#050a12', this.rendererSettings.fogDensity)
+      : null;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -256,6 +274,22 @@ export class PoiTacticalEngine {
     this.callbacks.onSliceChange?.(this.heightSlice.getState());
   }
 
+  getRendererSettings(): RendererSettings {
+    return { ...this.rendererSettings };
+  }
+
+  setRendererSettings(partial: Partial<RendererSettings>): void {
+    this.rendererSettings = {
+      ...this.rendererSettings,
+      ...partial,
+    };
+    this.scene.fog = this.rendererSettings.fogEnabled
+      ? new THREE.FogExp2('#050a12', this.rendererSettings.fogDensity)
+      : null;
+    this.renderer.toneMappingExposure = this.rendererSettings.exposure;
+    this.groundGrid.visible = this.rendererSettings.gridVisible;
+  }
+
   setCameraMode(mode: CameraPresetMode): void {
     this.cameraMode = mode;
     this.callbacks.onCameraModeChange?.(mode);
@@ -352,11 +386,14 @@ export class PoiTacticalEngine {
       this.xrayEnabled,
     );
 
+    const floorPresets =
+      result.floorPresets ?? detectFloorPresets(result.group, result.bounds);
+
     this.heightSlice.configureBounds(
       result.bounds.minY,
       result.bounds.maxY,
       this.activeRadius,
-      result.floorPresets,
+      floorPresets,
     );
 
     this.squadLayer.setPoiOrigin(result.manifest.origin ?? { x: 0, y: 0, z: 0 });

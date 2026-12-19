@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build-pack": "node src/build-pack.mjs",
+    "embed-textures": "node src/embed-textures.mjs",
     "validate": "node src/build-pack.mjs --validate",
     "init-template": "node src/build-pack.mjs --init-template"
   },
