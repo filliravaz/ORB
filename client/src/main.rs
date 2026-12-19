@@ -104,7 +104,6 @@ fn main() -> eframe::Result<()> {
     rt.spawn(relay_client::run_relay_loop(
         config.clone(),
         Arc::clone(&hud_state),
-        Arc::clone(&profile),
         relay_rx,
         egui_ctx_rx.clone(),
         relay_token_rx,

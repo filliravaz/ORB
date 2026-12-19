@@ -511,15 +511,47 @@ fn read_only_field(ui: &mut egui::Ui, text: &str, width: f32, color: egui::Color
 // ---------------------------------------------------------------------------
 
 fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let (sc_status, relay_status) = {
+    let (sc_status, relay_status, pending) = {
         let g = app.hud_state.lock().unwrap();
-        (g.sc_status.clone(), g.relay_status.clone())
+        (
+            g.sc_status.clone(),
+            g.relay_status.clone(),
+            g.pending_profile.clone(),
+        )
     };
     let (pos_hz, status_hz) = {
         // S8: rates come from the live server profile, not the store mirror.
         let p = app.profile.read().unwrap();
         (p.position_hz, p.status_hz)
     };
+
+    // S9 consent card: shown on the Client UI while a pushed profile awaits a
+    // decision and the SC link is down (the overlay takes the prompt when the
+    // link is up). First in the tab so it is impossible to miss.
+    if sc_status != LinkStatus::Connected
+        && let Some(pending) = pending
+    {
+        card(ui, app, t("client.card_consent"), None, |ui, app| {
+            ui.label(
+                egui::RichText::new(t_fmt("consent.title", &[&pending.revision.to_string()]))
+                    .color(WARN)
+                    .size(11.0),
+            );
+            let active = app.profile.read().unwrap().clone();
+            let diff = crate::state::profile_diff(&active, &pending);
+            if !diff.is_empty() {
+                ui.label(egui::RichText::new(diff).color(TXT).size(10.5));
+            }
+            ui.horizontal(|ui| {
+                if btn(ui, t("consent.approve"), true) {
+                    app.send_profile_decision(true);
+                }
+                if btn(ui, t("consent.deny"), false) {
+                    app.send_profile_decision(false);
+                }
+            });
+        });
+    }
 
     // Connection
     card(ui, app, t("client.card_connection"), Some((t("client.tag_debug"), DIM)), |ui, _app| {

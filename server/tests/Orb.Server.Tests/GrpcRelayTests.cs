@@ -178,6 +178,65 @@ public sealed class GrpcRelayTests
     }
 
     [Fact]
+    public async Task StreamRelay_DecisionPacket_BroadcastsToAdmins_AndStreamKeepsIngesting()
+    {
+        var stateStore = new FleetStateStore();
+        var broadcaster = new FleetBroadcaster();
+        await using var db = NewDb();
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
+
+        var (subId, adminReader) = broadcaster.SubscribeAdminWebSocket();
+        var userId = Guid.NewGuid();
+        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+
+        var ch = Channel.CreateUnbounded<ClientPacket>();
+        var ctx = new TestServerCallContext(new Metadata());
+        ctx.UserState[RelayAuthInterceptor.ValidatedTokenKey] = auth;
+        var streamTask = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(ch.Reader),
+            new TestServerStreamWriter<ServerPacket>(),
+            ctx);
+
+        // The pilot answers a pushed profile: Decision rev 5, approved.
+        await ch.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 3000,
+            Decision = new ProfileDecision { Revision = 5, Approved = true }
+        });
+
+        // The stream must keep ingesting after the decision (fire-and-forget).
+        await ch.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 3001,
+            Position = new PositionUpdate
+            {
+                Callsign = "Maverick",
+                Coords = new Vec3 { X = 1, Y = 2, Z = 3 },
+                Speed = 10
+            }
+        });
+
+        await Task.Delay(50);
+
+        // Position ingested => the stream is still alive after the Decision.
+        var snapshot = stateStore.CreateSnapshot();
+        var pilot = Assert.Single(snapshot.Pilots);
+        Assert.Equal(10f, pilot.Position!.Speed);
+
+        // Admin subscriber received the profileDecision frame.
+        var received = new List<string>();
+        while (adminReader.TryRead(out var msg))
+        {
+            received.Add(msg);
+        }
+        Assert.Contains(received, m => m.Contains("\"type\":\"profileDecision\""));
+
+        ch.Writer.Complete();
+        await streamTask;
+        broadcaster.UnsubscribeAdminWebSocket(subId);
+    }
+
+    [Fact]
     public void PushToUser_DeliversPacketOnlyToMatchingUser()
     {
         var broadcaster = new FleetBroadcaster();
