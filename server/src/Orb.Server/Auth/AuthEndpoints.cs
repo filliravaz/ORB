@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Orb.Server.Configuration;
 using Orb.Server.Data;
 using Orb.Server.Data.Entities;
+using Orb.Server.Grpc;
 using Orb.Server.State;
 
 namespace Orb.Server.Auth;
@@ -227,6 +228,56 @@ public static class AuthEndpoints
             });
         });
 
+        // Admin pilot telemetry profile management
+        var pilotsGroup = app.MapGroup("/api/pilots").RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+
+        pilotsGroup.MapPut("/{userId:guid}/profile", async (
+            Guid userId,
+            UpdatePilotProfileRequest req,
+            OrbDbContext db,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == userId, ct);
+            if (profile is null)
+            {
+                profile = new PilotProfile { UserId = userId };
+                db.PilotProfiles.Add(profile);
+            }
+
+            if (req.PositionHz is { } positionHz) profile.PositionHz = positionHz;
+            if (req.StatusHz is { } statusHz) profile.StatusHz = statusHz;
+            if (req.DisabledFields is not null) profile.DisabledFields = req.DisabledFields;
+            if (req.DisabledCategories is not null) profile.DisabledCategories = req.DisabledCategories;
+            profile.Revision++;
+
+            await db.SaveChangesAsync(ct);
+
+            // Live re-push to any connected stream for this pilot (revision bump)
+            broadcaster.PushToUser(
+                userId,
+                RelayGrpcService.BuildProfilePacket(
+                    profile,
+                    user.Callsign,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+            return Results.Ok(new
+            {
+                userId = profile.UserId,
+                revision = profile.Revision,
+                positionHz = profile.PositionHz,
+                statusHz = profile.StatusHz,
+                disabledFields = profile.DisabledFields,
+                disabledCategories = profile.DisabledCategories
+            });
+        });
+
         // Short-lived WS ticket for telemetry viewers (Admins or explicitly granted users).
         // Re-checks the DB so revoking access takes effect immediately.
         app.MapPost("/api/ws-ticket", async (
@@ -378,5 +429,6 @@ public static class AuthEndpoints
 
     public sealed record CreateTokenRequest(string? Label, DateTimeOffset? ExpiresAt);
     public sealed record UpdateTelemetryAccessRequest(bool CanViewTelemetry);
+    public sealed record UpdatePilotProfileRequest(float? PositionHz, float? StatusHz, List<string>? DisabledFields, List<string>? DisabledCategories);
     public sealed record DevLoginRequest(string? Callsign, bool? AsAdmin, bool? CreateRelayToken);
 }

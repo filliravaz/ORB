@@ -201,6 +201,33 @@ message ServerNotice {
   string message = 2;
 }
 
+// Telemetry categories the client may suppress wholesale.
+enum TelemetryCategory {
+  TELEMETRY_CATEGORY_UNSPECIFIED = 0;
+  TELEMETRY_CATEGORY_POSITION = 1;
+  TELEMETRY_CATEGORY_STATUS = 2;
+  TELEMETRY_CATEGORY_EVENTS = 3;
+  TELEMETRY_CATEGORY_COMMS = 4;
+}
+
+// Server-authored telemetry profile. Pushed as the FIRST ServerPacket on
+// connect and re-pushed live on every admin PUT (revision bump).
+// Blacklist semantics: a category listed in disabled_categories is not sent
+// at all; a field listed in disabled_fields is omitted from its payload.
+// Precedence: disabled_categories wins over disabled_fields for the same
+// category — if a category is disabled, its disabled_fields entries are moot.
+// position_hz = 0 (resp. status_hz = 0) disables that category entirely.
+// Everything not listed is enabled. revision is monotonic per pilot; the
+// client applies a profile only if revision > last applied.
+message TelemetryProfile {
+  uint64 revision = 1;
+  float position_hz = 2;
+  float status_hz = 3;
+  repeated string disabled_fields = 4;
+  repeated TelemetryCategory disabled_categories = 5;
+  string callsign = 6;
+}
+
 message ServerPacket {
   uint64 timestamp_ms = 1;
   oneof payload {
@@ -208,6 +235,7 @@ message ServerPacket {
     AlertAck ack = 3;
     FleetSummary summary = 4;
     ServerNotice notice = 5;
+    TelemetryProfile profile = 6;
   }
 }
 

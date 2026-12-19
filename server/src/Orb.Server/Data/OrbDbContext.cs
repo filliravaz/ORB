@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Orb.Server.Data.Entities;
+using System.Text.Json;
 
 namespace Orb.Server.Data;
 
@@ -9,6 +11,7 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
     public DbSet<ExternalIdentity> ExternalIdentities => Set<ExternalIdentity>();
     public DbSet<RelayToken> RelayTokens => Set<RelayToken>();
     public DbSet<RecordingSession> RecordingSessions => Set<RecordingSession>();
+    public DbSet<PilotProfile> PilotProfiles => Set<PilotProfile>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -60,6 +63,26 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
             entity.Property(r => r.StorageRelativePath).HasMaxLength(512).IsRequired();
             entity.Property(r => r.ErrorMessage).HasMaxLength(1024);
             entity.HasIndex(r => r.StartedAt);
+        });
+
+        var jsonListConverter = new ValueConverter<List<string>, string>(
+            list => JsonSerializer.Serialize(list, (JsonSerializerOptions?)null),
+            json => JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>());
+
+        modelBuilder.Entity<PilotProfile>(entity =>
+        {
+            entity.ToTable("pilot_profiles");
+            entity.HasKey(p => p.UserId);
+            entity.HasOne(p => p.User)
+                .WithMany()
+                .HasForeignKey(p => p.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.Property(p => p.DisabledFields)
+                .HasConversion(jsonListConverter)
+                .HasColumnType("jsonb");
+            entity.Property(p => p.DisabledCategories)
+                .HasConversion(jsonListConverter)
+                .HasColumnType("jsonb");
         });
     }
 }
