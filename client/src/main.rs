@@ -58,6 +58,10 @@ fn main() -> eframe::Result<()> {
     let (relay_tx, relay_rx) = mpsc::channel::<ClientPacket>(128);
     let (passphrase_tx, passphrase_rx) = mpsc::unbounded_channel::<String>();
     let (egui_ctx_tx, egui_ctx_rx) = watch::channel::<Option<egui::Context>>(None);
+    // Effective relay bearer: seeded from the bootstrap config (env ORB_TOKEN >
+    // store secret); the Account card pushes pasted tokens / "" here to force a
+    // relay reconnect.
+    let (relay_token_tx, relay_token_rx) = watch::channel(config.auth_token.clone());
     let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
 
     // Lightweight Tokio runtime for gRPC streams & hotkey dispatch
@@ -91,6 +95,7 @@ fn main() -> eframe::Result<()> {
         Arc::clone(&hud_state),
         relay_rx,
         egui_ctx_rx.clone(),
+        relay_token_rx,
     ));
 
     // 3. Spawn global Win32 hotkey listener + handler task
@@ -205,6 +210,7 @@ fn main() -> eframe::Result<()> {
                 relay_tx,
                 passphrase_tx,
                 egui_ctx_tx,
+                relay_token_tx,
                 store,
                 hotkey_handle,
             )))
