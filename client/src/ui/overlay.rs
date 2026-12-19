@@ -27,6 +27,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         telemetry,
         alerts,
         last_notice,
+        pending_profile,
     ) = {
         let guard = app.hud_state.lock().unwrap();
         (
@@ -39,8 +40,12 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
             guard.telemetry.clone(),
             guard.alerts.iter().take(6).cloned().collect::<Vec<_>>(),
             guard.last_notice.clone(),
+            guard.pending_profile.clone(),
         )
     };
+
+    // Active profile snapshot for the consent diff line.
+    let active_profile = app.profile.read().unwrap().clone();
 
     let _ = visible;
 
@@ -122,6 +127,50 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 }
 
                 ui.separator();
+
+                // S9 consent prompt: a pushed telemetry profile awaits a
+                // decision and the SC link is up, so the prompt lives here on
+                // the overlay (the Client UI card takes it when the link is
+                // down). Mirrors the passphrase block: title + diff + buttons,
+                // or the interact hint while the overlay is locked.
+                if sc_status == LinkStatus::Connected
+                    && let Some(pending) = pending_profile
+                {
+                    ui.label(
+                        egui::RichText::new(
+                            t_fmt("consent.title", &[&pending.revision.to_string()]),
+                        )
+                        .size(10.5)
+                        .color(theme::WARN),
+                    );
+                    let diff = crate::state::profile_diff(&active_profile, &pending);
+                    if !diff.is_empty() {
+                        ui.label(
+                            egui::RichText::new(diff)
+                                .size(10.5)
+                                .color(theme::TXT_SECONDARY),
+                        );
+                    }
+                    if interactive {
+                        ui.horizontal(|ui| {
+                            if ui.button(t("consent.approve")).clicked() {
+                                app.send_profile_decision(true);
+                            }
+                            if ui.button(t("consent.deny")).clicked() {
+                                app.send_profile_decision(false);
+                            }
+                        });
+                    } else {
+                        ui.label(
+                            egui::RichText::new(
+                                t_fmt("consent.hint", &[&app.config.hotkeys.toggle_interact]),
+                            )
+                            .size(10.5)
+                            .color(theme::MUTED),
+                        );
+                    }
+                    ui.separator();
+                }
 
                 // Telemetry passphrase prompt when unauthenticated
                 if sc_status == LinkStatus::Unauthenticated {

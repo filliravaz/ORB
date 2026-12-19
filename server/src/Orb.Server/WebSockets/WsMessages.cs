@@ -109,6 +109,11 @@ public sealed record DiscreteEventDto(
     string Kind,
     string Detail);
 
+public sealed record ProfileDecisionDto(
+    string Callsign,
+    long Revision,
+    bool Approved);
+
 public sealed record AlertDto(
     string AlertId,
     string Sender,

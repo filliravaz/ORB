@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 98] = [
+static EN: [(&str, &str); 107] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -71,6 +71,7 @@ static EN: [(&str, &str); 98] = [
     ("client.card_account", "Account & session"),
     ("client.card_hotkeys", "Hotkeys & input"),
     ("client.card_telemetry", "Telemetry & profile"),
+    ("client.card_consent", "Profile consent"),
     ("client.card_overlay", "Overlay & display"),
     ("client.sub_session", "Session"),
     ("client.sub_bindings", "Bindings"),
@@ -140,9 +141,18 @@ static EN: [(&str, &str); 98] = [
     ("overlay.hint_message", "Fleet message..."),
     ("overlay.btn_send", "SEND"),
     ("overlay.status_fmt", "{0}:{1}"),
+    // consent.* (S9 profile consent flow)
+    ("consent.title", "Telemetry profile rev {0} — approve?"),
+    ("consent.approve", "Approve"),
+    ("consent.deny", "Deny"),
+    ("consent.hint", "Press [{0}] to approve or deny"),
+    ("consent.diff_rates", "rates {0} → {1}"),
+    ("consent.diff_categories", "disabled categories: {0}"),
+    ("consent.diff_fields", "disabled fields: {0}"),
+    ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 98] = [
+static IT: [(&str, &str); 107] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -182,6 +192,7 @@ static IT: [(&str, &str); 98] = [
     ("client.card_account", "Account e sessione"),
     ("client.card_hotkeys", "Tasti di scelta e input"),
     ("client.card_telemetry", "Telemetria e profilo"),
+    ("client.card_consent", "Consenso profilo"),
     ("client.card_overlay", "Overlay e display"),
     ("client.sub_session", "Sessione"),
     ("client.sub_bindings", "Binding"),
@@ -251,6 +262,15 @@ static IT: [(&str, &str); 98] = [
     ("overlay.hint_message", "Messaggio flotta..."),
     ("overlay.btn_send", "INVIA"),
     ("overlay.status_fmt", "{0}:{1}"),
+    // consent.* (S9 profile consent flow)
+    ("consent.title", "Profilo telemetria rev {0} — approvare?"),
+    ("consent.approve", "Approva"),
+    ("consent.deny", "Rifiuta"),
+    ("consent.hint", "Premi [{0}] per approvare o rifiutare"),
+    ("consent.diff_rates", "rate {0} → {1}"),
+    ("consent.diff_categories", "categorie disattivate: {0}"),
+    ("consent.diff_fields", "campi disattivati: {0}"),
+    ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
 fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {

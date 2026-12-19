@@ -173,6 +173,7 @@ message ClientPacket {
     StatusUpdate status = 3;
     DiscreteEvent event = 4;
     FleetComms comms = 5;
+    ProfileDecision decision = 7;
   }
 }
 
@@ -226,6 +227,15 @@ message TelemetryProfile {
   repeated string disabled_fields = 4;
   repeated TelemetryCategory disabled_categories = 5;
   string callsign = 6;
+}
+
+// Client's answer to a pushed TelemetryProfile. Sent exactly once per
+// revision the client prompts for: approved = true swaps the active
+// profile, false keeps the previous one. The server records it and does
+// not re-push or ack.
+message ProfileDecision {
+  uint64 revision = 1;
+  bool approved = 2;
 }
 
 message ServerPacket {

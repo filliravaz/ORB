@@ -9,23 +9,27 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 
 use crate::config::ClientConfig;
 use crate::proto::orb::relay::v1::{
-    ClientPacket, ServerPacket, relay_service_client::RelayServiceClient, server_packet,
+    ClientPacket, ServerPacket, client_packet, relay_service_client::RelayServiceClient,
+    server_packet,
 };
-use crate::state::{AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile};
+use crate::state::{AlertItem, LinkStatus, SharedHudState};
 
 pub async fn run_relay_loop(
     config: ClientConfig,
     hud_state: SharedHudState,
-    profile: SharedTelemetryProfile,
     mut outbound_rx: mpsc::Receiver<ClientPacket>,
     egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
     mut auth_token_rx: watch::Receiver<String>,
 ) {
     let mut backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
-    // Highest telemetry-profile revision applied so far; monotonic across
-    // reconnects so a re-pushed profile is only applied when it is newer.
+    // Highest telemetry-profile revision seen so far; monotonic across
+    // reconnects so a re-pushed profile is only prompted when it is newer.
     let mut last_rev: u64 = 0;
+    // Profile decisions queued while offline: they must reach the server
+    // exactly once, so they are replayed after the next successful connect
+    // instead of being drained like stale telemetry.
+    let mut stashed_decisions: Vec<ClientPacket> = Vec::new();
 
     // ORB_TOKEN precedence: `config.auth_token` is the effective token resolved
     // at bootstrap (env ORB_TOKEN > store secret) and seeds the watch channel.
@@ -54,6 +58,21 @@ pub async fn run_relay_loop(
                     Ok(response) => {
                         backoff = Duration::from_secs(1);
                         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
+
+                        // Replay decisions stashed while offline: they were
+                        // never sent, so this is their first and only attempt.
+                        let mut replayed = 0;
+                        while replayed < stashed_decisions.len() {
+                            if stream_tx.send(stashed_decisions[replayed].clone())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            replayed += 1;
+                        }
+                        stashed_decisions.drain(..replayed);
+
                         let mut inbound = response.into_inner();
 
                         loop {
@@ -75,7 +94,6 @@ pub async fn run_relay_loop(
                                                 pkt,
                                                 &hud_state,
                                                 &egui_ctx_rx,
-                                                &profile,
                                                 &mut last_rev,
                                             );
                                         }
@@ -115,8 +133,14 @@ pub async fn run_relay_loop(
             }
         }
 
-        // Drain stale telemetry while offline so we don't burst old frames on reconnect
-        while outbound_rx.try_recv().is_ok() {}
+        // Drain stale telemetry while offline so we don't burst old frames on
+        // reconnect — but keep any profile decisions: they must reach the
+        // server exactly once, so they are replayed after the next connect.
+        while let Ok(pkt) = outbound_rx.try_recv() {
+            if matches!(pkt.payload, Some(client_packet::Payload::Decision(_))) {
+                stashed_decisions.push(pkt);
+            }
+        }
 
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(max_backoff);
@@ -161,19 +185,8 @@ fn handle_server_packet(
     pkt: ServerPacket,
     hud_state: &SharedHudState,
     egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
-    profile: &SharedTelemetryProfile,
     last_rev: &mut u64,
 ) {
-    // The server telemetry profile is applied OUTSIDE the hud_state lock so a
-    // profile write never blocks on (or is blocked by) HUD updates. Only a
-    // strictly newer revision is applied.
-    if let Some(server_packet::Payload::Profile(p)) = &pkt.payload
-        && p.revision > *last_rev
-    {
-        *last_rev = p.revision;
-        *profile.write().unwrap() = p.clone();
-    }
-
     {
         let mut guard = hud_state.lock().unwrap();
         match pkt.payload {
@@ -189,9 +202,16 @@ fn handle_server_packet(
             Some(server_packet::Payload::Notice(notice)) => {
                 guard.last_notice = Some(format!("[{}] {}", notice.level, notice.message));
             }
-            Some(server_packet::Payload::Profile(_)) => {
-                // Applied above, outside the lock.
+            // S9 consent flow: a pushed profile is NOT applied here — it is
+            // stashed as the pending prompt (single slot; a strictly newer
+            // revision replaces it, an older one is ignored). The active
+            // profile only swaps when the pilot approves
+            // (OrbHudApp::send_profile_decision).
+            Some(server_packet::Payload::Profile(p)) if p.revision > *last_rev => {
+                *last_rev = p.revision;
+                guard.pending_profile = Some(p);
             }
+            Some(server_packet::Payload::Profile(_)) => {}
             None => {}
         }
     }
@@ -220,7 +240,7 @@ fn set_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::orb::relay::v1::{ClientPacket, TelemetryProfile};
+    use crate::proto::orb::relay::v1::ClientPacket;
     use crate::state::HudState;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, RwLock};
@@ -256,7 +276,6 @@ mod tests {
         let handle = tokio::spawn(run_relay_loop(
             config,
             Arc::clone(&hud_state),
-            Arc::new(RwLock::new(TelemetryProfile::client_default())),
             outbound_rx,
             ctx_rx,
             token_rx,
@@ -286,5 +305,177 @@ mod tests {
 
         drop(outbound_tx);
         handle.abort();
+    }
+
+    // ---------------------------------------------------------------------
+    // S9 consent flow: pending-profile state machine + exactly-once decisions
+    // ---------------------------------------------------------------------
+
+    use crate::config::{ClientConfig, HotkeyConfig};
+    use crate::hotkeys::{self, HotkeyAction};
+    use crate::proto::orb::relay::v1::TelemetryProfile;
+    use crate::state::SharedTelemetryProfile;
+    use crate::store::Store;
+    use crate::ui::OrbHudApp;
+    use std::sync::atomic::AtomicU64;
+
+    static DB_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// A real OrbHudApp wired to fresh temp state, plus the handles the tests
+    /// assert on: the shared HUD state, the active profile and the relay
+    /// outbound receiver (where Decision packets land).
+    fn test_app() -> (
+        OrbHudApp,
+        SharedHudState,
+        SharedTelemetryProfile,
+        mpsc::Receiver<ClientPacket>,
+    ) {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "orb-consent-{}-{}.db",
+            std::process::id(),
+            DB_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_file(&p);
+        let store = Arc::new(Mutex::new(Store::open_at(&p).unwrap()));
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let profile: SharedTelemetryProfile =
+            Arc::new(RwLock::new(TelemetryProfile::client_default()));
+        let (relay_tx, relay_rx) = mpsc::channel::<ClientPacket>(16);
+        let (passphrase_tx, _pass_rx) = mpsc::unbounded_channel::<String>();
+        let (ctx_tx, _ctx_rx) = watch::channel(None::<egui::Context>);
+        let (token_tx, _token_rx) = watch::channel(String::new());
+        let (action_tx, _action_rx) = mpsc::unbounded_channel::<HotkeyAction>();
+        let app = OrbHudApp::new(
+            ClientConfig::default(),
+            Arc::clone(&hud_state),
+            Arc::clone(&profile),
+            relay_tx,
+            passphrase_tx,
+            ctx_tx,
+            token_tx,
+            store,
+            hotkeys::spawn_hotkey_listener(HotkeyConfig::default(), action_tx),
+        );
+        (app, hud_state, profile, relay_rx)
+    }
+
+    /// Push a server profile packet through the real relay handler.
+    fn push_profile(
+        hud: &SharedHudState,
+        ctx_rx: &watch::Receiver<Option<egui::Context>>,
+        last_rev: &mut u64,
+        rev: u64,
+    ) {
+        handle_server_packet(
+            ServerPacket {
+                timestamp_ms: 1,
+                payload: Some(server_packet::Payload::Profile(TelemetryProfile {
+                    revision: rev,
+                    position_hz: 2.0,
+                    status_hz: 0.5,
+                    disabled_fields: vec!["fuel".to_string()],
+                    disabled_categories: Vec::new(),
+                    callsign: "Vega".to_string(),
+                })),
+            },
+            hud,
+            ctx_rx,
+            last_rev,
+        );
+    }
+
+    #[test]
+    fn pending_profile_state_machine() {
+        let (mut app, hud, profile, mut relay_rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+
+        // Push rev 2: pending = rev 2, active profile unchanged.
+        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        assert_eq!(
+            hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
+            Some(2)
+        );
+        assert_eq!(profile.read().unwrap().revision, 0, "active must not swap yet");
+
+        // Push rev 3 before any decision: pending = rev 3 (single slot).
+        push_profile(&hud, &ctx_rx, &mut last_rev, 3);
+        assert_eq!(
+            hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
+            Some(3)
+        );
+
+        // An older revision is ignored.
+        push_profile(&hud, &ctx_rx, &mut last_rev, 1);
+        assert_eq!(
+            hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
+            Some(3)
+        );
+
+        // Approve: exactly one Decision(approved=true), active swapped, pending cleared.
+        app.send_profile_decision(true);
+        match relay_rx.try_recv().unwrap().payload {
+            Some(client_packet::Payload::Decision(d)) => {
+                assert_eq!(d.revision, 3);
+                assert!(d.approved);
+            }
+            other => panic!("expected Decision, got {other:?}"),
+        }
+        assert_eq!(profile.read().unwrap().revision, 3, "approve must swap active");
+        assert!(hud.lock().unwrap().pending_profile.is_none());
+
+        // A second click is a no-op (slot already taken).
+        app.send_profile_decision(true);
+        assert!(relay_rx.try_recv().is_err(), "second click must not re-send");
+    }
+
+    #[test]
+    fn deny_keeps_active_and_sends_once() {
+        let (mut app, hud, profile, mut relay_rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+
+        app.send_profile_decision(false);
+        match relay_rx.try_recv().unwrap().payload {
+            Some(client_packet::Payload::Decision(d)) => {
+                assert_eq!(d.revision, 2);
+                assert!(!d.approved);
+            }
+            other => panic!("expected Decision, got {other:?}"),
+        }
+        assert_eq!(profile.read().unwrap().revision, 0, "deny must keep active");
+        assert!(hud.lock().unwrap().pending_profile.is_none());
+        assert!(relay_rx.try_recv().is_err(), "deny must send exactly once");
+    }
+
+    #[test]
+    fn re_push_same_revision_does_not_re_prompt() {
+        let (_app, hud, _profile, _rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        // Same revision re-pushed (e.g. reconnect): ignored, no re-prompt.
+        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        assert_eq!(
+            hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
+            Some(2)
+        );
+        assert_eq!(last_rev, 2);
+    }
+
+    #[test]
+    fn newer_undecided_revision_replaces_pending() {
+        // Reconnect re-push of a newer, still-undecided revision prompts again.
+        let (_app, hud, _profile, _rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        push_profile(&hud, &ctx_rx, &mut last_rev, 3);
+        assert_eq!(
+            hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
+            Some(3)
+        );
     }
 }

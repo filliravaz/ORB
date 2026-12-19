@@ -94,6 +94,10 @@ public sealed class RelayGrpcService(
                     case ClientPacket.PayloadOneofCase.Comms:
                         HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, ts);
                         break;
+
+                    case ClientPacket.PayloadOneofCase.Decision:
+                        HandleProfileDecision(pilotId, auth.Callsign, pkt.Decision, ts);
+                        break;
                 }
             }
         }
@@ -229,6 +233,26 @@ public sealed class RelayGrpcService(
     {
         var dto = new DiscreteEventDto(callsign, ev.Kind.ToString(), ev.Detail);
         broadcaster.BroadcastToAdmins(new WsEnvelope("event", ts, pilotId, dto));
+    }
+
+    /// <summary>
+    /// S9 consent flow: the pilot's answer to a pushed TelemetryProfile.
+    /// Fire-and-forget — log it and notify admins; no DB write, no ack. The
+    /// client applies the profile locally, so the stream keeps ingesting.
+    /// </summary>
+    private void HandleProfileDecision(string pilotId, string callsign, ProfileDecision decision, long ts)
+    {
+        logger.LogInformation(
+            "Pilot {Callsign} ({PilotId}) profile decision rev {Revision}: {Decision}",
+            callsign,
+            pilotId,
+            decision.Revision,
+            decision.Approved ? "approved" : "denied");
+        broadcaster.BroadcastToAdmins(new WsEnvelope(
+            "profileDecision",
+            ts,
+            pilotId,
+            new ProfileDecisionDto(callsign, (long)decision.Revision, decision.Approved)));
     }
 
     private void HandleFleetComms(string pilotId, string callsign, FleetComms comms, long ts)

@@ -10,7 +10,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyHandle;
-use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
+use crate::proto::orb::relay::v1::{
+    AlertKind, ClientPacket, FleetComms, ProfileDecision, client_packet,
+};
 use crate::state::{AppSurface, SharedHudState, SharedTelemetryProfile, now_ms};
 use crate::store::Store;
 use crate::store::settings;
@@ -123,6 +125,28 @@ impl OrbHudApp {
                 message,
                 target_alert_id,
                 ship_name,
+            })),
+        };
+        let _ = self.relay_tx.try_send(pkt);
+    }
+
+    /// S9 consent flow: answer the pending telemetry-profile prompt.
+    ///
+    /// Approving swaps the active profile; denying touches nothing. Either
+    /// way the pending slot is *taken*, so the Decision packet is sent
+    /// exactly once per prompt and a second click is a no-op.
+    pub fn send_profile_decision(&mut self, approved: bool) {
+        let Some(pending) = self.hud_state.lock().unwrap().pending_profile.take() else {
+            return;
+        };
+        if approved {
+            *self.profile.write().unwrap() = pending.clone();
+        }
+        let pkt = ClientPacket {
+            timestamp_ms: now_ms(),
+            payload: Some(client_packet::Payload::Decision(ProfileDecision {
+                revision: pending.revision,
+                approved,
             })),
         };
         let _ = self.relay_tx.try_send(pkt);
