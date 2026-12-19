@@ -2,7 +2,7 @@ mod config;
 mod hotkeys;
 mod proto;
 mod relay_client;
-mod sc_client;
+mod fetcher;
 mod state;
 mod store;
 mod throttler;
@@ -74,7 +74,7 @@ fn main() -> eframe::Result<()> {
             Arc::clone(&hud_state),
             relay_tx.clone(),
         );
-        rt.spawn(sc_client::run_sc_telemetry_loop(
+        rt.spawn(fetcher::sc_stream::run_sc_telemetry_loop(
             config.sc_grpc_addr.clone(),
             config.sc_passphrase.clone(),
             config.mock_sc,
@@ -128,7 +128,6 @@ fn main() -> eframe::Result<()> {
                                 sender: callsign.clone(),
                                 kind: AlertKind::Help,
                                 message: "Requesting immediate assistance!".to_string(),
-                                ship_name: ship.clone(),
                                 acked_by: Vec::new(),
                                 received_at: std::time::Instant::now(),
                             });

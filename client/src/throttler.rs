@@ -115,22 +115,21 @@ impl TelemetryThrottler {
         }
 
         // 2. Check immediate ship change
-        if let Some(vehicle_state) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
-            if (vehicle_state.name != self.last_ship_name
+        if let Some(vehicle_state) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref())
+            && (vehicle_state.name != self.last_ship_name
                 || vehicle_state.class_name != self.last_ship_class)
                 && !vehicle_state.name.is_empty()
-            {
-                self.last_ship_name = vehicle_state.name.clone();
-                self.last_ship_class = vehicle_state.class_name.clone();
-                let pkt = ClientPacket {
-                    timestamp_ms: ts,
-                    payload: Some(client_packet::Payload::Event(DiscreteEvent {
-                        kind: DiscreteEventKind::ShipChanged as i32,
-                        detail: format!("{} ({})", vehicle_state.name, vehicle_state.class_name),
-                    })),
-                };
-                let _ = self.relay_tx.try_send(pkt);
-            }
+        {
+            self.last_ship_name = vehicle_state.name.clone();
+            self.last_ship_class = vehicle_state.class_name.clone();
+            let pkt = ClientPacket {
+                timestamp_ms: ts,
+                payload: Some(client_packet::Payload::Event(DiscreteEvent {
+                    kind: DiscreteEventKind::ShipChanged as i32,
+                    detail: format!("{} ({})", vehicle_state.name, vehicle_state.class_name),
+                })),
+            };
+            let _ = self.relay_tx.try_send(pkt);
         }
 
         // 3. Check immediate CrimeStat change
@@ -469,22 +468,14 @@ impl TelemetryThrottler {
 
         let view = TelemetryView {
             ship_name: self.cached_slow.ship_name.clone(),
-            ship_class: self.cached_slow.ship_class.clone(),
             master_mode,
             speed,
             altitude,
-            heading,
             health: hull,
             shield_level,
-            hydrogen_fuel: self.cached_slow.hydrogen_fuel,
-            quantum_fuel: self.cached_slow.quantum_fuel,
-            is_landed,
-            qdrv_spooled,
-            crew_role: self.cached_slow.crew_role.clone(),
             crime_stat: self.cached_slow.crime_stat,
             location: self.cached_slow.location.clone(),
             contract_title: self.cached_slow.contract_title.clone(),
-            qt_destination,
         };
 
         {

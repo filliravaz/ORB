@@ -41,10 +41,10 @@ struct LegacyHotkeys {
 /// Candidate locations for a legacy `orb-client.toml`.
 fn legacy_toml_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            out.push(dir.join("orb-client.toml"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        out.push(dir.join("orb-client.toml"));
     }
     out.push(PathBuf::from("orb-client.toml"));
     out
@@ -70,7 +70,7 @@ fn migrate_from_candidates(store: &Store, candidates: &[PathBuf]) -> Result<bool
         return Ok(false);
     };
 
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = std::fs::read_to_string(path)?;
     let legacy: LegacyToml = toml::from_str(&raw).unwrap_or_default();
 
     let mut general = GeneralGroup::defaults();
@@ -128,7 +128,7 @@ fn migrate_from_candidates(store: &Store, candidates: &[PathBuf]) -> Result<bool
     store.set_migrated_from_toml()?;
 
     let migrated = path.with_extension("toml.migrated");
-    let _ = std::fs::rename(&path, &migrated);
+    let _ = std::fs::rename(path, &migrated);
 
     Ok(true)
 }
@@ -184,7 +184,7 @@ mod tests {
         .unwrap();
 
         let store = temp_store("import");
-        assert!(migrate_from_candidates(&store, &[toml_path.clone()]).unwrap());
+        assert!(migrate_from_candidates(&store, std::slice::from_ref(&toml_path)).unwrap());
 
         // Source renamed, never read again.
         assert!(!toml_path.exists());
