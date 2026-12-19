@@ -197,6 +197,17 @@ impl eframe::App for OrbHudApp {
                 ]
                 .into()));
             }
+            // Enforce the minimum size even if MinInnerSize was lost (e.g. a
+            // DPI-scaled viewport or a surface switch that raced this frame).
+            let w = (rect.2 - rect.0).max(0) as u32;
+            let h = (rect.3 - rect.1).max(0) as u32;
+            if w < OVERLAY_MIN_W || h < OVERLAY_MIN_H {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize([
+                    w.max(OVERLAY_MIN_W) as f32,
+                    h.max(OVERLAY_MIN_H) as f32,
+                ]
+                .into()));
+            }
         }
 
         // (f) Dispatch to the active surface.

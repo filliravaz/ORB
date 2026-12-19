@@ -9,6 +9,8 @@ use super::OrbHudApp;
 
 /// Size of the bottom-right resize grip, in points.
 const GRIP: f32 = 14.0;
+/// Gap between the grip and the window's bottom-right corner, in points.
+const GRIP_MARGIN: f32 = 4.0;
 
 /// Overlay UI surface: the in-game HUD. Moved verbatim from the old `hud.rs`
 /// so behaviour is byte-identical when the Client UI is closed.
@@ -62,6 +64,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
+            // The CentralPanel fills the window, so its rect *is* the window's
+            // inner rect. Anchor the resize grip to its bottom-right corner so
+            // the grip stays on the panel even when the content is short.
+            let window_rect = ui.max_rect();
             frame_style.show(ui, |ui| {
                 // Header bar
                 let header_resp = ui.horizontal(|ui| {
@@ -348,9 +354,8 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 // Bottom-right resize grip. Only while the overlay is both
                 // interactive and resizable; dragging it resizes south-east.
                 if interactive && app.overlay.resizable {
-                    let avail = ui.available_rect_before_wrap();
                     let grip_rect = egui::Rect::from_min_size(
-                        egui::pos2(avail.max.x - GRIP, avail.max.y - GRIP),
+                        window_rect.max - egui::vec2(GRIP + GRIP_MARGIN, GRIP + GRIP_MARGIN),
                         egui::vec2(GRIP, GRIP),
                     );
                     let grip = ui.interact(
