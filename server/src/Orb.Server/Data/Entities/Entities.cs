@@ -56,6 +56,17 @@ public sealed class RelayToken
         RevokedAt is null && (ExpiresAt is null || ExpiresAt > now);
 }
 
+public sealed class PilotProfile
+{
+    public Guid UserId { get; set; }
+    public User User { get; set; } = null!;
+    public long Revision { get; set; } = 1;
+    public float PositionHz { get; set; } = 5f;
+    public float StatusHz { get; set; } = 1f;
+    public List<string> DisabledFields { get; set; } = [];
+    public List<string> DisabledCategories { get; set; } = [];
+}
+
 public enum RecordingStatus
 {
     Recording = 0,

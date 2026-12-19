@@ -1,5 +1,8 @@
 using Grpc.Core;
+using Microsoft.EntityFrameworkCore;
 using Orb.Server.Auth;
+using Orb.Server.Data;
+using Orb.Server.Data.Entities;
 using Orb.Server.Protos.Relay.V1;
 using Orb.Server.State;
 using Orb.Server.WebSockets;
@@ -9,6 +12,7 @@ namespace Orb.Server.Grpc;
 public sealed class RelayGrpcService(
     FleetStateStore stateStore,
     FleetBroadcaster broadcaster,
+    OrbDbContext db,
     ILogger<RelayGrpcService> logger) : RelayService.RelayServiceBase
 {
     public override async Task StreamRelay(
@@ -26,6 +30,16 @@ public sealed class RelayGrpcService(
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var client = broadcaster.RegisterGrpcClient(auth.TokenId, auth.UserId, auth.Callsign, context.CancellationToken);
         var streamCt = client.DisconnectCts.Token;
+
+        // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
+        var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, context.CancellationToken);
+        if (profile is null)
+        {
+            profile = new PilotProfile { UserId = auth.UserId };
+            db.PilotProfiles.Add(profile);
+            await db.SaveChangesAsync(context.CancellationToken);
+        }
+        client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
 
         // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
         stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
@@ -266,4 +280,27 @@ public sealed class RelayGrpcService(
             Summary = new FleetSummary { OnlinePilots = (uint)online }
         });
     }
+
+    /// <summary>
+    /// Builds the ServerPacket carrying a pilot's telemetry profile. Shared by the
+    /// connect-time first packet and the admin PUT live re-push.
+    /// </summary>
+    public static ServerPacket BuildProfilePacket(PilotProfile profile, string callsign, long timestampMs) => new()
+    {
+        TimestampMs = (ulong)timestampMs,
+        Profile = new TelemetryProfile
+        {
+            Revision = (ulong)profile.Revision,
+            PositionHz = profile.PositionHz,
+            StatusHz = profile.StatusHz,
+            Callsign = callsign,
+            DisabledFields = { profile.DisabledFields },
+            DisabledCategories =
+            {
+                profile.DisabledCategories
+                    .Select(c => Enum.TryParse<TelemetryCategory>(c, out var cat) ? cat : TelemetryCategory.Unspecified)
+                    .Where(c => c != TelemetryCategory.Unspecified)
+            }
+        }
+    };
 }

@@ -1,7 +1,9 @@
 using System.Threading.Channels;
 using Grpc.Core;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orb.Server.Auth;
+using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Grpc;
 using Orb.Server.Protos.Relay.V1;
@@ -37,7 +39,8 @@ public sealed class GrpcRelayTests
     {
         var stateStore = new FleetStateStore();
         var broadcaster = new FleetBroadcaster();
-        var service = new RelayGrpcService(stateStore, broadcaster, NullLogger<RelayGrpcService>.Instance);
+        await using var db = NewDb();
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
 
         var (subId, adminReader) = broadcaster.SubscribeAdminWebSocket();
         var userId = Guid.NewGuid();
@@ -133,6 +136,70 @@ public sealed class GrpcRelayTests
         broadcaster.UnsubscribeAdminWebSocket(subId);
     }
 
+    [Fact]
+    public async Task StreamRelay_PushesDefaultTelemetryProfileAsFirstPacket()
+    {
+        var stateStore = new FleetStateStore();
+        var broadcaster = new FleetBroadcaster();
+        await using var db = NewDb();
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
+
+        var userId = Guid.NewGuid();
+        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+
+        var ch = Channel.CreateUnbounded<ClientPacket>();
+        var ctx = new TestServerCallContext(new Metadata());
+        ctx.UserState[RelayAuthInterceptor.ValidatedTokenKey] = auth;
+        var writer = new TestServerStreamWriter<ServerPacket>();
+        var streamTask = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(ch.Reader),
+            writer,
+            ctx);
+
+        // Wait for the outbound writer task to pump the profile packet
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (writer.Writes.Count == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.NotEmpty(writer.Writes);
+        var first = writer.Writes[0];
+        Assert.Equal(ServerPacket.PayloadOneofCase.Profile, first.PayloadCase);
+        Assert.Equal(1ul, first.Profile.Revision);
+        Assert.Equal(5f, first.Profile.PositionHz);
+        Assert.Equal(1f, first.Profile.StatusHz);
+        Assert.Equal("Maverick", first.Profile.Callsign);
+        Assert.Empty(first.Profile.DisabledFields);
+        Assert.Empty(first.Profile.DisabledCategories);
+
+        ch.Writer.Complete();
+        await streamTask;
+    }
+
+    [Fact]
+    public void PushToUser_DeliversPacketOnlyToMatchingUser()
+    {
+        var broadcaster = new FleetBroadcaster();
+        var userId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+
+        var client = broadcaster.RegisterGrpcClient(Guid.NewGuid(), userId, "Maverick", CancellationToken.None);
+        var other = broadcaster.RegisterGrpcClient(Guid.NewGuid(), otherUserId, "Goose", CancellationToken.None);
+
+        var packet = new ServerPacket
+        {
+            TimestampMs = 123,
+            Profile = new TelemetryProfile { Revision = 2, Callsign = "Maverick" }
+        };
+
+        broadcaster.PushToUser(userId, packet);
+
+        Assert.True(client.OutboundChannel.Reader.TryRead(out var received));
+        Assert.Same(packet, received);
+        Assert.False(other.OutboundChannel.Reader.TryRead(out _));
+    }
+
     private sealed class FakeTokenService(ValidatedRelayToken? result) : ITokenService
     {
         public Task<CreatedRelayToken> CreateTokenAsync(Guid userId, string label, DateTimeOffset? expiresAt = null, CancellationToken ct = default) =>
@@ -162,10 +229,24 @@ public sealed class GrpcRelayTests
         }
     }
 
+    private static OrbDbContext NewDb()
+    {
+        var options = new DbContextOptionsBuilder<OrbDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        return new OrbDbContext(options);
+    }
+
     private sealed class TestServerStreamWriter<T> : IServerStreamWriter<T>
     {
+        public List<T> Writes { get; } = [];
         public WriteOptions? WriteOptions { get; set; }
-        public Task WriteAsync(T message) => Task.CompletedTask;
+        public Task WriteAsync(T message) => WriteAsync(message, CancellationToken.None);
+        public Task WriteAsync(T message, CancellationToken cancellationToken)
+        {
+            Writes.Add(message);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class TestServerCallContext(Metadata requestHeaders) : ServerCallContext

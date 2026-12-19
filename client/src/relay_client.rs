@@ -167,6 +167,9 @@ fn handle_server_packet(
             Some(server_packet::Payload::Notice(notice)) => {
                 guard.last_notice = Some(format!("[{}] {}", notice.level, notice.message));
             }
+            Some(server_packet::Payload::Profile(_)) => {
+                // Telemetry profile application lands in a later sprint; ignore for now.
+            }
             None => {}
         }
     }

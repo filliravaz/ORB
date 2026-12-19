@@ -58,6 +58,33 @@ namespace Orb.Server.Data.Migrations
                     b.ToTable("external_identities", (string)null);
                 });
 
+            modelBuilder.Entity("Orb.Server.Data.Entities.PilotProfile", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DisabledCategories")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("DisabledFields")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<float>("PositionHz")
+                        .HasColumnType("real");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<float>("StatusHz")
+                        .HasColumnType("real");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("pilot_profiles", (string)null);
+                });
+
             modelBuilder.Entity("Orb.Server.Data.Entities.RecordingSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -204,6 +231,17 @@ namespace Orb.Server.Data.Migrations
                 {
                     b.HasOne("Orb.Server.Data.Entities.User", "User")
                         .WithMany("ExternalIdentities")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Orb.Server.Data.Entities.PilotProfile", b =>
+                {
+                    b.HasOne("Orb.Server.Data.Entities.User", "User")
+                        .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();

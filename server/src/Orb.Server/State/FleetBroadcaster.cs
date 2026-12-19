@@ -134,4 +134,15 @@ public sealed class FleetBroadcaster
             client.OutboundChannel.Writer.TryWrite(packet);
         }
     }
+
+    public void PushToUser(Guid userId, ServerPacket packet)
+    {
+        foreach (var client in _grpcClients.Values)
+        {
+            if (client.UserId == userId)
+            {
+                client.OutboundChannel.Writer.TryWrite(packet);
+            }
+        }
+    }
 }
