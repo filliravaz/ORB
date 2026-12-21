@@ -11,6 +11,7 @@
     "sc-map-builder": "./src/build-pack.mjs"
   },
   "scripts": {
+    "extract": "node src/extract-starbreaker.mjs",
     "build-pack": "node src/build-pack.mjs",
     "embed-textures": "node src/embed-textures.mjs",
     "validate": "node src/build-pack.mjs --validate",

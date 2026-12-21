@@ -79,6 +79,35 @@ Basic JSON compilation and geometry-only GLB optimization (`--textures none`) wo
    - Convert equirectangular planet/moon `.dds` maps to `.png`, `.jpg`, or `.webp` before staging them in `planets/`.
    - Any `.dds` files left in `planets/` are skipped with a warning.
 
+### Automated Orchestrator (`extract-starbreaker.mjs`)
+
+To preview or run the StarBreaker extraction, texture embedding, and `build-pack.mjs` + `--validate` stages in one command (uses `shell: false` arg arrays and never touches loot records):
+
+```powershell
+# Preview every command without executing starbreaker.exe
+node src/extract-starbreaker.mjs --dry-run `
+  --p4k "C:\RSI\StarCitizen\LIVE\Data.p4k" `
+  --starbreaker "C:\tools\starbreaker.exe" `
+  --staging "C:\orb-staging" `
+  --socpaks "covalexshippinghub,newbabbage" `
+  --textures low `
+  --lods
+
+# Run selected stages via npm script
+npm run extract -- --steps universe,planets,atmo,terrain,pois,textures,build `
+  --p4k "C:\RSI\StarCitizen\LIVE\Data.p4k" `
+  --starbreaker "C:\tools\starbreaker.exe" `
+  --staging "C:\orb-staging" `
+  --output ..\..\map-assets `
+  --socpaks "covalexshippinghub,newbabbage" `
+  --game-version "4.0-custom" `
+  --textures low `
+  --planet-res 512 `
+  --lods
+```
+
+> **Terrain note:** StarBreaker extracts raw `.ale`, height, splat, `eco_*`, `clim_*`, `ddn_*`, and `gtex` files only. Compiling them into `terrain/index.json` + `<body>_<hash>.bin` requires an operator conversion step.
+
 ---
 
 ## 4. Build & Validate Your Pack

@@ -5,16 +5,28 @@ import { pathToFileURL } from 'node:url';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import {
+  cloneDocument,
   dedup,
   meshopt,
   prune,
   quantize,
+  simplify,
   textureCompress,
   weld,
 } from '@gltf-transform/functions';
-import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
+import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 
 export const TEXTURE_MODES = new Set(['none', 'low', 'standard']);
+
+export const LOD_RATIOS = {
+  mid: 0.35,
+  far: 0.12,
+};
+
+export const DEFAULT_LOD_MIN_TRIANGLES = 250;
+
+const PROXY_NAME_RE = /proxy/i;
+const COLOR_TOL = 0.02;
 
 const TEXTURE_PRESETS = {
   low: { maxSize: 512, quality: 72 },
@@ -64,6 +76,70 @@ export function computeShortHash(bytes) {
 }
 
 /**
+ * Detects untextured shadow/physics proxy materials matching Loot Verse's rules:
+ * - material name matches `/proxy/i`, OR
+ * - untextured pure green `[0, 1, 0]` (OPAQUE), pure blue `[0, 0, 1]` (OPAQUE),
+ *   or pure red `[1, 0, 0]` (BLEND or MASK).
+ */
+export function isProxyMaterial(material) {
+  if (!material) return false;
+  const name = material.getName?.() ?? '';
+  if (PROXY_NAME_RE.test(name)) return true;
+
+  // Textured materials are kept unless explicitly named *proxy*.
+  if (material.getBaseColorTexture?.()) return false;
+
+  const [r, g, b] = material.getBaseColorFactor?.() ?? [1, 1, 1, 1];
+  const alphaMode = material.getAlphaMode?.() ?? 'OPAQUE';
+
+  const isPureGreen = r <= COLOR_TOL && g >= 1 - COLOR_TOL && b <= COLOR_TOL;
+  const isPureBlue = r <= COLOR_TOL && g <= COLOR_TOL && b >= 1 - COLOR_TOL;
+  const isPureRed = r >= 1 - COLOR_TOL && g <= COLOR_TOL && b <= COLOR_TOL;
+
+  if (alphaMode === 'OPAQUE' && (isPureGreen || isPureBlue)) return true;
+  if ((alphaMode === 'BLEND' || alphaMode === 'MASK') && isPureRed) return true;
+  return false;
+}
+
+/**
+ * Removes primitives using shadow/physics proxy materials from a Document.
+ * Returns the number of primitives stripped.
+ */
+export function stripProxyPrimitives(document) {
+  const root = document.getRoot();
+  let stripped = 0;
+
+  for (const mesh of root.listMeshes()) {
+    for (const prim of [...mesh.listPrimitives()]) {
+      if (isProxyMaterial(prim.getMaterial())) {
+        mesh.removePrimitive(prim);
+        stripped += 1;
+      }
+    }
+  }
+
+  return stripped;
+}
+
+/**
+ * Counts approximate triangle count across all mesh primitives in a Document.
+ */
+export function countDocumentTriangles(document) {
+  let triangles = 0;
+  for (const mesh of document.getRoot().listMeshes()) {
+    for (const prim of mesh.listPrimitives()) {
+      // TRIANGLES mode is 4 (glTF default).
+      if (prim.getMode() !== 4) continue;
+      const indices = prim.getIndices();
+      const pos = prim.getAttribute('POSITION');
+      const count = indices ? indices.getCount() : pos ? pos.getCount() : 0;
+      triangles += Math.floor(count / 3);
+    }
+  }
+  return triangles;
+}
+
+/**
  * Removes all embedded textures, UV attributes, and extra materials,
  * leaving a single lightweight untextured base material for Holo/Clay rendering.
  */
@@ -95,12 +171,9 @@ function stripTexturesAndMaterials(document) {
   }
 }
 
-/**
- * Runs the optimization pipeline on an in-memory glTF-Transform `Document`.
- */
-export async function optimizeGlbDocument(
+async function prepareGlbDocument(
   document,
-  { textures = 'none', sharp = null, onWarning = null } = {},
+  { textures = 'none', sharp = null, onWarning = null, stripProxies = true } = {},
 ) {
   if (!TEXTURE_MODES.has(textures)) {
     throw new Error(
@@ -109,6 +182,9 @@ export async function optimizeGlbDocument(
   }
 
   await MeshoptEncoder.ready;
+
+  // Strip shadow/physics proxies before flattening materials for --textures none.
+  const strippedProxies = stripProxies ? stripProxyPrimitives(document) : 0;
 
   if (textures === 'none') {
     stripTexturesAndMaterials(document);
@@ -130,38 +206,54 @@ export async function optimizeGlbDocument(
     }
   }
 
-  await document.transform(
-    dedup(),
-    prune(),
-    weld(),
+  await document.transform(dedup(), prune(), weld());
+  return strippedProxies;
+}
+
+async function encodeGlbDocument(document, { simplifyRatio = null } = {}) {
+  await MeshoptEncoder.ready;
+  const transforms = [];
+  if (simplifyRatio !== null && simplifyRatio > 0 && simplifyRatio < 1) {
+    await MeshoptSimplifier.ready;
+    transforms.push(
+      simplify({
+        simplifier: MeshoptSimplifier,
+        ratio: simplifyRatio,
+        error: 0.01,
+      }),
+    );
+  }
+  transforms.push(
     quantize(),
     meshopt({ encoder: MeshoptEncoder, level: 'medium' }),
   );
-
+  await document.transform(...transforms);
   return document;
 }
 
 /**
- * Reads a raw `.glb` or `.gltf` file, optimizes it, hashes the output bytes
- * (12-char SHA-256), and writes it to `<outputDir>/modules/<hash>.glb` for
- * cross-POI deduplication and immutable caching.
+ * Runs the optimization pipeline on an in-memory glTF-Transform `Document`.
  */
-export async function optimizeGlbFile(
-  inputPath,
-  outputDir,
-  { textures = 'none', sharp = undefined, onWarning = null } = {},
+export async function optimizeGlbDocument(
+  document,
+  {
+    textures = 'none',
+    sharp = null,
+    onWarning = null,
+    stripProxies = true,
+    simplifyRatio = null,
+  } = {},
 ) {
-  const io = await getNodeIO();
-  const stat = await fs.stat(inputPath);
-  const resolvedSharp = sharp === undefined ? await loadOptionalSharp() : sharp;
-
-  const document = await io.read(inputPath);
-  await optimizeGlbDocument(document, {
+  await prepareGlbDocument(document, {
     textures,
-    sharp: resolvedSharp,
+    sharp,
     onWarning,
+    stripProxies,
   });
+  return encodeGlbDocument(document, { simplifyRatio });
+}
 
+async function writeHashedModule(io, document, outputDir) {
   const glbBytes = await io.writeBinary(document);
   const hash = computeShortHash(glbBytes);
   const assetPath = `modules/${hash}.glb`;
@@ -182,9 +274,77 @@ export async function optimizeGlbFile(
     hash,
     assetPath,
     outputPath,
-    originalBytes: stat.size,
     optimizedBytes: glbBytes.byteLength,
     deduplicated,
+  };
+}
+
+/**
+ * Reads a raw `.glb` or `.gltf` file, optimizes it, hashes the output bytes
+ * (12-char SHA-256), and writes it to `<outputDir>/modules/<hash>.glb` for
+ * cross-POI deduplication and immutable caching.
+ *
+ * When `lods` is true and the stripped mesh has at least `lodMinTriangles`
+ * triangles, also emits `mid` (~0.35 ratio) and `far` (~0.12 ratio) simplified
+ * LOD files and returns `lodPaths: { far, mid, full }`.
+ */
+export async function optimizeGlbFile(
+  inputPath,
+  outputDir,
+  {
+    textures = 'none',
+    sharp = undefined,
+    onWarning = null,
+    stripProxies = true,
+    lods = false,
+    lodMinTriangles = DEFAULT_LOD_MIN_TRIANGLES,
+  } = {},
+) {
+  const io = await getNodeIO();
+  const stat = await fs.stat(inputPath);
+  const resolvedSharp = sharp === undefined ? await loadOptionalSharp() : sharp;
+
+  const baseDoc = await io.read(inputPath);
+  const strippedProxies = await prepareGlbDocument(baseDoc, {
+    textures,
+    sharp: resolvedSharp,
+    onWarning,
+    stripProxies,
+  });
+  const triangles = countDocumentTriangles(baseDoc);
+
+  const shouldGenerateLods = Boolean(lods) && triangles >= lodMinTriangles;
+  const midSource = shouldGenerateLods ? cloneDocument(baseDoc) : null;
+  const farSource = shouldGenerateLods ? cloneDocument(baseDoc) : null;
+
+  await encodeGlbDocument(baseDoc);
+  const fullRes = await writeHashedModule(io, baseDoc, outputDir);
+  let lodPaths;
+
+  if (shouldGenerateLods) {
+    await encodeGlbDocument(midSource, { simplifyRatio: LOD_RATIOS.mid });
+    const midRes = await writeHashedModule(io, midSource, outputDir);
+
+    await encodeGlbDocument(farSource, { simplifyRatio: LOD_RATIOS.far });
+    const farRes = await writeHashedModule(io, farSource, outputDir);
+
+    lodPaths = {
+      full: fullRes.assetPath,
+      mid: midRes.assetPath,
+      far: farRes.assetPath,
+    };
+  }
+
+  return {
+    hash: fullRes.hash,
+    assetPath: fullRes.assetPath,
+    outputPath: fullRes.outputPath,
+    originalBytes: stat.size,
+    optimizedBytes: fullRes.optimizedBytes,
+    deduplicated: fullRes.deduplicated,
+    strippedProxies,
+    triangles,
+    ...(lodPaths ? { lodPaths } : {}),
   };
 }
 
@@ -197,6 +357,7 @@ function formatBytes(bytes) {
 async function runCli(argv) {
   const positional = [];
   let textures = 'none';
+  let lods = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -204,9 +365,11 @@ async function runCli(argv) {
       textures = argv[++i] ?? '';
     } else if (arg.startsWith('--textures=')) {
       textures = arg.slice('--textures='.length);
+    } else if (arg === '--lods') {
+      lods = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node src/optimize-glb.mjs <input.glb|gltf> <outputDir> [--textures none|low|standard]',
+        'Usage: node src/optimize-glb.mjs <input.glb|gltf> <outputDir> [--textures none|low|standard] [--lods]',
       );
       return;
     } else {
@@ -216,7 +379,7 @@ async function runCli(argv) {
 
   if (positional.length < 2) {
     throw new Error(
-      'Usage: node src/optimize-glb.mjs <input.glb|gltf> <outputDir> [--textures none|low|standard]',
+      'Usage: node src/optimize-glb.mjs <input.glb|gltf> <outputDir> [--textures none|low|standard] [--lods]',
     );
   }
 
@@ -224,6 +387,7 @@ async function runCli(argv) {
   const warnings = new Set();
   const result = await optimizeGlbFile(inputPath, outputDir, {
     textures,
+    lods,
     onWarning: (msg) => {
       if (!warnings.has(msg)) {
         warnings.add(msg);
@@ -233,8 +397,11 @@ async function runCli(argv) {
   });
 
   const tag = result.deduplicated ? ' (deduplicated, existing file kept)' : '';
+  const lodTag = result.lodPaths
+    ? ` | lods: mid=${result.lodPaths.mid}, far=${result.lodPaths.far}`
+    : '';
   console.log(
-    `[ok] ${result.assetPath}: ${formatBytes(result.originalBytes)} -> ${formatBytes(result.optimizedBytes)}${tag}`,
+    `[ok] ${result.assetPath}: ${formatBytes(result.originalBytes)} -> ${formatBytes(result.optimizedBytes)}${tag}${lodTag}`,
   );
 }
 

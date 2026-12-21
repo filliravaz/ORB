@@ -3,15 +3,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  computeShortHash,
   loadOptionalSharp,
   optimizeGlbFile,
   TEXTURE_MODES,
 } from './optimize-glb.mjs';
 import {
   isSafeRelativePath,
+  isTerrainAssetKey,
   VALID_TIERS,
   validateCatalog,
+  validatePlanetAtmo,
   validatePoiManifest,
+  validateTerrainIndex,
   validateUniverseSystem,
 } from './schemas.mjs';
 
@@ -79,13 +83,13 @@ function parseTiers(raw) {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 0) {
-    throw new Error('--tiers must specify at least one tier: universe, planets, pois');
+    throw new Error('--tiers must specify at least one tier: universe, planets, terrain, pois');
   }
   const tiers = new Set();
   for (const token of tokens) {
     if (!VALID_TIERS.has(token)) {
       throw new Error(
-        `Invalid tier "${token}". Expected a comma-separated subset of: universe, planets, pois`,
+        `Invalid tier "${token}". Expected a comma-separated subset of: universe, planets, terrain, pois`,
       );
     }
     tiers.add(token);
@@ -102,11 +106,12 @@ Usage:
   node src/build-pack.mjs --init-template <stagingDir>
 
 Options:
-  --input <dir>           Extracted staging folder (universe/, planets/, pois/, raw-modules/)
+  --input <dir>           Extracted staging folder (universe/, planets/, terrain/, pois/, raw-modules/)
   --output <dir>          Output pack directory (default: ../../map-assets)
   --game-version <str>    Star Citizen build tag recorded in catalog.json (default: "custom")
-  --tiers <csv>           Comma-separated tiers: universe,planets,pois (default: "universe,planets,pois")
+  --tiers <csv>           Comma-separated tiers: universe,planets,terrain,pois (default: "universe,planets,pois")
   --textures <mode>       Module texture mode: none | low | standard (default: "none")
+  --lods                  Emit simplified mid/far LOD GLBs and record lodPaths in manifest.json
   --planet-res <px>       Planet equirectangular max width: 512 | 2048 (default: 512)
   --validate <dir>        Validate an existing map-assets/ pack and exit non-zero on errors
   --init-template <dir>   Create an empty staging folder structure with README.md
@@ -121,6 +126,7 @@ function parseArgs(argv) {
     gameVersion: 'custom',
     tiers: 'universe,planets,pois',
     textures: 'none',
+    lods: false,
     planetRes: 512,
     validate: null,
     initTemplate: null,
@@ -159,6 +165,8 @@ function parseArgs(argv) {
       opts.textures = readValue(arg, i++);
     } else if (arg.startsWith('--textures=')) {
       opts.textures = arg.slice('--textures='.length);
+    } else if (arg === '--lods') {
+      opts.lods = true;
     } else if (arg === '--planet-res') {
       opts.planetRes = Number(readValue(arg, i++));
     } else if (arg.startsWith('--planet-res=')) {
@@ -185,7 +193,7 @@ function parseArgs(argv) {
  */
 export async function initTemplate(targetDir) {
   const root = path.resolve(targetDir);
-  const dirs = ['universe', 'planets', 'pois', 'raw-modules'];
+  const dirs = ['universe', 'planets', 'terrain', 'pois', 'raw-modules'];
   await Promise.all(dirs.map((d) => fs.mkdir(path.join(root, d), { recursive: true })));
 
   const readme = `# ORB Map Builder Staging Folder
@@ -206,6 +214,13 @@ the ORB repository.
   Optional equirectangular planet/moon textures (convert \`.dds\` to \`.png\`/\`.webp\`
   first). Referenced from \`bodies[].texturePath\`, \`bodies[].textureUrl\`, or
   \`bodies[].textures.{lowRes,standard}\`.
+  Optional \`planets/atmo.json\` for physical Rayleigh/Mie/absorption configs and
+  \`planets/cc/*.png\` color-grading LUTs.
+
+- \`terrain/index.json\` + terrain binary/JSON files
+  Optional planetary terrain pack (\`--tiers terrain\`). Referenced body \`.json\`,
+  \`.bin\`, \`eco_*\`, \`clim_*\`, \`ddn_*\`, and \`gtex\` assets are content-hashed into
+  \`<output>/terrain/<name>.<sha256-12>.<ext>\` with rewritten index paths.
 
 - \`raw-modules/<relative-path>.glb|.gltf\`
   Reusable building/interior meshes converted from \`.cgf\` via \`cgf-converter\`.
@@ -256,6 +271,39 @@ function rewriteBodyTextureRefs(body, planetPathMap) {
 }
 
 /**
+ * Resolves a terrain index reference against either the pack root (`terrain/...`)
+ * or the `terrain/` directory itself.
+ */
+function resolveTerrainRef(rootDir, terrainDir, ref) {
+  const clean = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
+  const inTerrain = path.join(terrainDir, clean);
+  const inRoot = path.join(rootDir, clean);
+  return { clean, inTerrain, inRoot };
+}
+
+async function copyHashedTerrainFile(absSrc, outputRoot, cache) {
+  const resolved = path.resolve(absSrc);
+  if (cache.has(resolved)) return cache.get(resolved);
+
+  const bytes = await fs.readFile(resolved);
+  const hash = computeShortHash(bytes);
+  const ext = path.extname(resolved);
+  const base = path.basename(resolved, ext);
+  // Strip any existing 12-char hash suffix to avoid double-hashing.
+  const cleanBase = base.replace(/[._][a-f0-9]{12}$/i, '');
+  const outName = `${cleanBase}.${hash}${ext}`;
+  const outRel = `terrain/${outName}`;
+  const outAbs = path.join(outputRoot, outRel);
+
+  await fs.mkdir(path.dirname(outAbs), { recursive: true });
+  if (!(await exists(outAbs))) {
+    await fs.writeFile(outAbs, bytes);
+  }
+  cache.set(resolved, outRel);
+  return outRel;
+}
+
+/**
  * Builds a self-hosted `map-assets/` pack from a local operator staging folder.
  */
 export async function buildPack({
@@ -264,6 +312,7 @@ export async function buildPack({
   gameVersion = 'custom',
   tiers: tiersArg = 'universe,planets,pois',
   textures = 'none',
+  lods = false,
   planetRes = 512,
 }) {
   const inputRoot = path.resolve(inputDir);
@@ -305,6 +354,8 @@ export async function buildPack({
     originalModuleBytes: 0,
     optimizedModuleBytes: 0,
     planetTextures: 0,
+    terrainBodies: 0,
+    terrainFiles: 0,
     systems: 0,
     pois: 0,
   };
@@ -313,6 +364,7 @@ export async function buildPack({
   const planetPathMap = new Map();
   const modulePathMap = new Map(); // normalized lookup key -> "modules/<hash>.glb"
   const optimizedByAbsPath = new Map(); // absolute source path -> optimize result
+  const optimizedByAssetPath = new Map(); // "modules/<hash>.glb" -> optimize result
   const uniqueHashes = new Set();
   const basenameCounts = new Map();
   const basenameToAsset = new Map();
@@ -334,9 +386,11 @@ export async function buildPack({
     const res = await optimizeGlbFile(resolved, outputRoot, {
       textures,
       sharp,
+      lods,
       onWarning: warn,
     });
     optimizedByAbsPath.set(resolved, res);
+    optimizedByAssetPath.set(res.assetPath, res);
     stats.rawModulesSeen += 1;
     stats.originalModuleBytes += res.originalBytes;
     if (uniqueHashes.has(res.hash) || res.deduplicated) {
@@ -361,6 +415,9 @@ export async function buildPack({
     for (const filePath of files) {
       const ext = path.extname(filePath).toLowerCase();
       const rel = toPosix(path.relative(planetsDir, filePath));
+
+      // Color-grading LUTs under planets/cc/ are copied verbatim below (never resized).
+      if (rel.startsWith('cc/')) continue;
 
       if (ext === '.dds') {
         warn(
@@ -402,8 +459,115 @@ export async function buildPack({
       stats.planetTextures += 1;
     }
 
+    // Optional physical atmosphere config (`planets/atmo.json`)
+    const atmoSrc = path.join(planetsDir, 'atmo.json');
+    if (await exists(atmoSrc)) {
+      const atmoData = await readJsonFile(atmoSrc);
+      const atmoCheck = validatePlanetAtmo(atmoData);
+      if (!atmoCheck.valid) {
+        throw new Error(
+          `planets/atmo.json validation failed:\n  - ${atmoCheck.errors.join('\n  - ')}`,
+        );
+      }
+      await writeJsonFile(path.join(outputRoot, 'planets', 'atmo.json'), atmoData);
+      wroteAnyPlanet = true;
+    }
+
+    // Optional color-grading LUTs (`planets/cc/*.png|webp|jpg`)
+    const ccFiles = (await walkFiles(path.join(planetsDir, 'cc'))).filter((f) =>
+      IMAGE_EXTS.has(path.extname(f).toLowerCase()),
+    );
+    for (const ccFile of ccFiles) {
+      const relCc = toPosix(path.relative(planetsDir, ccFile));
+      const outAbs = path.join(outputRoot, 'planets', relCc);
+      await fs.mkdir(path.dirname(outAbs), { recursive: true });
+      await fs.copyFile(ccFile, outAbs);
+      wroteAnyPlanet = true;
+    }
+
     if (wroteAnyPlanet) {
       producedTiers.push('planets');
+    }
+  }
+
+  // --- Tier: terrain (planetary raw height/splat/eco/clim/gtex pack) ---
+  if (enabledTiers.has('terrain')) {
+    const terrainDir = path.join(inputRoot, 'terrain');
+    const terrainIndexPath = path.join(terrainDir, 'index.json');
+    if (await exists(terrainIndexPath)) {
+      const rawIndex = await readJsonFile(terrainIndexPath);
+      const indexCheck = validateTerrainIndex(rawIndex);
+      if (!indexCheck.valid) {
+        throw new Error(
+          `terrain/index.json validation failed:\n  - ${indexCheck.errors.join('\n  - ')}`,
+        );
+      }
+
+      const outIndex = structuredClone(rawIndex);
+      const hashedCache = new Map();
+
+      const rewriteAndCopyRef = async (ref, label) => {
+        const { clean, inTerrain, inRoot } = resolveTerrainRef(inputRoot, terrainDir, ref);
+        let srcAbs = null;
+        if (isWithinDir(inputRoot, inRoot) && (await exists(inRoot))) {
+          srcAbs = inRoot;
+        } else if (isWithinDir(terrainDir, inTerrain) && (await exists(inTerrain))) {
+          srcAbs = inTerrain;
+        }
+        if (!srcAbs) {
+          throw new Error(`Missing terrain file "${clean}" referenced by ${label}`);
+        }
+        const outRel = await copyHashedTerrainFile(srcAbs, outputRoot, hashedCache);
+        return outRel;
+      };
+
+      for (const [bodyId, body] of Object.entries(outIndex.bodies)) {
+        body.json = await rewriteAndCopyRef(body.json, `terrainIndex.bodies.${bodyId}.json`);
+        body.bin = await rewriteAndCopyRef(body.bin, `terrainIndex.bodies.${bodyId}.bin`);
+        stats.terrainBodies += 1;
+      }
+
+      const rewriteMap = async (mapObj, label) => {
+        if (!mapObj || typeof mapObj !== 'object') return;
+        for (const [key, val] of Object.entries(mapObj)) {
+          if (typeof val === 'string') {
+            mapObj[key] = await rewriteAndCopyRef(val, `${label}.${key}`);
+          } else if (val && typeof val === 'object') {
+            for (const [subKey, subVal] of Object.entries(val)) {
+              if (typeof subVal === 'string' && isTerrainAssetKey(subKey)) {
+                val[subKey] = await rewriteAndCopyRef(subVal, `${label}.${key}.${subKey}`);
+              }
+            }
+          }
+        }
+      };
+
+      await rewriteMap(outIndex.ecos, 'terrainIndex.ecos');
+      await rewriteMap(outIndex.gtex, 'terrainIndex.gtex');
+
+      // Copy deduplicated content-hashed ecosystem height tiles (terrain/ecos/*.bin)
+      // referenced by individual body JSON `ecos[].file` entries.
+      const ecoTilesSrcDir = path.join(terrainDir, 'ecos');
+      if (await exists(ecoTilesSrcDir)) {
+        const ecoTilesOutDir = path.join(outputRoot, 'terrain', 'ecos');
+        await fs.mkdir(ecoTilesOutDir, { recursive: true });
+        const ecoEntries = await fs.readdir(ecoTilesSrcDir, { withFileTypes: true });
+        for (const entry of ecoEntries) {
+          if (!entry.isFile()) continue;
+          const src = path.join(ecoTilesSrcDir, entry.name);
+          const dst = path.join(ecoTilesOutDir, entry.name);
+          if (!(await exists(dst))) {
+            await fs.copyFile(src, dst);
+          }
+          hashedCache.set(`terrain/ecos/${entry.name}`, `terrain/ecos/${entry.name}`);
+        }
+      }
+
+      stats.terrainFiles = hashedCache.size;
+      await writeJsonFile(path.join(outputRoot, 'terrain', 'index.json'), outIndex);
+      producedTiers.push('terrain');
+    } else {
+      warn(`--tiers includes "terrain" but ${terrainIndexPath} was not found; skipping terrain tier.`);
     }
   }
 
@@ -458,16 +622,22 @@ export async function buildPack({
 
         if (modulePathMap.has(rawRef)) {
           mod.assetPath = modulePathMap.get(rawRef);
+          const cached = optimizedByAssetPath.get(mod.assetPath);
+          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
           continue;
         }
         if (modulePathMap.has(lowerRef)) {
           mod.assetPath = modulePathMap.get(lowerRef);
+          const cached = optimizedByAssetPath.get(mod.assetPath);
+          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
           continue;
         }
 
         const baseName = path.posix.basename(lowerRef);
         if (basenameCounts.get(baseName) === 1 && basenameToAsset.has(baseName)) {
           mod.assetPath = basenameToAsset.get(baseName);
+          const cached = optimizedByAssetPath.get(mod.assetPath);
+          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
           continue;
         }
 
@@ -509,6 +679,9 @@ export async function buildPack({
           } else {
             const res = await optimizeAndTrack(resolvedCandidate, [rawRef]);
             mod.assetPath = res.assetPath;
+            if (res.lodPaths) {
+              mod.lodPaths = { ...res.lodPaths };
+            }
           }
         } else {
           throw new Error(
@@ -652,7 +825,7 @@ export async function buildPack({
     }
   }
 
-  const orderedTiers = ['universe', 'planets', 'pois'].filter((t) =>
+  const orderedTiers = ['universe', 'planets', 'terrain', 'pois'].filter((t) =>
     producedTiers.includes(t),
   );
 
@@ -691,7 +864,7 @@ export async function validatePack(packDir) {
   const root = path.resolve(packDir);
   const errors = [];
   const warnings = [];
-  const summary = { systems: 0, pois: 0, checkedFiles: 0 };
+  const summary = { systems: 0, pois: 0, terrainBodies: 0, checkedFiles: 0 };
 
   const catalogPath = path.join(root, 'catalog.json');
   if (!(await exists(catalogPath))) {
@@ -826,6 +999,19 @@ export async function validatePack(packDir) {
       } else {
         summary.checkedFiles += 1;
       }
+      if (mod.lodPaths) {
+        for (const [lodKey, rel] of Object.entries(mod.lodPaths)) {
+          if (!rel) continue;
+          const abs = path.join(root, rel);
+          if (!isWithinDir(root, abs) || !(await exists(abs))) {
+            errors.push(
+              `[${poiEntry.path}] module "${mod.id}" lodPaths.${lodKey} missing file "${rel}"`,
+            );
+          } else {
+            summary.checkedFiles += 1;
+          }
+        }
+      }
     }
 
     if (manifest.lods) {
@@ -868,6 +1054,79 @@ export async function validatePack(packDir) {
     }
 
     summary.pois += 1;
+  }
+
+  // Optional `planets/atmo.json` validation
+  const atmoPath = path.join(root, 'planets', 'atmo.json');
+  if (await exists(atmoPath)) {
+    try {
+      const atmoData = await readJsonFile(atmoPath);
+      const res = validatePlanetAtmo(atmoData);
+      if (!res.valid) {
+        errors.push(...res.errors.map((e) => `[planets/atmo.json] ${e}`));
+      } else {
+        summary.checkedFiles += 1;
+      }
+    } catch (err) {
+      errors.push(`Failed to parse planets/atmo.json: ${err.message}`);
+    }
+  }
+
+  // Optional (or required if tier declared) `terrain/index.json` validation
+  const terrainIndexPath = path.join(root, 'terrain', 'index.json');
+  const terrainDeclared = Array.isArray(catalog.tiers) && catalog.tiers.includes('terrain');
+  if (await exists(terrainIndexPath)) {
+    let terrainIndex = null;
+    try {
+      terrainIndex = await readJsonFile(terrainIndexPath);
+    } catch (err) {
+      errors.push(`Failed to parse terrain/index.json: ${err.message}`);
+    }
+    if (terrainIndex !== null) {
+      const res = validateTerrainIndex(terrainIndex);
+      if (!res.valid) {
+        errors.push(...res.errors.map((e) => `[terrain/index.json] ${e}`));
+      } else {
+        const terrainDir = path.join(root, 'terrain');
+        const checkTerrainRef = async (ref, label) => {
+          const { clean, inTerrain, inRoot } = resolveTerrainRef(root, terrainDir, ref);
+          const ok =
+            (isWithinDir(root, inRoot) && (await exists(inRoot))) ||
+            (isWithinDir(terrainDir, inTerrain) && (await exists(inTerrain)));
+          if (!ok) {
+            errors.push(`[terrain/index.json] ${label}: missing file "${clean}"`);
+          } else {
+            summary.checkedFiles += 1;
+          }
+        };
+
+        for (const [bodyId, body] of Object.entries(terrainIndex.bodies)) {
+          await checkTerrainRef(body.json, `bodies.${bodyId}.json`);
+          await checkTerrainRef(body.bin, `bodies.${bodyId}.bin`);
+          summary.terrainBodies += 1;
+        }
+
+        const checkMap = async (mapObj, label) => {
+          if (!mapObj || typeof mapObj !== 'object') return;
+          for (const [key, val] of Object.entries(mapObj)) {
+            if (typeof val === 'string') {
+              await checkTerrainRef(val, `${label}.${key}`);
+            } else if (val && typeof val === 'object') {
+              for (const [subKey, subVal] of Object.entries(val)) {
+                if (typeof subVal === 'string' && isTerrainAssetKey(subKey)) {
+                  await checkTerrainRef(subVal, `${label}.${key}.${subKey}`);
+                }
+              }
+            }
+          }
+        };
+
+        await checkMap(terrainIndex.ecos, 'ecos');
+        await checkMap(terrainIndex.gtex, 'gtex');
+      }
+    }
+  } else if (terrainDeclared) {
+    errors.push('Catalog declares "terrain" tier but terrain/index.json is missing');
   }
 
   return {
@@ -924,6 +1183,7 @@ async function runCli(argv) {
     gameVersion: opts.gameVersion,
     tiers: opts.tiers,
     textures: opts.textures,
+    lods: opts.lods,
     planetRes: opts.planetRes,
   });
 

@@ -5,7 +5,7 @@
  * and `PoiAssetLoader.ts`.
  */
 
-export const VALID_TIERS = new Set(['universe', 'planets', 'pois']);
+export const VALID_TIERS = new Set(['universe', 'planets', 'terrain', 'pois']);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -202,7 +202,7 @@ export function validateCatalog(data) {
     } else {
       data.tiers.forEach((tier, i) => {
         if (typeof tier !== 'string' || !VALID_TIERS.has(tier)) {
-          errors.push(`catalog.tiers[${i}]: expected one of universe, planets, pois`);
+          errors.push(`catalog.tiers[${i}]: expected one of universe, planets, terrain, pois`);
         }
       });
     }
@@ -477,7 +477,257 @@ export function validatePoiManifest(data) {
       if (mod.category !== undefined && !isNonEmptyString(mod.category)) {
         errors.push(`${p}.category: expected non-empty string`);
       }
+      if (mod.lodPaths !== undefined) {
+        if (!isPlainObject(mod.lodPaths)) {
+          errors.push(`${p}.lodPaths: expected object`);
+        } else {
+          const validLodKeys = new Set(['far', 'mid', 'full']);
+          for (const [key, val] of Object.entries(mod.lodPaths)) {
+            if (!validLodKeys.has(key)) {
+              errors.push(`${p}.lodPaths.${key}: unexpected LOD key (expected far, mid, or full)`);
+            } else if (val !== undefined && !isSafeRelativePath(val)) {
+              errors.push(`${p}.lodPaths.${key}: expected safe relative POSIX path`);
+            }
+          }
+        }
+      }
+      if (mod.boundingSphere !== undefined) {
+        validateBoundingSphere(mod.boundingSphere, `${p}.boundingSphere`, errors);
+      }
     });
+  }
+
+  if (data.boundingSphere !== undefined) {
+    validateBoundingSphere(data.boundingSphere, 'manifest.boundingSphere', errors);
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+function validateBoundingSphere(value, label, errors) {
+  if (isTupleOfFiniteNumbers(value, 4)) {
+    if (value[3] < 0) errors.push(`${label}[3]: radius must be >= 0`);
+    return;
+  }
+  if (isPlainObject(value)) {
+    if (!isTupleOfFiniteNumbers(value.center, 3)) {
+      errors.push(`${label}.center: expected [number, number, number]`);
+    }
+    if (!isFiniteNumber(value.radius) || value.radius < 0) {
+      errors.push(`${label}.radius: expected finite number >= 0`);
+    }
+    return;
+  }
+  errors.push(`${label}: expected { center, radius } or [x, y, z, r]`);
+}
+
+const TERRAIN_ASSET_KEY_RE =
+  /(path|file|bin|json|url|tex|clim|ddn|albedo|normal|rough|gloss|height|mask)$/i;
+
+/**
+ * Checks whether an object key inside `terrain/index.json` (`ecos`/`gtex`)
+ * holds a terrain asset file reference that should be validated and hashed.
+ */
+export function isTerrainAssetKey(key) {
+  return TERRAIN_ASSET_KEY_RE.test(key);
+}
+
+function validateAssetMap(mapObj, label, errors) {
+  if (!isPlainObject(mapObj)) {
+    errors.push(`${label}: expected object`);
+    return;
+  }
+  for (const [key, val] of Object.entries(mapObj)) {
+    if (typeof val === 'string') {
+      if (!isSafeRelativePath(val)) {
+        errors.push(`${label}.${key}: expected safe relative POSIX path`);
+      }
+    } else if (isPlainObject(val)) {
+      for (const [subKey, subVal] of Object.entries(val)) {
+        if (isTerrainAssetKey(subKey) && !isSafeRelativePath(subVal)) {
+          errors.push(`${label}.${key}.${subKey}: expected safe relative POSIX path`);
+        }
+      }
+    } else {
+      errors.push(`${label}.${key}: expected safe relative path string or object`);
+    }
+  }
+}
+
+/**
+ * Validates `terrain/index.json` (`TerrainPackIndex`).
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validateTerrainIndex(data) {
+  const errors = [];
+  if (!isPlainObject(data)) {
+    return { valid: false, errors: ['terrainIndex: expected JSON object'] };
+  }
+  if (!isPlainObject(data.bodies)) {
+    errors.push('terrainIndex.bodies: expected object map');
+  } else {
+    for (const [bodyId, entry] of Object.entries(data.bodies)) {
+      const p = `terrainIndex.bodies.${bodyId}`;
+      if (!isPlainObject(entry)) {
+        errors.push(`${p}: expected object`);
+        continue;
+      }
+      if (!isFiniteNumber(entry.radius) || entry.radius <= 0) {
+        errors.push(`${p}.radius: expected finite number > 0`);
+      }
+      if (!Number.isInteger(entry.k0) || entry.k0 < 0) {
+        errors.push(`${p}.k0: expected integer >= 0`);
+      }
+      if (entry.hemi !== undefined && typeof entry.hemi !== 'boolean') {
+        errors.push(`${p}.hemi: expected boolean`);
+      }
+      if (entry.ecoBytes !== undefined && (!isFiniteNumber(entry.ecoBytes) || entry.ecoBytes < 0)) {
+        errors.push(`${p}.ecoBytes: expected finite number >= 0`);
+      }
+      if (!isSafeRelativePath(entry.json)) {
+        errors.push(`${p}.json: expected safe relative POSIX path`);
+      }
+      if (!isSafeRelativePath(entry.bin)) {
+        errors.push(`${p}.bin: expected safe relative POSIX path`);
+      }
+      if (entry.ocean !== undefined) {
+        if (!isPlainObject(entry.ocean)) {
+          errors.push(`${p}.ocean: expected object`);
+        } else {
+          const o = entry.ocean;
+          if (!isFiniteNumber(o.level)) {
+            errors.push(`${p}.ocean.level: expected finite number`);
+          }
+          if (o.frozen !== undefined && typeof o.frozen !== 'boolean') {
+            errors.push(`${p}.ocean.frozen: expected boolean`);
+          }
+          if (
+            o.color !== undefined &&
+            !isNonEmptyString(o.color) &&
+            !isTupleOfFiniteNumbers(o.color, 3) &&
+            !isTupleOfFiniteNumbers(o.color, 4)
+          ) {
+            errors.push(`${p}.ocean.color: expected string or RGB(A) number tuple`);
+          }
+          if (
+            o.shoreColor !== undefined &&
+            !isNonEmptyString(o.shoreColor) &&
+            !isTupleOfFiniteNumbers(o.shoreColor, 3) &&
+            !isTupleOfFiniteNumbers(o.shoreColor, 4)
+          ) {
+            errors.push(`${p}.ocean.shoreColor: expected string or RGB(A) number tuple`);
+          }
+          if (o.shoreFalloff !== undefined && !isFiniteNumber(o.shoreFalloff)) {
+            errors.push(`${p}.ocean.shoreFalloff: expected finite number`);
+          }
+          if (
+            o.fog !== undefined &&
+            !isFiniteNumber(o.fog) &&
+            !isTupleOfFiniteNumbers(o.fog, 3) &&
+            !isPlainObject(o.fog)
+          ) {
+            errors.push(`${p}.ocean.fog: expected number, [r,g,b], or object`);
+          }
+        }
+      }
+    }
+  }
+  if (data.ecos !== undefined) {
+    validateAssetMap(data.ecos, 'terrainIndex.ecos', errors);
+  }
+  if (data.gtex !== undefined) {
+    validateAssetMap(data.gtex, 'terrainIndex.gtex', errors);
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validates `planets/atmo.json` (`PlanetAtmoConfig`).
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validatePlanetAtmo(data) {
+  const errors = [];
+  if (!isPlainObject(data)) {
+    return { valid: false, errors: ['atmo: expected JSON object'] };
+  }
+  if (!isPlainObject(data.bodies)) {
+    errors.push('atmo.bodies: expected object map');
+    return { valid: false, errors };
+  }
+
+  const checkBeta = (val, label) => {
+    if (!isFiniteNumber(val) && !isTupleOfFiniteNumbers(val, 3)) {
+      errors.push(`${label}: expected finite number or [r, g, b]`);
+    }
+  };
+
+  for (const [bodyId, entry] of Object.entries(data.bodies)) {
+    const p = `atmo.bodies.${bodyId}`;
+    if (!isPlainObject(entry)) {
+      errors.push(`${p}: expected object`);
+      continue;
+    }
+    if (!isFiniteNumber(entry.atmoHeightKm) || entry.atmoHeightKm < 0) {
+      errors.push(`${p}.atmoHeightKm: expected finite number >= 0`);
+    }
+    if (!isPlainObject(entry.rayleigh)) {
+      errors.push(`${p}.rayleigh: expected object`);
+    } else {
+      if (!isFiniteNumber(entry.rayleigh.heightScale)) {
+        errors.push(`${p}.rayleigh.heightScale: expected finite number`);
+      }
+      checkBeta(entry.rayleigh.beta, `${p}.rayleigh.beta`);
+    }
+    if (!isPlainObject(entry.mie)) {
+      errors.push(`${p}.mie: expected object`);
+    } else {
+      if (!isFiniteNumber(entry.mie.heightScale)) {
+        errors.push(`${p}.mie.heightScale: expected finite number`);
+      }
+      checkBeta(entry.mie.beta, `${p}.mie.beta`);
+      if (entry.mie.g !== undefined && !isFiniteNumber(entry.mie.g)) {
+        errors.push(`${p}.mie.g: expected finite number`);
+      }
+    }
+    if (entry.absorption !== undefined) {
+      if (!isPlainObject(entry.absorption)) {
+        errors.push(`${p}.absorption: expected object`);
+      } else {
+        if (!isFiniteNumber(entry.absorption.layerHeight)) {
+          errors.push(`${p}.absorption.layerHeight: expected finite number`);
+        }
+        if (!isFiniteNumber(entry.absorption.layerThickness)) {
+          errors.push(`${p}.absorption.layerThickness: expected finite number`);
+        }
+        checkBeta(entry.absorption.beta, `${p}.absorption.beta`);
+      }
+    }
+    if (
+      entry.sunDisc !== undefined &&
+      !isFiniteNumber(entry.sunDisc) &&
+      typeof entry.sunDisc !== 'boolean' &&
+      !isPlainObject(entry.sunDisc)
+    ) {
+      errors.push(`${p}.sunDisc: expected number, boolean, or object`);
+    }
+    if (
+      entry.nightSky !== undefined &&
+      !isFiniteNumber(entry.nightSky) &&
+      !isTupleOfFiniteNumbers(entry.nightSky, 3) &&
+      !isPlainObject(entry.nightSky)
+    ) {
+      errors.push(`${p}.nightSky: expected number, [r, g, b], or object`);
+    }
+    if (
+      entry.sunLin !== undefined &&
+      !isFiniteNumber(entry.sunLin) &&
+      !isTupleOfFiniteNumbers(entry.sunLin, 3)
+    ) {
+      errors.push(`${p}.sunLin: expected finite number or [r, g, b]`);
+    }
+    if (entry.radiusKm !== undefined && (!isFiniteNumber(entry.radiusKm) || entry.radiusKm <= 0)) {
+      errors.push(`${p}.radiusKm: expected finite number > 0`);
+    }
   }
 
   return { valid: errors.length === 0, errors };
