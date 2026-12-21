@@ -37,6 +37,14 @@ interface PilotVisual {
   trailGeo: THREE.BufferGeometry;
   trailBuffer: Float32Array;
   trailHistory: Float64Vec3[];
+  trailDirty: boolean;
+  lastTrailCamX: number;
+  lastTrailCamY: number;
+  lastTrailCamZ: number;
+  lastTrailCount: number;
+  lastTrailHeadX: number;
+  lastTrailHeadY: number;
+  lastTrailHeadZ: number;
   prevPos: Float64Vec3;
   targetPos: Float64Vec3;
   renderPos: Float64Vec3;
@@ -66,6 +74,7 @@ export class FleetStarmapLayer {
   private tmpQuat = new THREE.Quaternion();
   private tmpDir = new THREE.Vector3();
   private tmpProj = new THREE.Vector3();
+  private tmpScreen = { x: 0, y: 0 };
 
   constructor(resolver: ReferenceFrameResolver) {
     this.resolver = resolver;
@@ -137,6 +146,7 @@ export class FleetStarmapLayer {
               visual.interpStartMs = nowPerfMs;
               visual.interpDurationMs = 0;
               visual.trailHistory = [{ x: resolved.x, y: resolved.y, z: resolved.z }];
+              visual.trailDirty = true;
             } else {
               const dtServer = latestTs - visual.lastSampleServerTs;
               visual.prevPos = { ...visual.renderPos };
@@ -161,6 +171,7 @@ export class FleetStarmapLayer {
                 if (visual.trailHistory.length > MAX_TRAIL_POINTS) {
                   visual.trailHistory.shift();
                 }
+                visual.trailDirty = true;
               }
             }
 
@@ -271,23 +282,46 @@ export class FleetStarmapLayer {
       visual.trailLine.visible = showTrail;
       if (showTrail) {
         const count = visual.trailHistory.length;
-        const buf = visual.trailBuffer;
-        for (let i = 0; i < count; i++) {
-          const pt = visual.trailHistory[i];
-          buf[i * 3] = (pt.x - cameraOrigin.x) * worldScale;
-          buf[i * 3 + 1] = (pt.y - cameraOrigin.y) * worldScale;
-          buf[i * 3 + 2] = (pt.z - cameraOrigin.z) * worldScale;
-        }
-        // Append live interpolated head
-        buf[count * 3] = dx * worldScale;
-        buf[count * 3 + 1] = dy * worldScale;
-        buf[count * 3 + 2] = dz * worldScale;
+        const headX = dx * worldScale;
+        const headY = dy * worldScale;
+        const headZ = dz * worldScale;
+        const needsUpload =
+          visual.trailDirty ||
+          count !== visual.lastTrailCount ||
+          cameraOrigin.x !== visual.lastTrailCamX ||
+          cameraOrigin.y !== visual.lastTrailCamY ||
+          cameraOrigin.z !== visual.lastTrailCamZ ||
+          headX !== visual.lastTrailHeadX ||
+          headY !== visual.lastTrailHeadY ||
+          headZ !== visual.lastTrailHeadZ;
+        if (needsUpload) {
+          const buf = visual.trailBuffer;
+          for (let i = 0; i < count; i++) {
+            const pt = visual.trailHistory[i];
+            buf[i * 3] = (pt.x - cameraOrigin.x) * worldScale;
+            buf[i * 3 + 1] = (pt.y - cameraOrigin.y) * worldScale;
+            buf[i * 3 + 2] = (pt.z - cameraOrigin.z) * worldScale;
+          }
+          // Append live interpolated head
+          buf[count * 3] = headX;
+          buf[count * 3 + 1] = headY;
+          buf[count * 3 + 2] = headZ;
 
-        const posAttr = visual.trailGeo.getAttribute(
-          'position',
-        ) as THREE.BufferAttribute;
-        posAttr.needsUpdate = true;
-        visual.trailGeo.setDrawRange(0, count + 1);
+          const posAttr = visual.trailGeo.getAttribute(
+            'position',
+          ) as THREE.BufferAttribute;
+          posAttr.needsUpdate = true;
+          visual.trailGeo.setDrawRange(0, count + 1);
+
+          visual.trailDirty = false;
+          visual.lastTrailCount = count;
+          visual.lastTrailCamX = cameraOrigin.x;
+          visual.lastTrailCamY = cameraOrigin.y;
+          visual.lastTrailCamZ = cameraOrigin.z;
+          visual.lastTrailHeadX = headX;
+          visual.lastTrailHeadY = headY;
+          visual.lastTrailHeadZ = headZ;
+        }
       }
     }
 
@@ -319,14 +353,14 @@ export class FleetStarmapLayer {
     const labels: ProjectedLabel[] = [];
     const margin = 64;
 
-    const projectPoint = (worldPos: Float64Vec3): { x: number; y: number } | null => {
+    const projectPoint = (worldPos: Float64Vec3): boolean => {
       this.tmpProj.set(
         (worldPos.x - cameraOrigin.x) * worldScale,
         (worldPos.y - cameraOrigin.y) * worldScale,
         (worldPos.z - cameraOrigin.z) * worldScale,
       );
       this.tmpProj.project(camera);
-      if (this.tmpProj.z < -1 || this.tmpProj.z > 1) return null;
+      if (this.tmpProj.z < -1 || this.tmpProj.z > 1) return false;
       const sx = (this.tmpProj.x * 0.5 + 0.5) * viewportWidth;
       const sy = (-this.tmpProj.y * 0.5 + 0.5) * viewportHeight;
       if (
@@ -335,21 +369,22 @@ export class FleetStarmapLayer {
         sy < -margin ||
         sy > viewportHeight + margin
       ) {
-        return null;
+        return false;
       }
-      return { x: sx, y: sy };
+      this.tmpScreen.x = sx;
+      this.tmpScreen.y = sy;
+      return true;
     };
 
     for (const rec of celestialLayer.getAllBodies()) {
-      const p = projectPoint(rec.worldPos);
-      if (!p) continue;
+      if (!projectPoint(rec.worldPos)) continue;
       labels.push({
         id: rec.data.id,
         kind: 'body',
         label: rec.data.name,
         sublabel: rec.data.kind.toUpperCase(),
-        x: p.x,
-        y: p.y,
+        x: this.tmpScreen.x,
+        y: this.tmpScreen.y,
         color: rec.data.kind === 'star' ? '#fbbf24' : '#94a3b8',
         selected: selectedKind === 'body' && selectedId === rec.data.id,
       });
@@ -357,15 +392,15 @@ export class FleetStarmapLayer {
 
     if (showPois) {
       for (const poi of celestialLayer.getAllPois()) {
-        const p = projectPoint(poi.worldPos);
-        if (!p) continue;
+        if (!poi.visibleNow) continue;
+        if (!projectPoint(poi.worldPos)) continue;
         labels.push({
           id: poi.data.id,
           kind: 'poi',
           label: poi.data.name,
           sublabel: poi.data.category,
-          x: p.x,
-          y: p.y,
+          x: this.tmpScreen.x,
+          y: this.tmpScreen.y,
           color: `#${poi.color.getHexString()}`,
           selected: selectedKind === 'poi' && selectedId === poi.data.id,
         });
@@ -374,8 +409,7 @@ export class FleetStarmapLayer {
 
     for (const visual of this.visuals.values()) {
       if (!visual.hasPosition) continue;
-      const p = projectPoint(visual.renderPos);
-      if (!p) continue;
+      if (!projectPoint(visual.renderPos)) continue;
       const isSelected =
         selectedKind === 'pilot' && selectedId === visual.pilotId;
       labels.push({
@@ -385,8 +419,8 @@ export class FleetStarmapLayer {
         sublabel: visual.shipName
           ? `${visual.shipName} · ${Math.round(visual.speed)} m/s`
           : `${Math.round(visual.speed)} m/s`,
-        x: p.x,
-        y: p.y,
+        x: this.tmpScreen.x,
+        y: this.tmpScreen.y,
         color:
           visual.hasSos || visual.crimeStat > 0
             ? '#ef4444'
@@ -496,6 +530,14 @@ export class FleetStarmapLayer {
       trailGeo,
       trailBuffer,
       trailHistory: [],
+      trailDirty: true,
+      lastTrailCamX: NaN,
+      lastTrailCamY: NaN,
+      lastTrailCamZ: NaN,
+      lastTrailCount: -1,
+      lastTrailHeadX: NaN,
+      lastTrailHeadY: NaN,
+      lastTrailHeadZ: NaN,
       prevPos: { x: 0, y: 0, z: 0 },
       targetPos: { x: 0, y: 0, z: 0 },
       renderPos: { x: 0, y: 0, z: 0 },

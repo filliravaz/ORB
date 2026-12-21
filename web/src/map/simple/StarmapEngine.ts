@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import type { GraphicsMode } from '../../store/viewStore';
-import type { UniverseSystemData } from '../../types/assets';
+import type { CatalogPoiEntry, UniverseSystemData } from '../../types/assets';
 import { CelestialLayer } from './CelestialLayer';
 import {
   FleetStarmapLayer,
   type ProjectedLabel,
 } from './FleetStarmapLayer';
+import { computePoiFlyDistanceMeters } from './groundedPoiHelpers';
+import { GroundedWorldLayer } from './GroundedWorldLayer';
 import {
   ReferenceFrameResolver,
   type Float64Vec3,
@@ -19,6 +21,7 @@ export interface StarmapSelection {
 export interface StarmapLayerToggles {
   orbits: boolean;
   pois: boolean;
+  surfacePois: boolean;
   labels: boolean;
   trails: boolean;
   zones: boolean;
@@ -43,14 +46,20 @@ interface CameraBookmark {
   distanceMeters: number;
   theta: number;
   phi: number;
+  up: Float64Vec3;
+  surfaceFrameActive: boolean;
   label: string;
 }
 
 const WORLD_SCALE = 1e-6; // 1 Three.js unit = 1,000 km (1e6 m)
-const MIN_DISTANCE_METERS = 5_000;
+const MIN_DISTANCE_METERS = 150;
 const MAX_DISTANCE_METERS = 250_000_000_000;
 const MIN_PHI = 0.08;
 const MAX_PHI = Math.PI - 0.08;
+const SURFACE_MIN_PHI = 0.05;
+const SURFACE_MAX_PHI = Math.PI * 0.49;
+const SURFACE_FLY_PHI = Math.PI * 0.28; // ~40° elevation tilt above local horizon
+const GLOBAL_Y_UP = new THREE.Vector3(0, 1, 0);
 
 function createStarfield(): THREE.Points {
   const count = 2600;
@@ -119,12 +128,14 @@ export class StarmapEngine {
   private starfield: THREE.Points;
   private resolver: ReferenceFrameResolver;
   private celestialLayer: CelestialLayer;
+  private groundedWorldLayer: GroundedWorldLayer;
   private fleetLayer: FleetStarmapLayer;
   private callbacks: StarmapEngineCallbacks;
 
   private layers: StarmapLayerToggles = {
     orbits: true,
     pois: true,
+    surfacePois: true,
     labels: true,
     trails: true,
     zones: true,
@@ -143,6 +154,11 @@ export class StarmapEngine {
   private desiredPhi = Math.PI * 0.34;
   private distanceMeters = 45_000_000_000;
   private desiredDistanceMeters = 45_000_000_000;
+  private currentUp = new THREE.Vector3(0, 1, 0);
+  private desiredUp = new THREE.Vector3(0, 1, 0);
+  private surfaceFrameActive = false;
+  private frameQuat = new THREE.Quaternion();
+  private localOffset = new THREE.Vector3();
   private targetLabel = 'System Origin';
   private followingPilotId: string | null = null;
   private history: CameraBookmark[] = [];
@@ -196,7 +212,7 @@ export class StarmapEngine {
     this.scene = new THREE.Scene();
     this.scene.add(new THREE.AmbientLight(0x88b4d8, 0.32));
 
-    this.camera = new THREE.PerspectiveCamera(48, 1, 0.0005, 5_000_000);
+    this.camera = new THREE.PerspectiveCamera(48, 1, 0.00001, 5_000_000);
     this.camera.position.set(0, 0, 0);
 
     this.starfield = createStarfield();
@@ -204,9 +220,11 @@ export class StarmapEngine {
 
     this.resolver = new ReferenceFrameResolver(null);
     this.celestialLayer = new CelestialLayer();
+    this.groundedWorldLayer = new GroundedWorldLayer();
     this.fleetLayer = new FleetStarmapLayer(this.resolver);
 
     this.scene.add(this.celestialLayer.root);
+    this.scene.add(this.groundedWorldLayer.root);
     this.scene.add(this.fleetLayer.root);
 
     this.bindEvents();
@@ -224,10 +242,16 @@ export class StarmapEngine {
   ): void {
     this.systemName = system?.name || system?.id || 'No System';
     this.resolver.setSystem(system);
+    this.groundedWorldLayer.setAssetBaseUrl(assetBaseUrl);
+    this.groundedWorldLayer.clearSystem();
+    this.groundedWorldLayer.setStarWorldPos(
+      system?.star?.position ?? { x: 0, y: 0, z: 0 },
+    );
     this.celestialLayer.setSystem(system, assetBaseUrl, this.graphicsMode);
     this.celestialLayer.setVisibility({
       orbits: this.layers.orbits,
       pois: this.layers.pois,
+      surfacePois: this.layers.surfacePois,
       zones: this.layers.zones,
     });
     this.history = [];
@@ -238,6 +262,11 @@ export class StarmapEngine {
   public setGraphicsMode(mode: GraphicsMode): void {
     this.graphicsMode = mode;
     this.celestialLayer.setGraphicsMode(mode);
+    this.groundedWorldLayer.setGraphicsMode(mode);
+  }
+
+  public setCatalogPois(pois: ReadonlyArray<CatalogPoiEntry> | undefined): void {
+    this.groundedWorldLayer.setCatalogPois(pois);
   }
 
   public setLayerVisibility(next: Partial<StarmapLayerToggles>): void {
@@ -245,6 +274,7 @@ export class StarmapEngine {
     this.celestialLayer.setVisibility({
       orbits: this.layers.orbits,
       pois: this.layers.pois,
+      surfacePois: this.layers.surfacePois,
       zones: this.layers.zones,
     });
     this.fleetLayer.setTrailsVisible(this.layers.trails);
@@ -292,12 +322,14 @@ export class StarmapEngine {
 
   public focusOverview(): void {
     this.followPilot(null);
+    this.setGlobalUpFrame();
     const bounds = this.celestialLayer.getSystemBoundsRadiusMeters();
     this.flyTo({ x: 0, y: 0, z: 0 }, bounds * 1.9, `${this.systemName} Overview`, true);
   }
 
   public resetCamera(): void {
     this.followPilot(null);
+    this.setGlobalUpFrame();
     const bounds = this.celestialLayer.getSystemBoundsRadiusMeters();
     this.desiredTheta = Math.PI * 0.25;
     this.desiredPhi = Math.PI * 0.34;
@@ -312,6 +344,8 @@ export class StarmapEngine {
     this.desiredDistanceMeters = prev.distanceMeters;
     this.desiredTheta = prev.theta;
     this.desiredPhi = prev.phi;
+    this.desiredUp.set(prev.up.x, prev.up.y, prev.up.z).normalize();
+    this.surfaceFrameActive = prev.surfaceFrameActive;
     this.targetLabel = prev.label;
   }
 
@@ -333,17 +367,30 @@ export class StarmapEngine {
     const rec = this.celestialLayer.getBodyRecord(id);
     if (!rec) return;
     this.followPilot(null);
-    const viewDist = Math.max(
+    this.setGlobalUpFrame();
+    let maxChildOrbit = 0;
+    for (const body of this.celestialLayer.getAllBodies()) {
+      if (body.data.parentId === id) {
+        const dx = body.worldPos.x - rec.worldPos.x;
+        const dy = body.worldPos.y - rec.worldPos.y;
+        const dz = body.worldPos.z - rec.worldPos.z;
+        const dist = Math.max(body.data.orbitRadiusMeters ?? 0, Math.hypot(dx, dy, dz));
+        if (dist > maxChildOrbit) maxChildOrbit = dist;
+      }
+    }
+    const baseDist = Math.max(
       rec.data.radiusMeters * (rec.data.kind === 'star' ? 9 : 14),
       20_000_000,
     );
-    this.flyTo(rec.worldPos, Math.min(this.desiredDistanceMeters, viewDist * 4), rec.data.name, true);
+    const frameDist = maxChildOrbit > 0 ? Math.max(baseDist * 4, maxChildOrbit * 2.8) : baseDist * 4;
+    this.flyTo(rec.worldPos, frameDist, rec.data.name, true);
   }
 
   public flyToBody(id: string): void {
     const rec = this.celestialLayer.getBodyRecord(id);
     if (!rec) return;
     this.followPilot(null);
+    this.setGlobalUpFrame();
     const viewDist = Math.max(
       rec.data.radiusMeters * (rec.data.kind === 'star' ? 7 : 8),
       8_000_000,
@@ -362,13 +409,47 @@ export class StarmapEngine {
     const poi = this.celestialLayer.getPoiRecord(id);
     if (!poi) return;
     this.followPilot(null);
-    this.flyTo(poi.worldPos, 4_000_000, poi.data.name, true);
+    const hasDetailed =
+      this.graphicsMode !== 'holo' &&
+      this.groundedWorldLayer.hasDetailedModelForPoi(poi.data);
+    const dist = computePoiFlyDistanceMeters(
+      hasDetailed,
+      this.groundedWorldLayer.getPoiBoundingRadius(id),
+      poi.data.category,
+    );
+    const isBodySurfacePoi =
+      Boolean(poi.parentBody) && (poi.isSurface || hasDetailed);
+    if (isBodySurfacePoi && poi.parentBody) {
+      const targetPos =
+        this.groundedWorldLayer.getPoiGroundWorldPos(id) ?? poi.worldPos;
+      const dx = targetPos.x - poi.parentBody.worldPos.x;
+      const dy = targetPos.y - poi.parentBody.worldPos.y;
+      const dz = targetPos.z - poi.parentBody.worldPos.z;
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-3) {
+        this.desiredUp.set(dx / len, dy / len, dz / len);
+      } else {
+        this.desiredUp.copy(GLOBAL_Y_UP);
+      }
+      this.surfaceFrameActive = true;
+      this.desiredPhi = SURFACE_FLY_PHI;
+      this.flyTo(targetPos, dist, poi.data.name, true);
+    } else {
+      this.setGlobalUpFrame();
+      this.flyTo(poi.worldPos, dist, poi.data.name, true);
+    }
   }
 
   public focusPilot(pilotId: string, label?: string): void {
     const pos = this.fleetLayer.getPilotWorldPosition(pilotId);
     if (!pos) return;
+    this.setGlobalUpFrame();
     this.flyTo(pos, Math.min(this.desiredDistanceMeters, 12_000_000), label || 'Pilot', true);
+  }
+
+  private setGlobalUpFrame(): void {
+    this.surfaceFrameActive = false;
+    this.desiredUp.copy(GLOBAL_Y_UP);
   }
 
   public resize(): void {
@@ -387,6 +468,8 @@ export class StarmapEngine {
       distanceMeters: this.desiredDistanceMeters,
       theta: this.desiredTheta,
       phi: this.desiredPhi,
+      up: { x: this.desiredUp.x, y: this.desiredUp.y, z: this.desiredUp.z },
+      surfaceFrameActive: this.surfaceFrameActive,
       label: this.targetLabel,
     });
     if (this.history.length > 20) {
@@ -430,18 +513,32 @@ export class StarmapEngine {
     this.theta += (this.desiredTheta - this.theta) * damp;
     this.phi += (this.desiredPhi - this.phi) * damp;
     this.distanceMeters += (this.desiredDistanceMeters - this.distanceMeters) * damp;
+    this.currentUp.lerp(this.desiredUp, damp);
+    if (this.currentUp.lengthSq() < 1e-6) {
+      this.currentUp.copy(GLOBAL_Y_UP);
+    } else {
+      this.currentUp.normalize();
+    }
 
-    // Compute Double-Precision Float64 camera origin in system-space meters
+    // Compute Double-Precision Float64 camera origin in local-up frame
     const sinPhi = Math.sin(this.phi);
-    const offsetX = this.distanceMeters * sinPhi * Math.sin(this.theta);
-    const offsetY = this.distanceMeters * Math.cos(this.phi);
-    const offsetZ = this.distanceMeters * sinPhi * Math.cos(this.theta);
+    this.localOffset.set(
+      this.distanceMeters * sinPhi * Math.sin(this.theta),
+      this.distanceMeters * Math.cos(this.phi),
+      this.distanceMeters * sinPhi * Math.cos(this.theta),
+    );
+    this.frameQuat.setFromUnitVectors(GLOBAL_Y_UP, this.currentUp);
+    this.localOffset.applyQuaternion(this.frameQuat);
+    const offsetX = this.localOffset.x;
+    const offsetY = this.localOffset.y;
+    const offsetZ = this.localOffset.z;
 
     this.cameraOrigin.x = this.target.x + offsetX;
     this.cameraOrigin.y = this.target.y + offsetY;
     this.cameraOrigin.z = this.target.z + offsetZ;
 
-    // Keep Three.js camera pinned at (0,0,0) and look at relative target vector
+    // Keep Three.js camera pinned at (0,0,0) with smooth local surface-normal up
+    this.camera.up.copy(this.currentUp);
     this.camera.position.set(0, 0, 0);
     this.camera.lookAt(
       -offsetX * WORLD_SCALE,
@@ -461,6 +558,29 @@ export class StarmapEngine {
       selKind,
       selId,
     );
+    this.groundedWorldLayer.update(
+      this.cameraOrigin,
+      WORLD_SCALE,
+      nowMs,
+      this.viewportHeight,
+      this.camera.fov,
+      this.celestialLayer,
+      selKind,
+      selId,
+      this.layers.pois,
+    );
+    const activeTerrainBodyId = this.groundedWorldLayer.getActiveTerrainBodyId();
+    for (const rec of this.celestialLayer.getAllBodies()) {
+      if (rec.pickMesh) {
+        rec.pickMesh.visible = rec.data.id !== activeTerrainBodyId;
+      }
+    }
+    for (const poi of this.celestialLayer.getAllPois()) {
+      if (this.groundedWorldLayer.isPoiModelVisible(poi.data.id)) {
+        poi.visibleNow = false;
+        poi.group.visible = false;
+      }
+    }
     this.fleetLayer.update(
       this.cameraOrigin,
       WORLD_SCALE,
@@ -571,10 +691,12 @@ export class StarmapEngine {
     }
 
     if (this.pointerMode === 'orbit') {
+      const minPhi = this.surfaceFrameActive ? SURFACE_MIN_PHI : MIN_PHI;
+      const maxPhi = this.surfaceFrameActive ? SURFACE_MAX_PHI : MAX_PHI;
       this.desiredTheta -= dx * 0.0055;
       this.desiredPhi = Math.min(
-        Math.max(this.desiredPhi - dy * 0.0055, MIN_PHI),
-        MAX_PHI,
+        Math.max(this.desiredPhi - dy * 0.0055, minPhi),
+        maxPhi,
       );
     } else if (this.pointerMode === 'pan') {
       this.followPilot(null);
@@ -693,6 +815,7 @@ export class StarmapEngine {
     this.resizeObserver.disconnect();
     this.unbindEvents();
 
+    this.groundedWorldLayer.dispose();
     this.celestialLayer.dispose();
     this.fleetLayer.dispose();
     this.starfield.geometry.dispose();

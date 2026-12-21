@@ -1,6 +1,25 @@
 import * as THREE from 'three';
 import type { GraphicsMode } from '../../store/viewStore';
-import type { UniverseSystemData } from '../../types/assets';
+import type {
+  PlanetAtmoConfig,
+  PlanetAtmoEntry,
+  TerrainBodyEntry,
+  TerrainOceanConfig,
+  TerrainPackIndex,
+  UniverseSystemData,
+} from '../../types/assets';
+import { sharedAssetRequestManager } from '../shared/AssetRequestManager';
+import {
+  getQualityPreset,
+  graphicsModeToPresetId,
+} from '../shared/qualityPresets';
+import { AtmosphereLayer } from '../terrain/AtmosphereLayer';
+import { OceanLayer } from '../terrain/OceanLayer';
+import {
+  isSurfacePoi,
+  shouldShowSurfacePoi,
+} from './poiVisibility';
+import { resolveTerrainAssetUrl } from './groundedPoiHelpers';
 import type {
   ExtendedCelestialBody,
   ExtendedPoiSummary,
@@ -10,6 +29,7 @@ import type {
 export interface CelestialLayerVisibility {
   orbits: boolean;
   pois: boolean;
+  surfacePois: boolean;
   zones: boolean;
 }
 
@@ -19,11 +39,13 @@ export interface CelestialBodyRecord {
   group: THREE.Group;
   pickMesh: THREE.Mesh | null;
   shaderMat: THREE.ShaderMaterial | null;
-  atmoMesh: THREE.Mesh | null;
+  atmoLayer: AtmosphereLayer | null;
+  oceanLayer: OceanLayer | null;
   zoneMesh: THREE.LineLoop | null;
   baseColor: THREE.Color;
   atmoColor: THREE.Color;
   textureLoadedUrl: string | null;
+  lastFinalRadius: number;
 }
 
 export interface PoiRecord {
@@ -33,6 +55,9 @@ export interface PoiRecord {
   pickMesh: THREE.Mesh;
   ringMesh: THREE.Mesh;
   color: THREE.Color;
+  isSurface: boolean;
+  parentBody: CelestialBodyRecord | null;
+  visibleNow: boolean;
 }
 
 interface OrbitRecord {
@@ -49,6 +74,9 @@ interface BeltRecord {
 }
 
 const HOLO_VERTEX = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+
   varying vec3 vNormal;
   varying vec3 vViewDir;
   varying vec2 vUv;
@@ -59,10 +87,14 @@ const HOLO_VERTEX = /* glsl */ `
     vNormal = normalize(normalMatrix * normal);
     vViewDir = normalize(-mvPos.xyz);
     gl_Position = projectionMatrix * mvPos;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const HOLO_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+
   uniform vec3 uColor;
   uniform vec3 uAtmoColor;
   uniform float uTime;
@@ -89,10 +121,14 @@ const HOLO_FRAGMENT = /* glsl */ `
     col += vec3(0.18, 0.32, 0.45) * uSelected * (0.4 + fresnel * 0.6);
 
     gl_FragColor = vec4(col, clamp(coreAlpha, 0.14, 0.94));
+    #include <logdepthbuf_fragment>
   }
 `;
 
 const SURFACE_VERTEX = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+
   varying vec3 vWorldNormal;
   varying vec3 vViewDir;
   varying vec2 vUv;
@@ -103,10 +139,14 @@ const SURFACE_VERTEX = /* glsl */ `
     vWorldNormal = normalize(mat3(modelMatrix) * normal);
     vViewDir = normalize(-mvPos.xyz);
     gl_Position = projectionMatrix * mvPos;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const SURFACE_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+
   uniform vec3 uColor;
   uniform vec3 uAtmoColor;
   uniform vec3 uSunDir;
@@ -131,21 +171,25 @@ const SURFACE_FRAGMENT = /* glsl */ `
     vec3 albedo = mix(procColor, texColor, uHasMap);
 
     // Day/night terminator with soft ambient nightside
-    vec3 lit = albedo * (0.09 + diffuse * 0.96);
+    vec3 lit = albedo * (0.14 + diffuse * 0.92);
 
-    // Fresnel atmosphere rim strongest on lit side
+    // Subtle Fresnel atmosphere rim so surface detail shines through
     float ndotv = clamp(dot(n, normalize(vViewDir)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 3.0);
-    vec3 atmo = uAtmoColor * fresnel * (0.22 + 0.78 * dayFactor);
+    float fresnel = pow(1.0 - ndotv, 3.6);
+    vec3 atmo = uAtmoColor * fresnel * (0.14 + 0.42 * dayFactor);
 
     // Subtle selection highlight rim
     vec3 selRim = vec3(0.22, 0.74, 0.97) * fresnel * uSelected * 0.85;
 
     gl_FragColor = vec4(lit + atmo + selRim, 1.0);
+    #include <logdepthbuf_fragment>
   }
 `;
 
 const STAR_VERTEX = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+
   varying vec3 vNormal;
   varying vec3 vViewDir;
   varying vec2 vUv;
@@ -156,10 +200,14 @@ const STAR_VERTEX = /* glsl */ `
     vNormal = normalize(normalMatrix * normal);
     vViewDir = normalize(-mvPos.xyz);
     gl_Position = projectionMatrix * mvPos;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const STAR_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+
   uniform vec3 uColor;
   uniform vec3 uCoronaColor;
   uniform float uTime;
@@ -174,8 +222,182 @@ const STAR_FRAGMENT = /* glsl */ `
     vec3 core = mix(uCoronaColor, vec3(1.0, 0.98, 0.90), pow(ndotv, 0.7));
     vec3 col = mix(uColor, core, 0.75) * pulse;
     gl_FragColor = vec4(col, 1.0);
+    #include <logdepthbuf_fragment>
   }
 `;
+
+interface TerrainBodyMeta {
+  bodyId?: string;
+  scaleH?: number;
+  minTerrainHeightKm?: number;
+  maxTerrainHeightKm?: number;
+  heightmap?: {
+    format?: string;
+    width: number;
+    height: number;
+    byteOffset: number;
+    byteLength: number;
+  };
+  splatMap?: {
+    format?: string;
+    width: number;
+    height: number;
+    byteOffset: number;
+    byteLength: number;
+  };
+}
+
+function buildTerrainDataTexture(
+  meta: TerrainBodyMeta,
+  buffer: ArrayBuffer,
+  body: ExtendedCelestialBody,
+  ocean: TerrainOceanConfig | undefined,
+  baseColor: THREE.Color,
+): THREE.DataTexture | null {
+  const hm = meta.heightmap;
+  if (!hm || hm.width < 2 || hm.height < 2) return null;
+  if (hm.byteOffset + hm.byteLength > buffer.byteLength) return null;
+
+  const srcW = hm.width;
+  const srcH = hm.height;
+  const stride = Math.max(1, Math.floor(Math.max(srcW, srcH) / 512));
+  const dstW = Math.max(2, Math.floor(srcW / stride));
+  const dstH = Math.max(2, Math.floor(srcH / stride));
+
+  const hmView = new DataView(buffer, hm.byteOffset, hm.byteLength);
+  const heights = new Float32Array(dstW * dstH);
+
+  let minH = 1;
+  let maxH = 0;
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(srcH - 1, y * stride);
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(srcW - 1, x * stride);
+      const v = hmView.getUint16((sy * srcW + sx) * 2, true) / 65535;
+      heights[y * dstW + x] = v;
+      if (v < minH) minH = v;
+      if (v > maxH) maxH = v;
+    }
+  }
+  const hSpan = Math.max(0.001, maxH - minH);
+
+  const sp = meta.splatMap;
+  const hasSplat =
+    sp != null &&
+    sp.width === srcW &&
+    sp.height === srcH &&
+    sp.byteOffset + sp.byteLength <= buffer.byteLength;
+  const splatBytes = hasSplat ? new Uint8Array(buffer, sp.byteOffset, sp.byteLength) : null;
+
+  const minKm = Number.isFinite(meta.minTerrainHeightKm) ? (meta.minTerrainHeightKm as number) : 0;
+  const maxKm = Number.isFinite(meta.maxTerrainHeightKm) ? (meta.maxTerrainHeightKm as number) : 4;
+  const kmSpan = Math.max(0.001, maxKm - minKm);
+  const hasOcean = ocean != null;
+  const oceanFrozen = Boolean(ocean?.frozen);
+  const oceanThreshold = hasOcean
+    ? Math.min(0.6, Math.max(0.05, ((ocean?.level ?? 0) - minKm) / kmSpan))
+    : -1;
+
+  const idLower = (body.id ?? '').toLowerCase();
+  const isGasGiant = idLower === 'stanton2';
+  const isArid = idLower === 'stanton1' || idLower.startsWith('pyro');
+  const isUrban = idLower === 'stanton3';
+  const isFrozenWorld = idLower === 'stanton4' || idLower === 'stanton4c' || oceanFrozen;
+
+  const rgba = new Uint8Array(dstW * dstH * 4);
+  const br = baseColor.r;
+  const bg = baseColor.g;
+  const bb = baseColor.b;
+
+  for (let y = 0; y < dstH; y++) {
+    const yUp = Math.max(0, y - 1);
+    const yDn = Math.min(dstH - 1, y + 1);
+    for (let x = 0; x < dstW; x++) {
+      const idx = y * dstW + x;
+      const hNorm = (heights[idx] - minH) / hSpan;
+
+      // Central-difference hillshade for crisp continents, ridges & craters
+      const xL = (x - 1 + dstW) % dstW;
+      const xR = (x + 1) % dstW;
+      const dx = (heights[y * dstW + xR] - heights[y * dstW + xL]) / hSpan;
+      const dy = (heights[yDn * dstW + x] - heights[yUp * dstW + x]) / hSpan;
+      const shade = Math.min(1.14, Math.max(0.74, 0.96 + (-dx * 0.55 - dy * 0.45) * 3.0));
+
+      let splatFactor = 0.5;
+      if (splatBytes) {
+        const sy = Math.min(srcH - 1, y * stride);
+        const sx = Math.min(srcW - 1, x * stride);
+        splatFactor = splatBytes[(sy * srcW + sx) * 4 + 2] / 255;
+      }
+
+      let r = br;
+      let g = bg;
+      let b = bb;
+
+      if (isGasGiant) {
+        const latBand = 0.5 + 0.5 * Math.sin((y / dstH) * Math.PI * 10 + hNorm * 3.5);
+        r = 0.72 * latBand + 0.46 * (1 - latBand);
+        g = 0.62 * latBand + 0.49 * (1 - latBand);
+        b = 0.56 * latBand + 0.58 * (1 - latBand);
+      } else if (hasOcean && hNorm <= oceanThreshold) {
+        const depth = Math.max(0, Math.min(1, hNorm / Math.max(0.01, oceanThreshold)));
+        if (oceanFrozen) {
+          r = 0.58 + depth * 0.24;
+          g = 0.72 + depth * 0.20;
+          b = 0.84 + depth * 0.14;
+        } else {
+          r = 0.05 + depth * 0.10;
+          g = 0.16 + depth * 0.24;
+          b = 0.30 + depth * 0.28;
+        }
+      } else {
+        const landT = hasOcean
+          ? Math.max(0, Math.min(1, (hNorm - oceanThreshold) / Math.max(0.01, 1 - oceanThreshold)))
+          : hNorm;
+        const bio = (splatFactor - 0.5) * 0.22;
+
+        if (isFrozenWorld) {
+          // Slate lowlands blending into bright snow/ice peaks
+          r = 0.30 + landT * 0.62 + bio * 0.5;
+          g = 0.38 + landT * 0.56 + bio * 0.5;
+          b = 0.46 + landT * 0.50 + bio * 0.4;
+        } else if (isUrban) {
+          // Industrial slate/amber terrain
+          r = 0.30 + landT * 0.34 + Math.max(0, bio) * 0.8;
+          g = 0.28 + landT * 0.24 + bio * 0.3;
+          b = 0.28 + landT * 0.18 - bio * 0.2;
+        } else if (isArid) {
+          // Warm ochre/rust/olive highlands
+          r = 0.34 + landT * 0.42 + bio * 0.6;
+          g = 0.26 + landT * 0.30 + bio * 0.4;
+          b = 0.18 + landT * 0.20 + bio * 0.2;
+        } else {
+          // Rocky cratered moon regolith tinted toward body color
+          const lum = 0.34 + landT * 0.52 + bio * 0.5;
+          r = br * 0.55 + lum * 0.55;
+          g = bg * 0.55 + lum * 0.55;
+          b = bb * 0.55 + lum * 0.55;
+        }
+      }
+
+      const o = idx * 4;
+      rgba[o] = Math.round(Math.min(1, Math.max(0, r * shade)) * 255);
+      rgba[o + 1] = Math.round(Math.min(1, Math.max(0, g * shade)) * 255);
+      rgba[o + 2] = Math.round(Math.min(1, Math.max(0, b * shade)) * 255);
+      rgba[o + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(rgba, dstW, dstH, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function createStarGlowTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -223,11 +445,16 @@ function poiCategoryColor(category: string): number {
   return 0x7dd3fc;
 }
 
+const ATMO_VISIBLE_DIST_MULT = 28;
+const OCEAN_VISIBLE_DIST_MULT = 16;
+
 export class CelestialLayer {
   public readonly root = new THREE.Group();
 
   private bodies = new Map<string, CelestialBodyRecord>();
   private pois = new Map<string, PoiRecord>();
+  private allBodiesCache: CelestialBodyRecord[] | null = null;
+  private allPoisCache: PoiRecord[] | null = null;
   private orbits: OrbitRecord[] = [];
   private belts: BeltRecord[] = [];
   private starWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
@@ -248,12 +475,21 @@ export class CelestialLayer {
 
   private textureLoader = new THREE.TextureLoader();
   private textureCache = new Map<string, THREE.Texture>();
+  private textureAbortController = new AbortController();
+  private atmoConfig: PlanetAtmoConfig | null = null;
+  private atmoConfigBaseUrl: string | null = null;
+  private atmoConfigPending = false;
+  private terrainIndex: TerrainPackIndex | null = null;
+  private terrainIndexBaseUrl: string | null = null;
+  private terrainIndexPending = false;
+  private sunDirScratch = new THREE.Vector3(1, 0, 0);
 
   private assetBaseUrl = '/map-assets';
   private graphicsMode: GraphicsMode = 'holo';
   private visibility: CelestialLayerVisibility = {
     orbits: true,
     pois: true,
+    surfacePois: true,
     zones: true,
   };
   private systemBoundsRadiusMeters = 25_000_000_000;
@@ -318,24 +554,59 @@ export class CelestialLayer {
     }
 
     this.applyVisibility();
+
+    if (this.graphicsMode !== 'holo') {
+      const preset = getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
+      if (preset.atmoEnabled) {
+        this.ensureAtmoConfigLoaded();
+        this.attachAtmoLayersForAllBodies();
+      }
+      if (this.hasBodyNeedingTerrainTexture()) {
+        this.ensureTerrainIndexLoaded();
+        this.loadTerrainTexturesForAllBodies();
+      }
+    }
   }
 
   public setGraphicsMode(mode: GraphicsMode): void {
     if (this.graphicsMode === mode) return;
+    const prevMode = this.graphicsMode;
     this.graphicsMode = mode;
+    const preset = getQualityPreset(graphicsModeToPresetId(mode));
+    const surfaceModeChanged = (prevMode === 'holo') !== (mode === 'holo');
 
     for (const rec of this.bodies.values()) {
       if (rec.data.kind === 'star' || !rec.pickMesh) continue;
 
-      const oldMat = rec.shaderMat;
-      const newMat = this.createBodyMaterial(rec.data, rec.baseColor, rec.atmoColor);
-      rec.pickMesh.material = newMat;
-      rec.shaderMat = newMat;
-      rec.textureLoadedUrl = null;
-      if (oldMat) oldMat.dispose();
+      if (surfaceModeChanged) {
+        const oldMat = rec.shaderMat;
+        const newMat = this.createBodyMaterial(rec.data, rec.baseColor, rec.atmoColor);
+        rec.pickMesh.material = newMat;
+        rec.shaderMat = newMat;
+        rec.textureLoadedUrl = null;
+        if (oldMat) oldMat.dispose();
+      }
 
-      if (mode !== 'holo') {
+      if (mode === 'holo') {
+        this.disposeBodyLayers(rec);
+      } else {
         this.maybeLoadBodyTexture(rec);
+        if (preset.atmoEnabled) {
+          this.maybeAttachOceanLayer(rec);
+        } else {
+          this.disposeBodyLayers(rec);
+        }
+      }
+    }
+
+    if (mode !== 'holo') {
+      if (preset.atmoEnabled) {
+        this.ensureAtmoConfigLoaded();
+        this.attachAtmoLayersForAllBodies();
+      }
+      if (this.hasBodyNeedingTerrainTexture()) {
+        this.ensureTerrainIndexLoaded();
+        this.loadTerrainTexturesForAllBodies();
       }
     }
   }
@@ -350,7 +621,15 @@ export class CelestialLayer {
       orbit.line.visible = this.visibility.orbits;
     }
     for (const poi of this.pois.values()) {
-      poi.group.visible = this.visibility.pois;
+      const allowed =
+        this.visibility.pois && (!poi.isSurface || this.visibility.surfacePois);
+      if (!allowed) {
+        poi.visibleNow = false;
+        poi.group.visible = false;
+      } else if (!poi.isSurface) {
+        poi.visibleNow = true;
+        poi.group.visible = true;
+      }
     }
     for (const rec of this.bodies.values()) {
       if (rec.zoneMesh) {
@@ -410,12 +689,15 @@ export class CelestialLayer {
       group,
       pickMesh: mesh,
       shaderMat: starMat,
-      atmoMesh: null,
+      atmoLayer: null,
+      oceanLayer: null,
       zoneMesh: null,
       baseColor,
       atmoColor,
       textureLoadedUrl: null,
+      lastFinalRadius: 1,
     });
+    this.allBodiesCache = null;
   }
 
   private addPlanetOrMoon(
@@ -459,16 +741,22 @@ export class CelestialLayer {
       group,
       pickMesh: mesh,
       shaderMat: mat,
-      atmoMesh: null,
+      atmoLayer: null,
+      oceanLayer: null,
       zoneMesh,
       baseColor,
       atmoColor,
       textureLoadedUrl: null,
+      lastFinalRadius: 1,
     };
     this.bodies.set(body.id, rec);
+    this.allBodiesCache = null;
 
     if (this.graphicsMode !== 'holo') {
       this.maybeLoadBodyTexture(rec);
+      if (getQualityPreset(graphicsModeToPresetId(this.graphicsMode)).atmoEnabled) {
+        this.maybeAttachOceanLayer(rec);
+      }
     }
 
     // Orbital ring around parent body (or star)
@@ -590,6 +878,13 @@ export class CelestialLayer {
     const ringMesh = new THREE.Mesh(this.sharedPoiRingGeo, ringMat);
     group.add(ringMesh);
 
+    const parentBody = poi.parentBodyId
+      ? (this.bodies.get(poi.parentBodyId) ?? null)
+      : null;
+    const isSurface = isSurfacePoi(poi.category, parentBody?.data.kind);
+    const visibleNow = this.visibility.pois && !isSurface;
+    group.visible = visibleNow;
+
     this.root.add(group);
     this.pois.set(poi.id, {
       data: poi,
@@ -598,7 +893,11 @@ export class CelestialLayer {
       pickMesh,
       ringMesh,
       color,
+      isSurface,
+      parentBody,
+      visibleNow,
     });
+    this.allPoisCache = null;
   }
 
   private createBodyMaterial(
@@ -663,27 +962,292 @@ export class CelestialLayer {
       return;
     }
 
-    this.textureLoader.load(
-      url,
-      (tex) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.ClampToEdgeWrapping;
-        this.textureCache.set(url, tex);
-        if (
-          this.graphicsMode !== 'holo' &&
-          rec.shaderMat &&
-          rec.shaderMat.uniforms.uMap
-        ) {
+    const signal = this.textureAbortController.signal;
+    sharedAssetRequestManager
+      .fetchArrayBuffer(url, { priority: 'low', signal })
+      .then((buffer) => {
+        if (signal.aborted) return;
+        const blobUrl = URL.createObjectURL(new Blob([buffer]));
+        this.textureLoader.load(
+          blobUrl,
+          (tex) => {
+            URL.revokeObjectURL(blobUrl);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.ClampToEdgeWrapping;
+            this.textureCache.set(url, tex);
+            if (
+              !signal.aborted &&
+              this.graphicsMode !== 'holo' &&
+              rec.shaderMat &&
+              rec.shaderMat.uniforms.uMap
+            ) {
+              rec.shaderMat.uniforms.uMap.value = tex;
+              rec.shaderMat.uniforms.uHasMap.value = 1;
+            }
+          },
+          undefined,
+          () => {
+            URL.revokeObjectURL(blobUrl);
+          },
+        );
+      })
+      .catch(() => {
+        // Aborted or missing texture falls back cleanly to procedural terminator shader
+      });
+  }
+
+  private disposeBodyLayers(rec: CelestialBodyRecord): void {
+    if (rec.atmoLayer) {
+      rec.group.remove(rec.atmoLayer.mesh);
+      rec.atmoLayer.dispose();
+      rec.atmoLayer = null;
+    }
+    if (rec.oceanLayer) {
+      rec.group.remove(rec.oceanLayer.mesh);
+      rec.oceanLayer.dispose();
+      rec.oceanLayer = null;
+    }
+  }
+
+  private normalizeBodyKey(value: string | undefined): string {
+    return (value ?? '').trim().toLowerCase();
+  }
+
+  private findAtmoEntry(body: ExtendedCelestialBody): PlanetAtmoEntry | null {
+    const map = this.atmoConfig?.bodies;
+    if (!map) return null;
+    const idKey = this.normalizeBodyKey(body.id);
+    const nameKey = this.normalizeBodyKey(body.name);
+    for (const [k, entry] of Object.entries(map)) {
+      const nk = this.normalizeBodyKey(k);
+      if (nk && (nk === idKey || nk === nameKey)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private computeOceanRadiusUnits(
+    rec: CelestialBodyRecord,
+    ocean: TerrainOceanConfig,
+    planetRadiusUnits: number,
+  ): number {
+    const levelMeters = Number.isFinite(ocean.level) ? ocean.level : 0;
+    const bodyRadiusMeters = Math.max(1, rec.data.radiusMeters || 1);
+    return Math.max(0.001, planetRadiusUnits * (1 + levelMeters / bodyRadiusMeters));
+  }
+
+  private maybeAttachAtmoLayer(rec: CelestialBodyRecord): void {
+    const preset = getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
+    if (!preset.atmoEnabled || rec.data.kind === 'star' || rec.atmoLayer) {
+      return;
+    }
+    const entry = this.findAtmoEntry(rec.data);
+    if (!entry) return;
+    const resolvedEntry: PlanetAtmoEntry = {
+      ...entry,
+      radiusKm: entry.radiusKm ?? Math.max(1, rec.data.radiusMeters / 1000),
+    };
+    const layer = new AtmosphereLayer(resolvedEntry, Math.max(0.001, rec.lastFinalRadius));
+    layer.mesh.visible = false;
+    rec.group.add(layer.mesh);
+    rec.atmoLayer = layer;
+  }
+
+  private hasBodyNeedingTerrainTexture(): boolean {
+    for (const rec of this.bodies.values()) {
+      if (rec.data.kind === 'star' || rec.data.kind === 'asteroidBelt') continue;
+      if (!this.resolveTexturePath(rec.data)) return true;
+    }
+    return false;
+  }
+
+  private maybeAttachOceanLayer(rec: CelestialBodyRecord): void {
+    const preset = getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
+    if (!preset.atmoEnabled || rec.data.kind === 'star' || rec.oceanLayer) {
+      return;
+    }
+    if (this.resolveTexturePath(rec.data)) return;
+    const ocean = (rec.data as ExtendedCelestialBody & { ocean?: TerrainOceanConfig }).ocean;
+    if (!ocean) return;
+    const planetRadius = Math.max(0.001, rec.lastFinalRadius);
+    const oceanRadius = this.computeOceanRadiusUnits(rec, ocean, planetRadius);
+    const layer = new OceanLayer(ocean, planetRadius, oceanRadius);
+    layer.mesh.visible = false;
+    rec.group.add(layer.mesh);
+    rec.oceanLayer = layer;
+  }
+
+  private findTerrainEntry(body: ExtendedCelestialBody): TerrainBodyEntry | null {
+    const map = this.terrainIndex?.bodies;
+    if (!map) return null;
+    const idKey = this.normalizeBodyKey(body.id);
+    const nameKey = this.normalizeBodyKey(body.name);
+    for (const [k, entry] of Object.entries(map)) {
+      const nk = this.normalizeBodyKey(k);
+      if (nk && (nk === idKey || nk === nameKey)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private loadTerrainTexturesForAllBodies(): void {
+    if (!this.terrainIndex || this.graphicsMode === 'holo') return;
+    for (const rec of this.bodies.values()) {
+      this.maybeLoadBodyTerrainTexture(rec);
+    }
+  }
+
+  private maybeLoadBodyTerrainTexture(rec: CelestialBodyRecord): void {
+    if (this.graphicsMode === 'holo' || rec.data.kind === 'star' || !rec.shaderMat) {
+      return;
+    }
+    if (this.resolveTexturePath(rec.data)) return;
+
+    const entry = this.findTerrainEntry(rec.data);
+    if (!entry) return;
+    const base = this.assetBaseUrl;
+    const metaUrl = resolveTerrainAssetUrl(base, entry.json);
+    const binUrl = resolveTerrainAssetUrl(base, entry.bin);
+    const cacheKey = `terrain:${binUrl}`;
+    if (rec.textureLoadedUrl === cacheKey) return;
+    rec.textureLoadedUrl = cacheKey;
+
+    const cached = this.textureCache.get(cacheKey);
+    if (cached) {
+      if (rec.shaderMat.uniforms.uMap) {
+        rec.shaderMat.uniforms.uMap.value = cached;
+        rec.shaderMat.uniforms.uHasMap.value = 1;
+      }
+      return;
+    }
+
+    const signal = this.textureAbortController.signal;
+
+    Promise.all([
+      sharedAssetRequestManager.fetchJson<TerrainBodyMeta>(metaUrl, { priority: 'low', signal }),
+      sharedAssetRequestManager.fetchArrayBuffer(binUrl, { priority: 'low', signal }),
+    ])
+      .then(([meta, buffer]) => {
+        if (signal.aborted || this.graphicsMode === 'holo' || !rec.shaderMat) return;
+        const tex = buildTerrainDataTexture(meta, buffer, rec.data, entry.ocean, rec.baseColor);
+        if (!tex) return;
+        this.textureCache.set(cacheKey, tex);
+        if (rec.shaderMat.uniforms.uMap) {
           rec.shaderMat.uniforms.uMap.value = tex;
           rec.shaderMat.uniforms.uHasMap.value = 1;
         }
-      },
-      undefined,
-      () => {
-        // Missing texture falls back cleanly to procedural terminator shader
-      },
-    );
+      })
+      .catch((err) => {
+        if (signal.aborted && rec.textureLoadedUrl === cacheKey) {
+          rec.textureLoadedUrl = null;
+        } else if (!signal.aborted) {
+          console.warn(
+            `[CelestialLayer] Failed to load terrain texture for ${rec.data.id} (${metaUrl}, ${binUrl}):`,
+            err,
+          );
+        }
+        // Optional terrain heightmap; fall back cleanly to procedural terminator shader
+      });
+  }
+
+  private ensureTerrainIndexLoaded(): void {
+    const base = this.assetBaseUrl;
+    if (this.terrainIndexBaseUrl === base) {
+      return;
+    }
+    if (this.terrainIndexPending) return;
+    this.terrainIndexBaseUrl = base;
+    this.terrainIndex = null;
+    this.terrainIndexPending = true;
+
+    const signal = this.textureAbortController.signal;
+    sharedAssetRequestManager
+      .fetchJson<TerrainPackIndex>(`${base}/terrain/index.json`, {
+        priority: 'low',
+        signal,
+      })
+      .then((index) => {
+        if (
+          this.textureAbortController.signal !== signal ||
+          signal.aborted ||
+          this.terrainIndexBaseUrl !== base
+        ) {
+          return;
+        }
+        if (index && typeof index === 'object' && index.bodies) {
+          this.terrainIndex = index;
+          this.loadTerrainTexturesForAllBodies();
+        }
+      })
+      .catch((err) => {
+        if (
+          this.textureAbortController.signal === signal &&
+          signal.aborted &&
+          this.terrainIndexBaseUrl === base
+        ) {
+          this.terrainIndexBaseUrl = null;
+        } else if (!signal.aborted) {
+          console.warn(
+            `[CelestialLayer] Failed to load terrain index (${base}/terrain/index.json):`,
+            err,
+          );
+        }
+        // Optional terrain/index.json; fall back cleanly to procedural shader on 404/error
+      })
+      .finally(() => {
+        if (this.textureAbortController.signal === signal) {
+          this.terrainIndexPending = false;
+        }
+      });
+  }
+
+  private attachAtmoLayersForAllBodies(): void {
+    const preset = getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
+    if (!this.atmoConfig || !preset.atmoEnabled) return;
+    for (const rec of this.bodies.values()) {
+      this.maybeAttachAtmoLayer(rec);
+    }
+  }
+
+  private ensureAtmoConfigLoaded(): void {
+    const base = this.assetBaseUrl;
+    if (this.atmoConfigBaseUrl === base) {
+      return;
+    }
+    if (this.atmoConfigPending) return;
+    this.atmoConfigBaseUrl = base;
+    this.atmoConfig = null;
+    this.atmoConfigPending = true;
+
+    const signal = this.textureAbortController.signal;
+    sharedAssetRequestManager
+      .fetchJson<PlanetAtmoConfig>(`${base}/planets/atmo.json`, {
+        priority: 'low',
+        signal,
+      })
+      .then((config) => {
+        if (this.textureAbortController.signal !== signal || signal.aborted || this.atmoConfigBaseUrl !== base) {
+          return;
+        }
+        if (config && typeof config === 'object' && config.bodies) {
+          this.atmoConfig = config;
+          this.attachAtmoLayersForAllBodies();
+        }
+      })
+      .catch(() => {
+        if (this.textureAbortController.signal === signal && signal.aborted && this.atmoConfigBaseUrl === base) {
+          this.atmoConfigBaseUrl = null;
+        }
+        // Optional atmo.json; fall back cleanly to procedural shader on 404/error
+      })
+      .finally(() => {
+        if (this.textureAbortController.signal === signal) {
+          this.atmoConfigPending = false;
+        }
+      });
   }
 
   public update(
@@ -706,6 +1270,7 @@ export class CelestialLayer {
       const minAngularFraction = isStar ? 0.026 : rec.data.kind === 'moon' ? 0.0085 : 0.014;
       const adaptiveMinRadius = distMeters * worldScale * minAngularFraction;
       const finalRadius = Math.max(trueVisualRadius, adaptiveMinRadius);
+      rec.lastFinalRadius = finalRadius;
 
       if (rec.pickMesh) {
         rec.pickMesh.scale.setScalar(finalRadius);
@@ -720,6 +1285,36 @@ export class CelestialLayer {
         rec.zoneMesh.scale.setScalar(finalRadius * 2.15);
       }
 
+      const sx = this.starWorldPos.x - rec.worldPos.x;
+      const sy = this.starWorldPos.y - rec.worldPos.y;
+      const sz = this.starWorldPos.z - rec.worldPos.z;
+      const sLen = Math.hypot(sx, sy, sz) || 1;
+      this.sunDirScratch.set(sx / sLen, sy / sLen, sz / sLen);
+
+      const camDist = distMeters * worldScale;
+      if (rec.atmoLayer) {
+        const showAtmo = camDist <= finalRadius * ATMO_VISIBLE_DIST_MULT;
+        if (rec.atmoLayer.mesh.visible !== showAtmo) {
+          rec.atmoLayer.mesh.visible = showAtmo;
+        }
+        if (showAtmo) {
+          rec.atmoLayer.update(this.sunDirScratch, finalRadius);
+        }
+      }
+      if (rec.oceanLayer) {
+        const showOcean = camDist < finalRadius * OCEAN_VISIBLE_DIST_MULT;
+        if (rec.oceanLayer.mesh.visible !== showOcean) {
+          rec.oceanLayer.mesh.visible = showOcean;
+        }
+        if (showOcean) {
+          const ocean = (rec.data as ExtendedCelestialBody & { ocean?: TerrainOceanConfig }).ocean;
+          const oceanRadius = ocean
+            ? this.computeOceanRadiusUnits(rec, ocean, finalRadius)
+            : finalRadius;
+          rec.oceanLayer.update(this.sunDirScratch, finalRadius, oceanRadius);
+        }
+      }
+
       if (rec.shaderMat) {
         if (rec.shaderMat.uniforms.uTime) {
           rec.shaderMat.uniforms.uTime.value = elapsedSec;
@@ -729,15 +1324,7 @@ export class CelestialLayer {
             selectedKind === 'body' && selectedId === rec.data.id ? 1 : 0;
         }
         if (rec.shaderMat.uniforms.uSunDir) {
-          const sx = this.starWorldPos.x - rec.worldPos.x;
-          const sy = this.starWorldPos.y - rec.worldPos.y;
-          const sz = this.starWorldPos.z - rec.worldPos.z;
-          const sLen = Math.hypot(sx, sy, sz) || 1;
-          (rec.shaderMat.uniforms.uSunDir.value as THREE.Vector3).set(
-            sx / sLen,
-            sy / sLen,
-            sz / sLen,
-          );
+          (rec.shaderMat.uniforms.uSunDir.value as THREE.Vector3).copy(this.sunDirScratch);
         }
       }
     }
@@ -762,16 +1349,42 @@ export class CelestialLayer {
     }
 
     for (const poi of this.pois.values()) {
+      const isSelected = selectedKind === 'poi' && selectedId === poi.data.id;
+      let visible = this.visibility.pois;
+      if (visible && poi.isSurface) {
+        if (!this.visibility.surfacePois) {
+          visible = false;
+        } else if (poi.parentBody && !isSelected) {
+          const displayRadiusMeters =
+            worldScale > 0
+              ? Math.max(
+                  poi.parentBody.data.radiusMeters,
+                  poi.parentBody.lastFinalRadius / worldScale,
+                )
+              : poi.parentBody.data.radiusMeters;
+          visible = shouldShowSurfacePoi(
+            poi.worldPos,
+            poi.parentBody.worldPos,
+            displayRadiusMeters,
+            cameraOrigin,
+          );
+        }
+      }
+      poi.visibleNow = visible;
+      if (poi.group.visible !== visible) {
+        poi.group.visible = visible;
+      }
+      if (!visible) continue;
+
       const dx = poi.worldPos.x - cameraOrigin.x;
       const dy = poi.worldPos.y - cameraOrigin.y;
       const dz = poi.worldPos.z - cameraOrigin.z;
       const distMeters = Math.hypot(dx, dy, dz);
 
       poi.group.position.set(dx * worldScale, dy * worldScale, dz * worldScale);
-      const isSelected = selectedKind === 'poi' && selectedId === poi.data.id;
       const markerSize = Math.max(
         distMeters * worldScale * (isSelected ? 0.011 : 0.0075),
-        0.02,
+        1e-5,
       );
       poi.pickMesh.scale.setScalar(markerSize);
       poi.pickMesh.rotation.y = elapsedSec * 0.9;
@@ -788,7 +1401,9 @@ export class CelestialLayer {
     }
     if (this.visibility.pois) {
       for (const poi of this.pois.values()) {
-        out.push(poi.pickMesh);
+        if (poi.visibleNow) {
+          out.push(poi.pickMesh);
+        }
       }
     }
     return out;
@@ -803,11 +1418,17 @@ export class CelestialLayer {
   }
 
   public getAllBodies(): CelestialBodyRecord[] {
-    return Array.from(this.bodies.values());
+    if (!this.allBodiesCache) {
+      this.allBodiesCache = Array.from(this.bodies.values());
+    }
+    return this.allBodiesCache;
   }
 
   public getAllPois(): PoiRecord[] {
-    return Array.from(this.pois.values());
+    if (!this.allPoisCache) {
+      this.allPoisCache = Array.from(this.pois.values());
+    }
+    return this.allPoisCache;
   }
 
   public getSystemBoundsRadiusMeters(): number {
@@ -815,12 +1436,34 @@ export class CelestialLayer {
   }
 
   private clearSystemObjects(): void {
+    this.textureAbortController.abort();
+    this.textureAbortController = new AbortController();
+    if (this.atmoConfigPending) {
+      this.atmoConfigPending = false;
+      if (!this.atmoConfig) {
+        this.atmoConfigBaseUrl = null;
+      }
+    }
+    if (this.terrainIndexPending) {
+      this.terrainIndexPending = false;
+      if (!this.terrainIndex) {
+        this.terrainIndexBaseUrl = null;
+      }
+    }
     for (const rec of this.bodies.values()) {
+      this.disposeBodyLayers(rec);
       if (rec.shaderMat) rec.shaderMat.dispose();
       if (rec.zoneMesh) (rec.zoneMesh.material as THREE.Material).dispose();
       this.root.remove(rec.group);
     }
+    for (const [key, tex] of this.textureCache.entries()) {
+      if (key.startsWith('terrain:')) {
+        tex.dispose();
+        this.textureCache.delete(key);
+      }
+    }
     this.bodies.clear();
+    this.allBodiesCache = null;
 
     if (this.starGlowSprite) {
       (this.starGlowSprite.material as THREE.Material).dispose();
@@ -846,6 +1489,7 @@ export class CelestialLayer {
       this.root.remove(poi.group);
     }
     this.pois.clear();
+    this.allPoisCache = null;
   }
 
   public dispose(): void {

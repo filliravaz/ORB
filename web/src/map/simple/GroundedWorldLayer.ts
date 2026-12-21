@@ -1,0 +1,1633 @@
+import * as THREE from 'three';
+import type { GraphicsMode } from '../../store/viewStore';
+import type {
+  CatalogPoiEntry,
+  TerrainBodyEntry,
+  TerrainPackIndex,
+} from '../../types/assets';
+import {
+  PoiAssetLoader,
+  type LoadedPoiResult,
+} from '../detailed/PoiAssetLoader';
+import { sharedAssetRequestManager } from '../shared/AssetRequestManager';
+import {
+  getQualityPreset,
+  graphicsModeToPresetId,
+  type QualityPreset,
+  type QualityPresetId,
+} from '../shared/qualityPresets';
+import {
+  buildTileIndices,
+  QuadtreeController,
+} from '../terrain/QuadtreeController';
+import {
+  buildTerrainTileGeometry,
+  createTerrainMaterial,
+  updateTerrainMaterialUniforms,
+} from '../terrain/TerrainMaterial';
+import {
+  tileKeyId,
+  type TileKey,
+  type Vec3Tuple,
+} from '../terrain/cubeSphere';
+import {
+  sampleHeightmapAtDir,
+  sampleModifiedTerrainHeightAtDir,
+  type TerrainEcoParams,
+  type TerrainEcoTileInput,
+  type TerrainHeightmapInput,
+  type TerrainLutInput,
+  type TerrainModRect,
+  type TerrainRandomOffsetInput,
+  type TerrainSplatInput,
+  type TerrainTileRequest,
+  type TerrainTileResult,
+} from '../terrain/terrainWorker';
+import type { CelestialBodyRecord, CelestialLayer } from './CelestialLayer';
+import {
+  computeModuleGroundShiftMeters,
+  computePoiFlatteningBasin,
+  computeSurfacePlacement,
+  DEFAULT_POI_STREAM_RADIUS_METERS,
+  isGroundedSurfacePoi,
+  matchCatalogPoi,
+  MAX_DETAILED_POI_RENDER_RADIUS_METERS,
+  resolveTerrainAssetUrl,
+  shouldStreamDetailedPoi,
+  shouldUseManifestRotationQuat,
+} from './groundedPoiHelpers';
+import {
+  buildPoiTransitGroup,
+  isValidPoiTransitData,
+  resolvePoiTransitUrl,
+} from './poiTransit';
+import type { Float64Vec3 } from './ReferenceFrameResolver';
+
+interface TerrainBodyMeta {
+  bodyId?: string;
+  radius?: number;
+  scaleH?: number;
+  minTerrainHeightKm?: number;
+  maxTerrainHeightKm?: number;
+  ecoParams?: TerrainEcoParams;
+  heightmap?: {
+    format?: string;
+    width: number;
+    height: number;
+    byteOffset: number;
+    byteLength: number;
+  };
+  splatMap?: {
+    format?: string;
+    width: number;
+    height: number;
+    byteOffset: number;
+    byteLength: number;
+    stride?: number;
+    channelOffset?: number;
+  };
+  randomOffset?: {
+    format?: string;
+    width: number;
+    height: number;
+    channels?: 1 | 2;
+    byteOffset: number;
+    byteLength: number;
+  };
+  luts?: {
+    size?: number;
+    nearColorGloss?: { byteOffset: number; byteLength: number };
+    bedrockColorGloss?: { byteOffset: number; byteLength: number };
+  };
+  ecos?: Array<{
+    index: number;
+    name: string;
+    file: string;
+    width: number;
+    height: number;
+  }>;
+}
+
+interface TerrainTileRecord {
+  id: string;
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  origin: Vec3Tuple;
+  morphScale: number;
+}
+
+interface ManagedPoiRecord {
+  poiId: string;
+  catalogEntry: CatalogPoiEntry;
+  presetId: QualityPresetId;
+  state: 'loading' | 'ready' | 'error';
+  abortController: AbortController;
+  result: LoadedPoiResult | null;
+  holder: THREE.Group | null;
+  transitGroup: THREE.Group | null;
+  transitAbort: AbortController | null;
+  surfaceNormal: THREE.Vector3;
+  targetWorldPos: Float64Vec3 | null;
+  groundedBodyId: string | null;
+  reloadingPresetId: QualityPresetId | null;
+  cachedPlacement: {
+    bodyId: string | null;
+    heightmap: TerrainHeightmapInput | undefined;
+    mods: TerrainModRect[];
+    poiX: number;
+    poiY: number;
+    poiZ: number;
+    targetWorldPos: Float64Vec3;
+    surfaceNormal: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    usingManifestFrame: boolean;
+  } | null;
+}
+
+const TERRAIN_ENTER_RATIO = 3.5;
+const TERRAIN_EXIT_RATIO = 4.2;
+const MAX_PENDING_TILES = 6;
+const POI_EVICT_RADIUS_METERS = 140_000;
+const Y_UP = new THREE.Vector3(0, 1, 0);
+
+function computeLoadedPoiMaxFootprintMeters(rec: ManagedPoiRecord | undefined): number {
+  const rootGroup = rec?.result?.group;
+  if (!rootGroup) return 0;
+  const savedParent = rootGroup.parent;
+  const savedQuat = savedParent ? savedParent.quaternion.clone() : null;
+  const savedPos = savedParent ? savedParent.position.clone() : null;
+  const savedScale = savedParent ? savedParent.scale.clone() : null;
+  if (savedParent) {
+    savedParent.quaternion.identity();
+    savedParent.position.set(0, 0, 0);
+    savedParent.scale.setScalar(1);
+  }
+  rootGroup.updateMatrixWorld(true);
+
+  const box = new THREE.Box3();
+  let maxDist = 0;
+  for (const child of rootGroup.children) {
+    if (child.userData.__orbTerrainMesh) continue;
+    box.setFromObject(child);
+    if (box.isEmpty()) continue;
+    const xs = [box.min.x, box.max.x];
+    const zs = [box.min.z, box.max.z];
+    for (const x of xs) {
+      for (const z of zs) {
+        const d = Math.hypot(x, z);
+        if (d > maxDist) maxDist = d;
+      }
+    }
+  }
+
+  if (savedParent && savedQuat && savedPos && savedScale) {
+    savedParent.quaternion.copy(savedQuat);
+    savedParent.position.copy(savedPos);
+    savedParent.scale.copy(savedScale);
+    rootGroup.updateMatrixWorld(true);
+  }
+  return maxDist;
+}
+
+function synthesizePoiFlatteningMods(
+  bodyId: string,
+  bodyWorldPos: Float64Vec3,
+  bodyRadiusMeters: number,
+  heightmap: TerrainHeightmapInput,
+  hemi: boolean,
+  hasEcoTiles: boolean,
+  celestialLayer: CelestialLayer,
+  catalogPois: ReadonlyArray<CatalogPoiEntry>,
+  managedPois: ReadonlyMap<string, ManagedPoiRecord>,
+): TerrainModRect[] {
+  if (hasEcoTiles) return [];
+  const mods: TerrainModRect[] = [];
+  for (const poi of celestialLayer.getAllPois()) {
+    if (
+      poi.parentBody?.data.id !== bodyId ||
+      !isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+    ) {
+      continue;
+    }
+    const entry = matchCatalogPoi(poi.data, catalogPois);
+    if (!entry) continue;
+
+    const dx = poi.worldPos.x - bodyWorldPos.x;
+    const dy = poi.worldPos.y - bodyWorldPos.y;
+    const dz = poi.worldPos.z - bodyWorldPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1e-3) continue;
+
+    const dir: Vec3Tuple = [dx / dist, dy / dist, dz / dist];
+    const targetHeight = sampleHeightmapAtDir(heightmap, dir, hemi);
+
+    const category = entry.category ?? poi.data.category;
+    const isOutpost = (category ?? '').trim().toLowerCase() === 'outpost';
+    const managed = managedPois.get(poi.data.id);
+    const loadedRadius = managed?.result?.manifest.boundingRadiusMeters;
+    const footprintRadius = isOutpost ? computeLoadedPoiMaxFootprintMeters(managed) : 0;
+    const basin = computePoiFlatteningBasin(
+      category,
+      loadedRadius,
+      footprintRadius,
+      hasEcoTiles,
+    );
+    if (!basin) continue;
+
+    mods.push({
+      center: [dir[0] * bodyRadiusMeters, dir[1] * bodyRadiusMeters, dir[2] * bodyRadiusMeters],
+      radius: basin.totalRadius,
+      targetHeight,
+      falloff: basin.falloff,
+    });
+  }
+  return mods;
+}
+
+function extractHeightmapU16(
+  meta: TerrainBodyMeta,
+  buffer: ArrayBuffer,
+): TerrainHeightmapInput | undefined {
+  const hm = meta.heightmap;
+  if (!hm || hm.width < 2 || hm.height < 2) return undefined;
+  if (hm.byteOffset + hm.byteLength > buffer.byteLength) return undefined;
+
+  const srcW = hm.width;
+  const srcH = hm.height;
+  const view = new DataView(buffer, hm.byteOffset, hm.byteLength);
+  const data = new Uint16Array(srcW * srcH);
+
+  for (let i = 0; i < data.length; i += 1) {
+    data[i] = view.getUint16(i * 2, true);
+  }
+
+  const minKm = Number.isFinite(meta.minTerrainHeightKm)
+    ? (meta.minTerrainHeightKm as number)
+    : 0;
+  const maxKm = Number.isFinite(meta.maxTerrainHeightKm)
+    ? (meta.maxTerrainHeightKm as number)
+    : 4;
+  const heightScale =
+    Number.isFinite(meta.scaleH) && (meta.scaleH as number) > 0
+      ? (meta.scaleH as number)
+      : Math.max(100, (maxKm - minKm) * 1000);
+
+  const negOff = Number.isFinite(meta.ecoParams?.negOff)
+    ? (meta.ecoParams as TerrainEcoParams).negOff
+    : 0;
+  const heightBias = negOff !== 0 ? -negOff * heightScale : minKm * 1000;
+
+  return {
+    data,
+    width: srcW,
+    height: srcH,
+    heightScale,
+    heightBias,
+  };
+}
+
+function extractBodyExtras(meta: TerrainBodyMeta, buffer: ArrayBuffer): {
+  splat: TerrainSplatInput | null;
+  randomOffset: TerrainRandomOffsetInput | null;
+  luts: TerrainLutInput | null;
+  ecoParams: TerrainEcoParams | null;
+} {
+  let splat: TerrainSplatInput | null = null;
+  if (
+    meta.splatMap &&
+    meta.splatMap.byteOffset + meta.splatMap.byteLength <= buffer.byteLength
+  ) {
+    splat = {
+      data: new Uint8Array(buffer, meta.splatMap.byteOffset, meta.splatMap.byteLength).slice(),
+      width: meta.splatMap.width,
+      height: meta.splatMap.height,
+      stride: meta.splatMap.stride ?? 4,
+      channelOffset: meta.splatMap.channelOffset ?? 2,
+    };
+  }
+  let randomOffset: TerrainRandomOffsetInput | null = null;
+  if (
+    meta.randomOffset &&
+    meta.randomOffset.byteOffset + meta.randomOffset.byteLength <= buffer.byteLength
+  ) {
+    randomOffset = {
+      data: new Uint8Array(
+        buffer,
+        meta.randomOffset.byteOffset,
+        meta.randomOffset.byteLength,
+      ).slice(),
+      width: meta.randomOffset.width,
+      height: meta.randomOffset.height,
+      channels: meta.randomOffset.channels === 2 ? 2 : 1,
+    };
+  }
+  let luts: TerrainLutInput | null = null;
+  if (meta.luts) {
+    const nearMeta = meta.luts.nearColorGloss;
+    const bedMeta = meta.luts.bedrockColorGloss;
+    const nearColorGloss =
+      nearMeta && nearMeta.byteOffset + nearMeta.byteLength <= buffer.byteLength
+        ? new Uint8Array(buffer, nearMeta.byteOffset, nearMeta.byteLength).slice()
+        : undefined;
+    const bedrockColorGloss =
+      bedMeta && bedMeta.byteOffset + bedMeta.byteLength <= buffer.byteLength
+        ? new Uint8Array(buffer, bedMeta.byteOffset, bedMeta.byteLength).slice()
+        : undefined;
+    if (nearColorGloss || bedrockColorGloss) {
+      luts = { size: meta.luts.size ?? 128, nearColorGloss, bedrockColorGloss };
+    }
+  }
+  return {
+    splat,
+    randomOffset,
+    luts,
+    ecoParams: meta.ecoParams ?? null,
+  };
+}
+
+function disposeObjectSubtree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const instanced = obj as THREE.InstancedMesh;
+    if (instanced.isInstancedMesh) {
+      instanced.dispose();
+    }
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || mesh.userData.__orbSharedAsset) return;
+    mesh.geometry?.dispose();
+    if (Array.isArray(mesh.material)) {
+      for (const m of mesh.material) m.dispose();
+    } else {
+      mesh.material?.dispose();
+    }
+  });
+}
+
+export class GroundedWorldLayer {
+  public readonly root = new THREE.Group();
+
+  private readonly terrainGroup = new THREE.Group();
+  private readonly poisGroup = new THREE.Group();
+  private readonly poiSunLight = new THREE.DirectionalLight(0xfff6e5, 2.1);
+
+  private readonly poiLoader = new PoiAssetLoader(sharedAssetRequestManager);
+  private readonly managedPois = new Map<string, ManagedPoiRecord>();
+
+  private assetBaseUrl = '/map-assets';
+  private graphicsMode: GraphicsMode = 'holo';
+  private catalogPois: CatalogPoiEntry[] = [];
+  private readonly catalogPoiMatchCache = new Map<string, CatalogPoiEntry | null>();
+  private starWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
+
+  // Terrain index state
+  private terrainIndex: TerrainPackIndex | null = null;
+  private terrainIndexBaseUrl: string | null = null;
+  private terrainIndexAbort: AbortController | null = null;
+
+  // Active terrain body state
+  private activeBodyId: string | null = null;
+  private activeBodyRadiusMeters = 0;
+  private activeBodyWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
+  private activeBodyColors: {
+    near: THREE.Color;
+    mid: THREE.Color;
+    far: THREE.Color;
+    bedrock: THREE.Color;
+  } | null = null;
+  private activeHeightmap: TerrainHeightmapInput | undefined;
+  private activeSplat: TerrainSplatInput | null = null;
+  private activeRandomOffset: TerrainRandomOffsetInput | null = null;
+  private activeEcoParams: TerrainEcoParams | null = null;
+  private activeEcoTiles: Array<TerrainEcoTileInput | null> | null = null;
+  private activeHasEcoTiles = false;
+  private activeLuts: TerrainLutInput | null = null;
+  private activeMods: TerrainModRect[] = [];
+  private activeHemi = false;
+  private needsModRefresh = false;
+  private activeTerrainAbort: AbortController | null = null;
+  private terrainDataReady = false;
+  private terrainRootTilesReady = false;
+
+  private quadtree: QuadtreeController | null = null;
+  private worker: Worker | null = null;
+  private readonly tiles = new Map<string, TerrainTileRecord>();
+  private readonly pendingTileIds = new Set<string>();
+  private readonly sharedIndicesBySegments = new Map<number, Uint16Array | Uint32Array>();
+  private activeTerrainSegments = 96;
+  private sunDirScratch = new THREE.Vector3(1, 0, 0);
+
+  private getActivePreset(): QualityPreset {
+    return getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
+  }
+
+  private getSharedIndices(segments: number): Uint16Array | Uint32Array {
+    let indices = this.sharedIndicesBySegments.get(segments);
+    if (!indices) {
+      indices = buildTileIndices(segments);
+      this.sharedIndicesBySegments.set(segments, indices);
+    }
+    return indices;
+  }
+
+  private createQuadtreeForPreset(radius: number, preset: QualityPreset): QuadtreeController {
+    return new QuadtreeController({
+      radius,
+      minLevel: 0,
+      maxLevel: preset.maxTerrainLevel,
+      sseThreshold: preset.terrainSseThreshold,
+      maxTiles: preset.maxTerrainTiles,
+      fovDeg: 48,
+    });
+  }
+
+  private rebuildTerrainForPreset(): void {
+    if (!this.activeBodyId || !this.terrainDataReady) return;
+    const preset = this.getActivePreset();
+    this.activeTerrainSegments = preset.terrainSegments;
+    for (const id of Array.from(this.tiles.keys())) {
+      this.removeTileMesh(id);
+    }
+    this.pendingTileIds.clear();
+    if (this.quadtree) {
+      this.quadtree.dispose();
+    }
+    this.quadtree = this.createQuadtreeForPreset(this.activeBodyRadiusMeters, preset);
+    this.terrainRootTilesReady = false;
+  }
+
+  constructor() {
+    this.root.name = 'GroundedWorldLayer';
+    this.terrainGroup.name = 'GroundedTerrainTiles';
+    this.poisGroup.name = 'GroundedPois';
+    this.poiSunLight.position.set(1, 0.5, 0.5);
+    this.poiSunLight.visible = false;
+    this.root.add(this.terrainGroup);
+    this.root.add(this.poisGroup);
+    this.root.add(this.poiSunLight);
+  }
+
+  public setAssetBaseUrl(assetBaseUrl: string): void {
+    const clean = assetBaseUrl.replace(/\/+$/, '');
+    if (this.assetBaseUrl === clean) return;
+    this.assetBaseUrl = clean;
+    this.resetTerrainIndex();
+    this.clearPois();
+    this.clearActiveTerrain();
+  }
+
+  public setStarWorldPos(pos: Float64Vec3): void {
+    this.starWorldPos = { x: pos.x, y: pos.y, z: pos.z };
+  }
+
+  public setGraphicsMode(mode: GraphicsMode): void {
+    if (this.graphicsMode === mode) return;
+    this.graphicsMode = mode;
+    if (mode === 'holo') {
+      this.clearActiveTerrain();
+      this.clearPois();
+    } else {
+      this.ensureTerrainIndexLoaded();
+      this.rebuildTerrainForPreset();
+    }
+  }
+
+  public setCatalogPois(pois: ReadonlyArray<CatalogPoiEntry> | undefined): void {
+    this.catalogPois = pois ? Array.from(pois) : [];
+    this.catalogPoiMatchCache.clear();
+    // Clear any loaded POIs that are no longer in the catalog
+    for (const [poiId, rec] of this.managedPois.entries()) {
+      const stillExists = this.catalogPois.some(
+        (p) => p.id === rec.catalogEntry.id && p.hasDetailedModel,
+      );
+      if (!stillExists) {
+        this.disposeManagedPoi(poiId);
+      }
+    }
+    this.needsModRefresh = true;
+  }
+
+  public clearSystem(): void {
+    this.clearActiveTerrain();
+    this.clearPois();
+  }
+
+  private getCachedCatalogPoiMatch(poi: { id: string; name: string }): CatalogPoiEntry | null {
+    const key = `${poi.id}\0${poi.name}`;
+    if (this.catalogPoiMatchCache.has(key)) {
+      return this.catalogPoiMatchCache.get(key) ?? null;
+    }
+    const match = matchCatalogPoi(poi, this.catalogPois);
+    this.catalogPoiMatchCache.set(key, match);
+    return match;
+  }
+
+  public hasDetailedModelForPoi(poi: { id: string; name: string }): boolean {
+    return this.getCachedCatalogPoiMatch(poi) !== null;
+  }
+
+  public getPoiBoundingRadius(poiId: string): number | null {
+    const rec = this.managedPois.get(poiId);
+    if (!rec || rec.state !== 'ready' || !rec.result) return null;
+    return rec.result.bounds.radius;
+  }
+
+  public isPoiModelVisible(poiId: string): boolean {
+    if (this.graphicsMode === 'holo') return false;
+    const rec = this.managedPois.get(poiId);
+    return Boolean(rec && rec.state === 'ready' && rec.holder?.visible);
+  }
+
+  public getPoiGroundWorldPos(poiId: string): Float64Vec3 | null {
+    const rec = this.managedPois.get(poiId);
+    return rec?.targetWorldPos ?? null;
+  }
+
+  /**
+   * Returns the body id whose cube-sphere level-0 terrain is fully mounted and ready,
+   * so `CelestialLayer` can hide the coarse orbital sphere without flashing a gap.
+   */
+  public getActiveTerrainBodyId(): string | null {
+    if (
+      this.graphicsMode === 'holo' ||
+      !this.activeBodyId ||
+      !this.terrainDataReady ||
+      !this.terrainRootTilesReady
+    ) {
+      return null;
+    }
+    return this.activeBodyId;
+  }
+
+  public update(
+    cameraOrigin: Float64Vec3,
+    worldScale: number,
+    nowMs: number,
+    viewportHeightPx: number,
+    fovDeg: number,
+    celestialLayer: CelestialLayer,
+    selectedKind: 'body' | 'poi' | 'pilot' | null,
+    selectedId: string | null,
+    poisVisible: boolean,
+  ): void {
+    if (this.graphicsMode === 'holo') {
+      this.poiSunLight.visible = false;
+      return;
+    }
+
+    this.ensureTerrainIndexLoaded();
+    this.updateTerrain(
+      cameraOrigin,
+      worldScale,
+      nowMs,
+      viewportHeightPx,
+      fovDeg,
+      celestialLayer,
+    );
+    this.updatePois(
+      cameraOrigin,
+      worldScale,
+      celestialLayer,
+      selectedKind,
+      selectedId,
+      poisVisible,
+    );
+  }
+
+  private updateTerrain(
+    cameraOrigin: Float64Vec3,
+    worldScale: number,
+    nowMs: number,
+    viewportHeightPx: number,
+    fovDeg: number,
+    celestialLayer: CelestialLayer,
+  ): void {
+    if (!this.terrainIndex) return;
+
+    const candidate = this.findTerrainFocusBody(cameraOrigin, celestialLayer);
+    if (!candidate) {
+      if (this.activeBodyId) {
+        this.clearActiveTerrain();
+      }
+      return;
+    }
+
+    if (this.activeBodyId !== candidate.rec.data.id) {
+      this.activateTerrainBody(candidate.rec, candidate.entry, celestialLayer);
+    }
+
+    if (!this.terrainDataReady || !this.quadtree || !this.worker) {
+      return;
+    }
+
+    if (this.needsModRefresh && this.activeBodyId && this.activeHeightmap) {
+      this.needsModRefresh = false;
+      this.refreshActiveBodyMods(celestialLayer);
+    }
+
+    // Update sun direction from star to active body
+    const sx = this.starWorldPos.x - this.activeBodyWorldPos.x;
+    const sy = this.starWorldPos.y - this.activeBodyWorldPos.y;
+    const sz = this.starWorldPos.z - this.activeBodyWorldPos.z;
+    const sLen = Math.hypot(sx, sy, sz) || 1;
+    this.sunDirScratch.set(sx / sLen, sy / sLen, sz / sLen);
+
+    // Camera position relative to active body center in meters
+    const camLocal: Vec3Tuple = [
+      cameraOrigin.x - this.activeBodyWorldPos.x,
+      cameraOrigin.y - this.activeBodyWorldPos.y,
+      cameraOrigin.z - this.activeBodyWorldPos.z,
+    ];
+
+    const result = this.quadtree.update(camLocal, nowMs, {
+      viewportHeightPx,
+      fovDeg,
+    });
+
+    // Evict removed tiles
+    for (const id of result.evicted) {
+      this.pendingTileIds.delete(id);
+      this.removeTileMesh(id);
+    }
+
+    // Submit up to MAX_PENDING_TILES requests to the worker
+    for (const key of result.toRequest) {
+      if (this.pendingTileIds.size >= MAX_PENDING_TILES) break;
+      const id = tileKeyId(key);
+      if (this.tiles.has(id) || this.pendingTileIds.has(id)) continue;
+      this.requestTile(key, id);
+    }
+
+    // Hide all tile meshes first, then show only active visible ones
+    for (const tile of this.tiles.values()) {
+      tile.mesh.visible = false;
+    }
+
+    let rootReadyCount = 0;
+    for (let f = 0; f < 6; f += 1) {
+      if (this.quadtree.getTileState(`${f}:0:0:0`) === 'ready') {
+        rootReadyCount += 1;
+      }
+    }
+    this.terrainRootTilesReady = rootReadyCount === 6;
+
+    const midDistUnits = 30_000 * worldScale;
+    const farDistUnits = 250_000 * worldScale;
+
+    for (const entry of result.visible) {
+      const tile = this.tiles.get(entry.id);
+      if (!tile) continue;
+      tile.mesh.visible = true;
+      tile.mesh.position.set(
+        (this.activeBodyWorldPos.x + tile.origin[0] - cameraOrigin.x) * worldScale,
+        (this.activeBodyWorldPos.y + tile.origin[1] - cameraOrigin.y) * worldScale,
+        (this.activeBodyWorldPos.z + tile.origin[2] - cameraOrigin.z) * worldScale,
+      );
+      tile.mesh.scale.setScalar(worldScale);
+      updateTerrainMaterialUniforms(tile.material, {
+        morph: entry.morph,
+        sunDir: this.sunDirScratch,
+        midDist: midDistUnits,
+        farDist: farDistUnits,
+      });
+    }
+  }
+
+  private findTerrainFocusBody(
+    cameraOrigin: Float64Vec3,
+    celestialLayer: CelestialLayer,
+  ): { rec: CelestialBodyRecord; entry: TerrainBodyEntry } | null {
+    if (!this.terrainIndex?.bodies) return null;
+
+    let best: { rec: CelestialBodyRecord; entry: TerrainBodyEntry; ratio: number } | null = null;
+    for (const rec of celestialLayer.getAllBodies()) {
+      if (rec.data.kind === 'star' || rec.data.kind === 'asteroidBelt') continue;
+      const entry = this.findTerrainEntry(rec.data.id, rec.data.name);
+      if (!entry) continue;
+
+      const radius = Math.max(1_000, entry.radius || rec.data.radiusMeters || 1_000);
+      const dist = Math.hypot(
+        cameraOrigin.x - rec.worldPos.x,
+        cameraOrigin.y - rec.worldPos.y,
+        cameraOrigin.z - rec.worldPos.z,
+      );
+      const ratio = dist / radius;
+      const limit = rec.data.id === this.activeBodyId ? TERRAIN_EXIT_RATIO : TERRAIN_ENTER_RATIO;
+      if (ratio <= limit && (!best || ratio < best.ratio)) {
+        best = { rec, entry, ratio };
+      }
+    }
+
+    return best ? { rec: best.rec, entry: best.entry } : null;
+  }
+
+  private findTerrainEntry(id: string, name: string): TerrainBodyEntry | null {
+    const bodies = this.terrainIndex?.bodies;
+    if (!bodies) return null;
+    const idKey = id.trim().toLowerCase();
+    const nameKey = name.trim().toLowerCase();
+    for (const [k, entry] of Object.entries(bodies)) {
+      const nk = k.trim().toLowerCase();
+      if (nk && (nk === idKey || nk === nameKey)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private activateTerrainBody(
+    rec: CelestialBodyRecord,
+    entry: TerrainBodyEntry,
+    celestialLayer: CelestialLayer,
+  ): void {
+    this.clearActiveTerrain();
+
+    const radius = Math.max(1_000, entry.radius || rec.data.radiusMeters || 1_000);
+    const baseColor = rec.baseColor.clone();
+    this.activeBodyId = rec.data.id;
+    this.activeBodyRadiusMeters = radius;
+    this.activeBodyWorldPos = { ...rec.worldPos };
+    this.activeHemi = Boolean(entry.hemi);
+    const isIcyWorld =
+      rec.data.id.toLowerCase().includes('microtech') ||
+      rec.data.name.toLowerCase().includes('microtech') ||
+      (baseColor.b > baseColor.r * 1.15 && baseColor.b > 0.65);
+    this.activeBodyColors = isIcyWorld
+      ? {
+          near: new THREE.Color('#dce8f5'),
+          mid: new THREE.Color('#9ab4cf'),
+          far: new THREE.Color('#7290b2'),
+          bedrock: new THREE.Color('#2c3542'),
+        }
+      : {
+          near: baseColor.clone().multiplyScalar(1.12),
+          mid: baseColor.clone().multiplyScalar(0.92),
+          far: baseColor.clone().multiplyScalar(0.76),
+          bedrock: baseColor.clone().lerp(new THREE.Color('#2b303a'), 0.55).multiplyScalar(0.68),
+        };
+
+    const abort = new AbortController();
+    this.activeTerrainAbort = abort;
+
+    const metaUrl = resolveTerrainAssetUrl(this.assetBaseUrl, entry.json);
+    const binUrl = resolveTerrainAssetUrl(this.assetBaseUrl, entry.bin);
+
+    Promise.all([
+      sharedAssetRequestManager.fetchJson<TerrainBodyMeta>(metaUrl, {
+        priority: 'high',
+        signal: abort.signal,
+      }),
+      sharedAssetRequestManager.fetchArrayBuffer(binUrl, {
+        priority: 'high',
+        signal: abort.signal,
+      }),
+    ])
+      .then(async ([meta, buffer]) => {
+        if (abort.signal.aborted || this.activeTerrainAbort !== abort) return;
+        this.activeHeightmap = extractHeightmapU16(meta, buffer);
+        const extras = extractBodyExtras(meta, buffer);
+        this.activeSplat = extras.splat;
+        this.activeRandomOffset = extras.randomOffset;
+        this.activeEcoParams = extras.ecoParams;
+        this.activeLuts = extras.luts;
+        this.activeEcoTiles = null;
+        this.activeHasEcoTiles = false;
+
+        if (meta.ecos && meta.ecos.length > 0 && extras.splat && extras.ecoParams) {
+          const loaded: Array<TerrainEcoTileInput | null> = [];
+          await Promise.all(
+            meta.ecos.map(async (eco) => {
+              try {
+                const ecoUrl = resolveTerrainAssetUrl(this.assetBaseUrl, eco.file);
+                const ecoBuf = await sharedAssetRequestManager.fetchArrayBuffer(ecoUrl, {
+                  priority: 'low',
+                  signal: abort.signal,
+                });
+                const expected = eco.width * eco.height * 2;
+                if (ecoBuf.byteLength === expected) {
+                  loaded[eco.index] = {
+                    data: new Uint16Array(ecoBuf),
+                    width: eco.width,
+                    height: eco.height,
+                  };
+                }
+              } catch (err) {
+                if (!abort.signal.aborted) {
+                  console.warn(
+                    `[GroundedWorldLayer] Failed to load eco tile "${eco.file}" for ${rec.data.id}:`,
+                    err,
+                  );
+                }
+              }
+            }),
+          );
+          if (abort.signal.aborted || this.activeTerrainAbort !== abort) return;
+          this.activeEcoTiles = loaded;
+          this.activeHasEcoTiles = loaded.some(Boolean);
+        }
+
+        const hasEcoTiles = this.activeHasEcoTiles;
+        this.activeMods = this.activeHeightmap
+          ? synthesizePoiFlatteningMods(
+              rec.data.id,
+              rec.worldPos,
+              radius,
+              this.activeHeightmap,
+              this.activeHemi,
+              hasEcoTiles,
+              celestialLayer,
+              this.catalogPois,
+              this.managedPois,
+            )
+          : [];
+        this.initTerrainWorkerAndQuadtree(radius);
+        this.needsModRefresh = false;
+        this.terrainDataReady = true;
+      })
+      .catch((err) => {
+        if (!abort.signal.aborted) {
+          console.warn(
+            `[GroundedWorldLayer] Failed to load terrain for ${rec.data.id} (${metaUrl}, ${binUrl}):`,
+            err,
+          );
+        }
+        if (this.activeTerrainAbort === abort) {
+          this.activeTerrainAbort = null;
+        }
+      });
+  }
+
+  private initTerrainWorkerAndQuadtree(radius: number): void {
+    const preset = this.getActivePreset();
+    this.activeTerrainSegments = preset.terrainSegments;
+    this.getSharedIndices(preset.terrainSegments);
+
+    this.quadtree = this.createQuadtreeForPreset(radius, preset);
+
+    const worker = new Worker(
+      new URL('../terrain/terrainWorker.ts', import.meta.url),
+      { type: 'module' },
+    );
+    worker.onmessage = (event: MessageEvent<TerrainTileResult>) => {
+      if (this.worker !== worker) return;
+      this.handleTileResult(event.data);
+    };
+    worker.onerror = (event) => {
+      if (this.worker === worker) {
+        console.warn(
+          `[GroundedWorldLayer] Terrain worker error for ${this.activeBodyId}:`,
+          event.message || event,
+        );
+        this.clearActiveTerrain();
+      }
+    };
+    if (this.activeHeightmap && this.activeBodyId) {
+      this.postInitBodyToWorker(worker, radius);
+    }
+    this.worker = worker;
+  }
+
+  private postInitBodyToWorker(worker: Worker, radius: number): void {
+    if (!this.activeHeightmap || !this.activeBodyId) return;
+    const hmCopy = this.activeHeightmap.data.slice();
+    const minHeight = this.activeHeightmap.heightBias ?? 0;
+    const maxHeight = minHeight + this.activeHeightmap.heightScale;
+    const transfer: Transferable[] = [hmCopy.buffer];
+    const msg: Record<string, unknown> = {
+      t: 'initBody',
+      bodyId: this.activeBodyId,
+      heightmap: hmCopy,
+      width: this.activeHeightmap.width,
+      height: this.activeHeightmap.height,
+      radius,
+      minHeight,
+      maxHeight,
+      hemi: this.activeHemi,
+      mods: this.activeMods,
+      frozenOcean: this.activeBodyId === 'stanton4',
+    };
+    if (this.activeSplat) {
+      const copy = this.activeSplat.data.slice();
+      msg.splat = { ...this.activeSplat, data: copy };
+      transfer.push(copy.buffer);
+    }
+    if (this.activeRandomOffset) {
+      const copy = this.activeRandomOffset.data.slice();
+      msg.randomOffset = { ...this.activeRandomOffset, data: copy };
+      transfer.push(copy.buffer);
+    }
+    if (this.activeEcoParams) {
+      msg.ecoParams = this.activeEcoParams;
+    }
+    if (this.activeEcoTiles) {
+      const copiedTiles = this.activeEcoTiles.map((tile) => {
+        if (!tile) return null;
+        const copy = tile.data.slice();
+        transfer.push(copy.buffer);
+        return { data: copy, width: tile.width, height: tile.height };
+      });
+      msg.ecoTiles = copiedTiles;
+    }
+    if (this.activeLuts) {
+      const nearCopy = this.activeLuts.nearColorGloss?.slice();
+      const bedCopy = this.activeLuts.bedrockColorGloss?.slice();
+      if (nearCopy) transfer.push(nearCopy.buffer);
+      if (bedCopy) transfer.push(bedCopy.buffer);
+      msg.luts = {
+        size: this.activeLuts.size ?? 128,
+        ...(nearCopy ? { nearColorGloss: nearCopy } : {}),
+        ...(bedCopy ? { bedrockColorGloss: bedCopy } : {}),
+      };
+    }
+    worker.postMessage(msg, transfer);
+  }
+
+  private refreshActiveBodyMods(celestialLayer: CelestialLayer): void {
+    if (!this.activeBodyId || !this.activeHeightmap || !this.worker) return;
+    const hasEcoTiles = this.activeHasEcoTiles;
+    const nextMods = synthesizePoiFlatteningMods(
+      this.activeBodyId,
+      this.activeBodyWorldPos,
+      this.activeBodyRadiusMeters,
+      this.activeHeightmap,
+      this.activeHemi,
+      hasEcoTiles,
+      celestialLayer,
+      this.catalogPois,
+      this.managedPois,
+    );
+    const unchanged =
+      nextMods.length === this.activeMods.length &&
+      nextMods.every((m, idx) => {
+        const prev = this.activeMods[idx];
+        return (
+          prev.radius === m.radius &&
+          prev.targetHeight === m.targetHeight &&
+          prev.falloff === m.falloff &&
+          prev.center[0] === m.center[0] &&
+          prev.center[1] === m.center[1] &&
+          prev.center[2] === m.center[2]
+        );
+      });
+    if (unchanged) return;
+
+    this.activeMods = nextMods;
+    this.postInitBodyToWorker(this.worker, this.activeBodyRadiusMeters);
+    for (const id of Array.from(this.tiles.keys())) {
+      this.removeTileMesh(id);
+    }
+    this.pendingTileIds.clear();
+    if (this.quadtree) {
+      this.quadtree.dispose();
+    }
+    const preset = this.getActivePreset();
+    this.activeTerrainSegments = preset.terrainSegments;
+    this.quadtree = this.createQuadtreeForPreset(this.activeBodyRadiusMeters, preset);
+    this.terrainRootTilesReady = false;
+    for (const rec of this.managedPois.values()) {
+      rec.groundedBodyId = null;
+    }
+  }
+
+  private requestTile(key: TileKey, id: string): void {
+    if (!this.worker || !this.activeBodyColors) return;
+    this.pendingTileIds.add(id);
+
+    const req: TerrainTileRequest = {
+      id,
+      face: key.face,
+      level: key.level,
+      i: key.i,
+      j: key.j,
+      radius: this.activeBodyRadiusMeters,
+      segments: this.activeTerrainSegments,
+      hemi: this.activeHemi,
+      includeColors: true,
+      // Neutral grayscale elevation tint so TerrainMaterial does not square baseColor
+      lowColor: [0.72, 0.76, 0.82],
+      highColor: [1.0, 1.0, 1.0],
+    };
+    this.worker.postMessage(req);
+  }
+
+  private handleTileResult(result: TerrainTileResult): void {
+    this.pendingTileIds.delete(result.id);
+    if (!this.quadtree || !this.activeBodyColors) return;
+
+    const sharedIndices = this.getSharedIndices(this.activeTerrainSegments);
+    // Discard stale tile results produced for a different segment resolution
+    const maxVertexIndex = result.posQ.length / 3;
+    if (sharedIndices.length > 0 && sharedIndices[sharedIndices.length - 1] >= maxVertexIndex) {
+      return;
+    }
+
+    // Ignore if already present
+    if (this.tiles.has(result.id)) {
+      this.quadtree.markTileReady(result.id, performance.now());
+      return;
+    }
+
+    const geometry = buildTerrainTileGeometry(
+      result.posQ,
+      result.octNrm,
+      result.morph,
+      sharedIndices,
+      result.colors,
+      result.boxMin,
+      result.boxSize,
+      result.morphScale,
+    );
+
+    const material = createTerrainMaterial({
+      boxMin: result.boxMin,
+      boxSize: result.boxSize,
+      morph: 1,
+      morphScale: result.morphScale,
+      tileOrigin: result.origin,
+      sunDir: this.sunDirScratch,
+      nearColor: this.activeBodyColors.near,
+      midColor: this.activeBodyColors.mid,
+      farColor: this.activeBodyColors.far,
+      bedrockColor: this.activeBodyColors.bedrock,
+      useVertexColors: true,
+    });
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `terrain:${result.id}`;
+    mesh.frustumCulled = true;
+    mesh.visible = false;
+    this.terrainGroup.add(mesh);
+
+    this.tiles.set(result.id, {
+      id: result.id,
+      mesh,
+      material,
+      origin: result.origin,
+      morphScale: result.morphScale,
+    });
+    this.quadtree.markTileReady(result.id, performance.now());
+  }
+
+  private removeTileMesh(id: string): void {
+    const rec = this.tiles.get(id);
+    if (!rec) return;
+    this.terrainGroup.remove(rec.mesh);
+    // Detach shared index buffer so geometry.dispose() does not free the shared cache
+    rec.mesh.geometry.setIndex(null);
+    rec.mesh.geometry.dispose();
+    rec.material.dispose();
+    this.tiles.delete(id);
+  }
+
+  private clearActiveTerrain(): void {
+    this.activeTerrainAbort?.abort();
+    this.activeTerrainAbort = null;
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    if (this.quadtree) {
+      this.quadtree.dispose();
+      this.quadtree = null;
+    }
+    for (const id of Array.from(this.tiles.keys())) {
+      this.removeTileMesh(id);
+    }
+    this.pendingTileIds.clear();
+    this.activeBodyId = null;
+    this.activeBodyRadiusMeters = 0;
+    this.activeHeightmap = undefined;
+    this.activeEcoTiles = null;
+    this.activeHasEcoTiles = false;
+    this.activeMods = [];
+    this.needsModRefresh = false;
+    this.activeBodyColors = null;
+    this.terrainDataReady = false;
+    this.terrainRootTilesReady = false;
+  }
+
+  private resetTerrainIndex(): void {
+    this.terrainIndexAbort?.abort();
+    this.terrainIndexAbort = null;
+    this.terrainIndex = null;
+    this.terrainIndexBaseUrl = null;
+  }
+
+  private ensureTerrainIndexLoaded(): void {
+    const base = this.assetBaseUrl;
+    if (this.terrainIndexBaseUrl === base) return;
+    this.terrainIndexBaseUrl = base;
+    this.terrainIndex = null;
+
+    const abort = new AbortController();
+    this.terrainIndexAbort = abort;
+
+    sharedAssetRequestManager
+      .fetchJson<TerrainPackIndex>(`${base}/terrain/index.json`, {
+        priority: 'low',
+        signal: abort.signal,
+      })
+      .then((index) => {
+        if (abort.signal.aborted || this.terrainIndexAbort !== abort) return;
+        if (index && typeof index === 'object' && index.bodies) {
+          this.terrainIndex = index;
+        }
+      })
+      .catch((err) => {
+        if (!abort.signal.aborted) {
+          console.warn(
+            `[GroundedWorldLayer] Failed to load terrain index (${base}/terrain/index.json):`,
+            err,
+          );
+        }
+        if (this.terrainIndexAbort === abort && abort.signal.aborted) {
+          this.terrainIndexBaseUrl = null;
+        }
+      });
+  }
+
+  private updatePois(
+    cameraOrigin: Float64Vec3,
+    worldScale: number,
+    celestialLayer: CelestialLayer,
+    selectedKind: 'body' | 'poi' | 'pilot' | null,
+    selectedId: string | null,
+    poisVisible: boolean,
+  ): void {
+    if (!poisVisible || this.catalogPois.length === 0) {
+      this.poiSunLight.visible = false;
+      for (const rec of this.managedPois.values()) {
+        if (rec.holder) rec.holder.visible = false;
+      }
+      return;
+    }
+
+    let anyReadyVisible = false;
+    const seenIds = new Set<string>();
+    const activePreset = this.getActivePreset();
+
+    for (const poi of celestialLayer.getAllPois()) {
+      const entry = this.getCachedCatalogPoiMatch(poi.data);
+      if (!entry) continue;
+
+      seenIds.add(poi.data.id);
+      const isSelected = selectedKind === 'poi' && selectedId === poi.data.id;
+      const distMeters = Math.hypot(
+        poi.worldPos.x - cameraOrigin.x,
+        poi.worldPos.y - cameraOrigin.y,
+        poi.worldPos.z - cameraOrigin.z,
+      );
+
+      let rec = this.managedPois.get(poi.data.id);
+      if (
+        shouldStreamDetailedPoi(
+          distMeters,
+          isSelected,
+          DEFAULT_POI_STREAM_RADIUS_METERS,
+          MAX_DETAILED_POI_RENDER_RADIUS_METERS,
+        )
+      ) {
+        if (!rec) {
+          rec = this.startLoadingPoi(poi.data.id, entry, activePreset, distMeters);
+        } else if (
+          rec.presetId !== activePreset.id &&
+          rec.reloadingPresetId !== activePreset.id
+        ) {
+          this.reloadPoiForPreset(rec, activePreset, distMeters);
+        }
+      } else if (rec && distMeters > POI_EVICT_RADIUS_METERS) {
+        this.disposeManagedPoi(poi.data.id);
+        continue;
+      }
+
+      if (!rec || rec.state !== 'ready' || !rec.holder) continue;
+
+      if (distMeters > MAX_DETAILED_POI_RENDER_RADIUS_METERS) {
+        rec.holder.visible = false;
+        continue;
+      }
+
+      rec.holder.visible = true;
+      anyReadyVisible = true;
+
+      let targetPos = poi.worldPos;
+      if (
+        poi.parentBody &&
+        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+      ) {
+        const cache = rec.cachedPlacement;
+        const cacheValid =
+          cache !== null &&
+          cache.bodyId === this.activeBodyId &&
+          cache.heightmap === this.activeHeightmap &&
+          cache.mods === this.activeMods &&
+          cache.poiX === poi.worldPos.x &&
+          cache.poiY === poi.worldPos.y &&
+          cache.poiZ === poi.worldPos.z;
+        let usingManifestFrame: boolean;
+        if (cacheValid) {
+          targetPos = cache.targetWorldPos;
+          rec.surfaceNormal.copy(cache.surfaceNormal);
+          rec.holder.quaternion.copy(cache.quaternion);
+          usingManifestFrame = cache.usingManifestFrame;
+        } else {
+          const basePlacement = computeSurfacePlacement(
+            poi.worldPos,
+            poi.parentBody.worldPos,
+            poi.parentBody.data.radiusMeters,
+          );
+          const manifestQuat = rec.result?.manifest.rotationQuat;
+          usingManifestFrame = Boolean(
+            manifestQuat &&
+            shouldUseManifestRotationQuat(manifestQuat, basePlacement.radialDir),
+          );
+          const hasEcoTiles =
+            this.activeBodyId === poi.parentBody.data.id && this.activeHasEcoTiles;
+          const manifestOrigin = rec.result?.manifest.origin;
+          const groundOffsetMeters =
+            usingManifestFrame && hasEcoTiles && manifestOrigin
+              ? Math.hypot(manifestOrigin.x, manifestOrigin.y, manifestOrigin.z) -
+                basePlacement.distanceFromCenterMeters
+              : this.activeBodyId === poi.parentBody.data.id && this.activeHeightmap
+                ? sampleModifiedTerrainHeightAtDir(
+                    this.activeHeightmap,
+                    [
+                      basePlacement.radialDir.x,
+                      basePlacement.radialDir.y,
+                      basePlacement.radialDir.z,
+                    ],
+                    poi.parentBody.data.radiusMeters,
+                    this.activeHemi,
+                    this.activeMods,
+                    this.activeSplat,
+                    this.activeRandomOffset,
+                    this.activeEcoTiles,
+                    this.activeEcoParams,
+                  )
+                : 0;
+          const placement =
+            groundOffsetMeters !== 0
+              ? computeSurfacePlacement(
+                  poi.worldPos,
+                  poi.parentBody.worldPos,
+                  poi.parentBody.data.radiusMeters,
+                  groundOffsetMeters,
+                )
+              : basePlacement;
+          targetPos = placement.surfacePos;
+          rec.surfaceNormal.set(
+            placement.radialDir.x,
+            placement.radialDir.y,
+            placement.radialDir.z,
+          );
+          if (usingManifestFrame && manifestQuat) {
+            rec.holder.quaternion.set(
+              manifestQuat[0],
+              manifestQuat[1],
+              manifestQuat[2],
+              manifestQuat[3],
+            );
+          } else {
+            rec.holder.quaternion.setFromUnitVectors(Y_UP, rec.surfaceNormal);
+          }
+          rec.cachedPlacement = {
+            bodyId: this.activeBodyId,
+            heightmap: this.activeHeightmap,
+            mods: this.activeMods,
+            poiX: poi.worldPos.x,
+            poiY: poi.worldPos.y,
+            poiZ: poi.worldPos.z,
+            targetWorldPos: targetPos,
+            surfaceNormal: rec.surfaceNormal.clone(),
+            quaternion: rec.holder.quaternion.clone(),
+            usingManifestFrame,
+          };
+        }
+
+        // Preserve shared rigid parent-frame alignment for multi-module POIs whose
+        // manifest rotationQuat matches the body normal; only shift modules independently
+        // when using a fallback frame or single-module outpost.
+        const preserveRigidFrame =
+          usingManifestFrame && (rec.result?.manifest.modules?.length ?? 0) > 1;
+        if (
+          !preserveRigidFrame &&
+          this.activeBodyId === poi.parentBody.data.id &&
+          this.activeHeightmap &&
+          rec.groundedBodyId !== this.activeBodyId &&
+          rec.result
+        ) {
+          this.groundPoiModulesToTerrain(
+            rec,
+            targetPos,
+            poi.parentBody.worldPos,
+            poi.parentBody.data.radiusMeters,
+          );
+          rec.groundedBodyId = this.activeBodyId;
+        }
+      } else {
+        rec.holder.quaternion.identity();
+      }
+      rec.targetWorldPos = targetPos;
+
+      rec.holder.position.set(
+        (targetPos.x - cameraOrigin.x) * worldScale,
+        (targetPos.y - cameraOrigin.y) * worldScale,
+        (targetPos.z - cameraOrigin.z) * worldScale,
+      );
+      rec.holder.scale.setScalar(worldScale);
+
+      if (anyReadyVisible) {
+        const sx = this.starWorldPos.x - targetPos.x;
+        const sy = this.starWorldPos.y - targetPos.y;
+        const sz = this.starWorldPos.z - targetPos.z;
+        const sLen = Math.hypot(sx, sy, sz) || 1;
+        this.poiSunLight.position.set(sx / sLen, sy / sLen, sz / sLen);
+      }
+    }
+
+    // Remove POIs from previous systems
+    for (const poiId of Array.from(this.managedPois.keys())) {
+      if (!seenIds.has(poiId)) {
+        this.disposeManagedPoi(poiId);
+      }
+    }
+
+    this.poiSunLight.visible = anyReadyVisible;
+  }
+
+  private groundPoiModulesToTerrain(
+    rec: ManagedPoiRecord,
+    poiSurfacePos: Float64Vec3,
+    bodyWorldPos: Float64Vec3,
+    bodyRadiusMeters: number,
+  ): void {
+    if (!rec.holder || !rec.result || !this.activeHeightmap) return;
+    const rootGroup = rec.result.group;
+    const q = rec.holder.quaternion;
+    const relOriginX = poiSurfacePos.x - bodyWorldPos.x;
+    const relOriginY = poiSurfacePos.y - bodyWorldPos.y;
+    const relOriginZ = poiSurfacePos.z - bodyWorldPos.z;
+    const tmpBox = new THREE.Box3();
+    const tmpWorld = new THREE.Vector3();
+
+    for (const child of rootGroup.children) {
+      if (child.userData.__orbTerrainMesh) continue;
+
+      let basePos = child.userData.__orbBasePos as THREE.Vector3 | undefined;
+      if (!basePos) {
+        basePos = child.position.clone();
+        child.userData.__orbBasePos = basePos;
+      }
+      child.position.copy(basePos);
+      child.updateMatrixWorld(true);
+
+      let pivotAboveBottom = child.userData.__orbPivotAboveBottom as number | undefined;
+      if (pivotAboveBottom === undefined) {
+        const savedParent = child.parent;
+        if (savedParent) {
+          // Compute local-space bottom relative to rootGroup (identity transform)
+          const savedQuat = rec.holder.quaternion.clone();
+          const savedPos = rec.holder.position.clone();
+          const savedScale = rec.holder.scale.clone();
+          rec.holder.quaternion.identity();
+          rec.holder.position.set(0, 0, 0);
+          rec.holder.scale.setScalar(1);
+          child.updateMatrixWorld(true);
+          tmpBox.setFromObject(child);
+          rec.holder.quaternion.copy(savedQuat);
+          rec.holder.position.copy(savedPos);
+          rec.holder.scale.copy(savedScale);
+          pivotAboveBottom = tmpBox.isEmpty() ? 0 : child.position.y - tmpBox.min.y;
+        } else {
+          pivotAboveBottom = 0;
+        }
+        child.userData.__orbPivotAboveBottom = pivotAboveBottom;
+      }
+
+      tmpWorld.copy(basePos).applyQuaternion(q);
+      const px = relOriginX + tmpWorld.x;
+      const py = relOriginY + tmpWorld.y;
+      const pz = relOriginZ + tmpWorld.z;
+      const dist = Math.hypot(px, py, pz) || 1;
+      const modTerrainH = sampleModifiedTerrainHeightAtDir(
+        this.activeHeightmap,
+        [px / dist, py / dist, pz / dist],
+        bodyRadiusMeters,
+        this.activeHemi,
+        this.activeMods,
+        this.activeSplat,
+        this.activeRandomOffset,
+        this.activeEcoTiles,
+        this.activeEcoParams,
+      );
+      const shift = computeModuleGroundShiftMeters(
+        dist,
+        bodyRadiusMeters,
+        modTerrainH,
+        pivotAboveBottom,
+      );
+      child.position.y = basePos.y + shift;
+      child.updateMatrixWorld(true);
+    }
+  }
+
+  private buildPoiLoadOptions(preset: QualityPreset, distMeters: number) {
+    return {
+      poiLodBias: preset.poiLodBias,
+      cameraDistanceMeters: distMeters,
+      disallowFullLod: preset.id === 'low',
+    };
+  }
+
+  private startLoadingPoi(
+    poiId: string,
+    entry: CatalogPoiEntry,
+    preset: QualityPreset,
+    distMeters: number,
+  ): ManagedPoiRecord {
+    const abortController = new AbortController();
+    const transitAbort = new AbortController();
+    const rec: ManagedPoiRecord = {
+      poiId,
+      catalogEntry: entry,
+      presetId: preset.id,
+      state: 'loading',
+      abortController,
+      result: null,
+      holder: null,
+      transitGroup: null,
+      transitAbort,
+      surfaceNormal: new THREE.Vector3(0, 1, 0),
+      targetWorldPos: null,
+      groundedBodyId: null,
+      reloadingPresetId: null,
+      cachedPlacement: null,
+    };
+    this.managedPois.set(poiId, rec);
+
+    const transitUrl = resolvePoiTransitUrl(this.assetBaseUrl, entry.path);
+    sharedAssetRequestManager
+      .fetchJson<unknown>(transitUrl, {
+        priority: 'low',
+        signal: transitAbort.signal,
+      })
+      .then((raw) => {
+        if (transitAbort.signal.aborted || this.managedPois.get(poiId) !== rec) return;
+        if (!isValidPoiTransitData(raw)) return;
+        const transitGroup = buildPoiTransitGroup(raw);
+        rec.transitGroup = transitGroup;
+        if (rec.holder) {
+          rec.holder.add(transitGroup);
+        }
+      })
+      .catch(() => {
+        // Optional transit overlay; ignore missing (404) or aborted requests.
+      });
+
+    this.poiLoader
+      .loadFromHttp(
+        entry.id,
+        this.assetBaseUrl,
+        entry.path,
+        abortController.signal,
+        this.buildPoiLoadOptions(preset, distMeters),
+      )
+      .then((loaded) => {
+        if (
+          abortController.signal.aborted ||
+          this.managedPois.get(poiId) !== rec
+        ) {
+          disposeObjectSubtree(loaded.group);
+          return;
+        }
+        const holder = new THREE.Group();
+        holder.name = `grounded-poi:${poiId}`;
+        holder.add(loaded.group);
+        if (rec.transitGroup) {
+          holder.add(rec.transitGroup);
+        }
+        this.poisGroup.add(holder);
+        rec.result = loaded;
+        rec.holder = holder;
+        rec.state = 'ready';
+      })
+      .catch(() => {
+        if (this.managedPois.get(poiId) === rec) {
+          rec.state = 'error';
+        }
+      });
+
+    return rec;
+  }
+
+  private reloadPoiForPreset(
+    rec: ManagedPoiRecord,
+    preset: QualityPreset,
+    distMeters: number,
+  ): void {
+    rec.abortController.abort();
+    const abortController = new AbortController();
+    rec.abortController = abortController;
+    rec.reloadingPresetId = preset.id;
+
+    this.poiLoader
+      .loadFromHttp(
+        rec.catalogEntry.id,
+        this.assetBaseUrl,
+        rec.catalogEntry.path,
+        abortController.signal,
+        this.buildPoiLoadOptions(preset, distMeters),
+      )
+      .then((loaded) => {
+        if (
+          abortController.signal.aborted ||
+          this.managedPois.get(rec.poiId) !== rec ||
+          rec.abortController !== abortController
+        ) {
+          disposeObjectSubtree(loaded.group);
+          return;
+        }
+        const oldHolder = rec.holder;
+        const holder = new THREE.Group();
+        holder.name = `grounded-poi:${rec.poiId}`;
+        holder.add(loaded.group);
+        if (rec.transitGroup) {
+          holder.add(rec.transitGroup);
+        }
+        if (oldHolder) {
+          holder.position.copy(oldHolder.position);
+          holder.quaternion.copy(oldHolder.quaternion);
+          holder.scale.copy(oldHolder.scale);
+          holder.visible = oldHolder.visible;
+          this.poisGroup.remove(oldHolder);
+          disposeObjectSubtree(oldHolder);
+        }
+        this.poisGroup.add(holder);
+        rec.result = loaded;
+        rec.holder = holder;
+        rec.presetId = preset.id;
+        rec.reloadingPresetId = null;
+        rec.groundedBodyId = null;
+        rec.cachedPlacement = null;
+        rec.state = 'ready';
+        this.evictUnusedPoiModules();
+      })
+      .catch(() => {
+        if (
+          this.managedPois.get(rec.poiId) === rec &&
+          rec.abortController === abortController
+        ) {
+          rec.reloadingPresetId = null;
+        }
+      });
+  }
+
+  private evictUnusedPoiModules(): void {
+    const keepUrls = new Set<string>();
+    for (const rec of this.managedPois.values()) {
+      if (rec.state === 'loading' || rec.reloadingPresetId !== null) {
+        return;
+      }
+      if (rec.result?.moduleUrls) {
+        for (const url of rec.result.moduleUrls) {
+          keepUrls.add(url);
+        }
+      }
+    }
+    this.poiLoader.evictUnusedModules(keepUrls);
+  }
+
+  private disposeManagedPoi(poiId: string, evictCache = true): void {
+    const rec = this.managedPois.get(poiId);
+    if (!rec) return;
+    rec.abortController.abort();
+    rec.transitAbort?.abort();
+    rec.transitAbort = null;
+    if (rec.holder) {
+      this.poisGroup.remove(rec.holder);
+      disposeObjectSubtree(rec.holder);
+      rec.holder = null;
+      rec.transitGroup = null;
+    } else if (rec.transitGroup) {
+      disposeObjectSubtree(rec.transitGroup);
+      rec.transitGroup = null;
+    }
+    this.managedPois.delete(poiId);
+    if (evictCache) {
+      this.evictUnusedPoiModules();
+    }
+  }
+
+  private clearPois(): void {
+    for (const poiId of Array.from(this.managedPois.keys())) {
+      this.disposeManagedPoi(poiId, false);
+    }
+    this.poiLoader.clearCache();
+    this.poiSunLight.visible = false;
+  }
+
+  public dispose(): void {
+    this.resetTerrainIndex();
+    this.clearActiveTerrain();
+    this.clearPois();
+    this.poiLoader.clearCache();
+  }
+}
