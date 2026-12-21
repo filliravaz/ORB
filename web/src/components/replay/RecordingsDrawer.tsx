@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Circle,
@@ -42,16 +42,44 @@ function RecordingsDrawerContent() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const drawerRef = useRef<HTMLElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const prevFocused = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+    return () => {
+      prevFocused?.focus();
+    };
+  }, []);
+
   // Refresh session list whenever drawer mounts
   useEffect(() => {
     void fetchSessions();
   }, [fetchSessions]);
 
-  // Keep Escape shortcut to close drawer
+  // Keep Escape shortcut and Tab focus trap inside drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDrawerOpen(false);
+        return;
+      }
+      if (e.key !== 'Tab' || !drawerRef.current) return;
+      const focusable = Array.from(
+        drawerRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -101,27 +129,31 @@ function RecordingsDrawerContent() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-[#0f0f10]/70"
       onClick={() => setDrawerOpen(false)}
       role="dialog"
       aria-modal="true"
-      aria-label="Recordings and Replay"
+      aria-labelledby="recordings-drawer-title"
     >
       <aside
-        className="w-full max-w-md h-full glass-panel-elevated border-y-0 border-r-0 border-l border-sky-400/30 flex flex-col overflow-hidden shadow-2xl"
+        ref={drawerRef}
+        className="w-full max-w-md h-full bg-[#141415] border-l border-white/[0.08] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-sky-400/20 bg-slate-950/60">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-1.5 rounded-lg bg-sky-500/15 border border-sky-400/30 text-sky-300">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-white/[0.08] bg-[#141415]">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="p-2 rounded-md bg-[#19191b] border border-white/[0.08] text-[#a1a1a6]">
               <Disc className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-100 truncate">
-                Recordings &amp; Replay
+              <h2
+                id="recordings-drawer-title"
+                className="text-sm font-medium text-[#ededed] truncate"
+              >
+                Recordings &amp; replay
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-[#85858b]">
                 Capture fleet telemetry and scrub past operations
               </p>
             </div>
@@ -133,17 +165,18 @@ function RecordingsDrawerContent() {
               onClick={() => void fetchSessions()}
               disabled={loadingSessions}
               title="Refresh recordings"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-sky-200 hover:bg-slate-800/70 transition-colors disabled:opacity-50 cursor-pointer"
+              className="p-2 rounded-md text-[#85858b] hover:text-[#ededed] hover:bg-[#232325] transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
                 className={`w-4 h-4 ${loadingSessions ? 'animate-spin' : ''}`}
               />
             </button>
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label="Close recordings drawer"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors cursor-pointer"
+              className="p-2 rounded-md text-[#85858b] hover:text-[#ededed] hover:bg-[#232325] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -153,7 +186,7 @@ function RecordingsDrawerContent() {
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {error && (
-            <div className="flex items-start justify-between gap-2 rounded-lg bg-red-500/10 border border-red-500/35 px-3 py-2.5 text-xs text-red-200">
+            <div className="flex items-start justify-between gap-2 rounded-md bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-200">
               <div className="flex items-start gap-2 min-w-0">
                 <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <span className="leading-snug">{error}</span>
@@ -171,38 +204,38 @@ function RecordingsDrawerContent() {
 
           {/* Live Recording Control */}
           <section className="space-y-2">
-            <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-              Live Recording Control
+            <div className="text-xs font-medium text-[#a1a1a6]">
+              Live recording
             </div>
 
             {activeRecording ? (
-              <div className="rounded-lg bg-red-500/10 border border-red-500/40 p-3.5 space-y-3">
+              <div className="rounded-md bg-red-500/10 border border-red-500/30 p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
-                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/45 text-[10px] font-bold uppercase tracking-wider text-red-200 mono-telemetry">
-                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.9)]" />
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-red-500/15 border border-red-500/30 text-[11px] font-medium text-red-200 mono-telemetry">
+                      <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                       REC
                     </div>
-                    <div className="text-sm font-semibold text-slate-100 truncate">
+                    <div className="text-sm font-medium text-[#ededed] truncate">
                       {activeRecording.name || 'Active Operation'}
                     </div>
                   </div>
-                  <div className="mono-telemetry text-xs font-semibold text-red-200 shrink-0">
+                  <div className="mono-telemetry text-xs font-medium text-red-200 shrink-0">
                     {formatDurationMs(activeElapsedMs)}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry text-slate-300">
-                  <div className="rounded bg-slate-950/60 border border-red-500/20 px-2.5 py-1.5">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-500 font-sans">
+                <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry text-[#ededed]">
+                  <div className="rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2">
+                    <div className="text-[11px] text-[#85858b] font-sans">
                       Started
                     </div>
                     <div className="truncate">
                       {formatSessionTimestamp(activeRecording.startedAt)}
                     </div>
                   </div>
-                  <div className="rounded bg-slate-950/60 border border-red-500/20 px-2.5 py-1.5">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-500 font-sans">
+                  <div className="rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2">
+                    <div className="text-[11px] text-[#85858b] font-sans">
                       Telemetry
                     </div>
                     <div>
@@ -223,20 +256,20 @@ function RecordingsDrawerContent() {
                   type="button"
                   onClick={() => void handleStop()}
                   disabled={busyAction === 'stop'}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/50 py-2 px-3 text-xs font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 py-2 px-3 text-xs font-medium text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
-                  {busyAction === 'stop' ? 'Stopping...' : 'Stop Recording'}
+                  {busyAction === 'stop' ? 'Stopping' : 'Stop recording'}
                 </button>
               </div>
             ) : (
               <form
                 onSubmit={handleStart}
-                className="rounded-lg bg-slate-950/60 border border-sky-400/20 p-3.5 space-y-2.5"
+                className="rounded-md bg-[#19191b] border border-white/[0.08] p-4 space-y-3"
               >
                 <label className="block space-y-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Session Name (optional)
+                  <span className="text-[11px] font-medium text-[#a1a1a6]">
+                    Session name (optional)
                   </span>
                   <input
                     type="text"
@@ -244,17 +277,17 @@ function RecordingsDrawerContent() {
                     onChange={(e) => setNameInput(e.target.value)}
                     maxLength={120}
                     placeholder="e.g. Jumptown Op — Bravo Wing"
-                    className="w-full rounded-lg bg-slate-900/90 border border-slate-700/80 focus:border-sky-400/60 focus:outline-none px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                    className="w-full rounded-md bg-[#0f0f10] border border-white/[0.08] focus:border-white/[0.16] focus:outline-none px-3 py-2 text-xs text-[#ededed] placeholder:text-[#85858b]"
                   />
                 </label>
 
                 <button
                   type="submit"
                   disabled={busyAction === 'start'}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/45 py-2 px-3 text-xs font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 py-2 px-3 text-xs font-medium text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   <Circle className="w-3 h-3 fill-red-500 text-red-500" />
-                  {busyAction === 'start' ? 'Starting...' : 'Start Recording'}
+                  {busyAction === 'start' ? 'Starting' : 'Start recording'}
                 </button>
               </form>
             )}
@@ -263,21 +296,21 @@ function RecordingsDrawerContent() {
           {/* Recorded Sessions List */}
           <section className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                Recorded Sessions ({sessions.length})
+              <span className="text-xs font-medium text-[#a1a1a6]">
+                Recorded sessions ({sessions.length})
               </span>
               {mode === 'replay' && (
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/40 mono-telemetry">
-                  Replay Active
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-400/25 mono-telemetry">
+                  Replay active
                 </span>
               )}
             </div>
 
             {sessions.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-700/80 py-10 px-4 text-center text-xs text-slate-500">
+              <div className="rounded-md border border-dashed border-white/[0.16] py-8 px-4 text-center text-xs text-[#85858b]">
                 {loadingSessions
-                  ? 'Loading recording archive...'
-                  : 'No recordings yet. Start a live capture above to archive fleet telemetry.'}
+                  ? 'Loading archive'
+                  : 'No recordings yet — start a live capture above to archive fleet telemetry'}
               </div>
             ) : (
               <div className="space-y-2">
@@ -300,88 +333,88 @@ function RecordingsDrawerContent() {
                   return (
                     <div
                       key={session.id}
-                      className={`rounded-lg border p-3 space-y-2.5 transition-colors ${
+                      className={`rounded-md border p-3 space-y-2 transition-colors ${
                         isReplaying
-                          ? 'bg-amber-500/10 border-amber-400/50'
+                          ? 'bg-amber-500/10 border-amber-400/35'
                           : isActive
-                            ? 'bg-red-500/5 border-red-500/35'
-                            : 'bg-slate-950/55 border-slate-800/90 hover:border-sky-400/30'
+                            ? 'bg-red-500/10 border-red-500/30'
+                            : 'bg-[#19191b] border-white/[0.08] hover:border-white/[0.16]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-semibold text-slate-100 truncate">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-medium text-[#ededed] truncate">
                               {session.name || 'Untitled Operation'}
                             </span>
                             {isReplaying && (
-                              <span className="px-1.5 py-px rounded bg-amber-500/20 text-amber-300 border border-amber-400/45 text-[9px] font-bold uppercase mono-telemetry">
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-400/30 text-[11px] font-medium mono-telemetry">
                                 Replaying
                               </span>
                             )}
                             {status === 'recording' && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-px rounded bg-red-500/20 text-red-200 border border-red-500/40 text-[9px] font-bold uppercase mono-telemetry">
-                                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                                Rec
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-red-500/15 text-red-200 border border-red-500/30 text-[11px] font-medium mono-telemetry">
+                                <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                                REC
                               </span>
                             )}
                             {status === 'finalizing' && (
-                              <span className="px-1.5 py-px rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold uppercase mono-telemetry">
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-medium mono-telemetry">
                                 Finalizing
                               </span>
                             )}
                             {status === 'completed' && !isReplaying && (
-                              <span className="px-1.5 py-px rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-bold uppercase mono-telemetry">
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 text-[11px] font-medium mono-telemetry">
                                 Ready
                               </span>
                             )}
                             {status === 'failed' && (
-                              <span className="px-1.5 py-px rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[9px] font-bold uppercase mono-telemetry">
+                              <span className="px-1.5 py-0.5 rounded-md bg-red-500/10 text-red-300 border border-red-500/25 text-[11px] font-medium mono-telemetry">
                                 Failed
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400 mono-telemetry mt-0.5">
+                          <div className="text-[11px] text-[#85858b] mono-telemetry mt-1">
                             {formatSessionTimestamp(session.startedAt)}
                           </div>
                         </div>
 
-                        <span className="mono-telemetry text-[11px] font-semibold text-sky-300 shrink-0 inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-slate-500" />
+                        <span className="mono-telemetry text-[11px] font-medium text-[#a1a1a6] shrink-0 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
                           {formatDurationMs(session.durationMs)}
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] mono-telemetry text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] mono-telemetry text-[#85858b]">
                         <span className="inline-flex items-center gap-1">
-                          <Layers className="w-3 h-3 text-slate-500" />
+                          <Layers className="w-3 h-3" />
                           {session.frameCount.toLocaleString()} events
                         </span>
                         <span className="inline-flex items-center gap-1">
-                          <Users className="w-3 h-3 text-slate-500" />
+                          <Users className="w-3 h-3" />
                           {session.peakPilotCount} peak
                         </span>
                         {session.fileSizeBytes > 0 && (
                           <span className="inline-flex items-center gap-1">
-                            <HardDrive className="w-3 h-3 text-slate-500" />
+                            <HardDrive className="w-3 h-3" />
                             {formatFileSize(session.fileSizeBytes)}
                           </span>
                         )}
                       </div>
 
                       {session.errorMessage && (
-                        <div className="text-[10px] text-red-300/90 leading-snug rounded bg-red-500/10 border border-red-500/25 px-2 py-1">
+                        <div className="text-[11px] text-red-300/90 leading-snug rounded-md bg-red-500/10 border border-red-500/25 px-2 py-1">
                           {session.errorMessage}
                         </div>
                       )}
 
-                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                      <div className="flex items-center justify-end gap-2 pt-1">
                         {confirmingDelete ? (
                           <>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 rounded text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                              className="px-2 py-1 rounded-md text-[11px] text-[#85858b] hover:text-[#ededed] cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -389,11 +422,11 @@ function RecordingsDrawerContent() {
                               type="button"
                               disabled={deleteDisabled}
                               onClick={() => void handleDelete(session.id)}
-                              className="inline-flex items-center gap-1 rounded-md bg-red-500/25 hover:bg-red-500/35 border border-red-500/55 px-2.5 py-1 text-[11px] font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 px-2.5 py-1 text-[11px] font-medium text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                               {busyAction === `delete:${session.id}`
-                                ? 'Deleting...'
+                                ? 'Deleting'
                                 : 'Confirm'}
                             </button>
                           </>
@@ -410,7 +443,7 @@ function RecordingsDrawerContent() {
                                     : 'Delete recording'
                               }
                               onClick={() => setConfirmDeleteId(session.id)}
-                              className="inline-flex items-center gap-1 rounded-md bg-slate-900 hover:bg-red-500/15 border border-slate-700/80 hover:border-red-500/40 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-red-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-[#232325] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-500/35 px-2.5 py-1 text-[11px] font-medium text-[#a1a1a6] hover:text-red-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                               Delete
@@ -427,7 +460,7 @@ function RecordingsDrawerContent() {
                                     : 'No recorded telemetry frames'
                               }
                               onClick={() => handleReplay(session)}
-                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Play className="w-3 h-3 fill-current" />
                               {isReplaying ? 'Restart' : 'Replay'}

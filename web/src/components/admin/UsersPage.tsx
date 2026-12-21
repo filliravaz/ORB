@@ -37,15 +37,34 @@ export function UsersPage() {
     try {
       setUsers(await listUsers());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load users.');
+      setError(err instanceof Error ? err.message : 'Failed to load users');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    listUsers()
+      .then((data) => {
+        if (!cancelled) {
+          setUsers(data);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : 'Failed to load users',
+          );
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleToggleAccess = async (user: AdminUserDto) => {
     setUpdatingId(user.id);
@@ -60,7 +79,7 @@ export function UsersPage() {
       );
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to update access.',
+        err instanceof Error ? err.message : 'Failed to update access',
       );
     } finally {
       setUpdatingId(null);
@@ -70,18 +89,17 @@ export function UsersPage() {
   return (
     <main className="flex-1 min-h-0 overflow-y-auto tactical-grid-bg p-6">
       <div className="max-w-5xl mx-auto space-y-4">
-        <div className="glass-panel rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="glass-panel rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-sky-500/15 border border-sky-400/30 text-sky-300">
-              <Users className="w-5 h-5" />
+            <div className="p-2 rounded-md bg-[#232325] border border-white/[0.08] text-[#a1a1a6]">
+              <Users className="w-4 h-4" strokeWidth={1.5} />
             </div>
             <div>
-              <h1 className="text-base font-bold text-slate-100">
-                Users &amp; Telemetry Access
+              <h1 className="text-base font-semibold text-[#ededed]">
+                Users &amp; telemetry access
               </h1>
-              <p className="text-xs text-slate-400">
-                Members can only create and rotate relay tokens by default.
-                Grant telemetry view access below.
+              <p className="text-xs text-[#a1a1a6]">
+                Members can only create and rotate relay tokens by default
               </p>
             </div>
           </div>
@@ -90,43 +108,43 @@ export function UsersPage() {
             type="button"
             onClick={() => void load()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-sky-400/25 px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#232325] hover:bg-white/[0.08] border border-white/[0.08] hover:border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#ededed] transition-colors disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.5} />
             Refresh
           </button>
         </div>
 
         {error && (
-          <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/35 px-4 py-2.5 text-xs text-red-200">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <div className="flex items-center gap-2 rounded-md bg-red-500/10 border border-red-500/25 px-4 py-2 text-xs text-red-300">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" strokeWidth={1.5} />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="glass-panel rounded-xl overflow-hidden">
+        <div className="glass-panel rounded-lg overflow-hidden">
           {loading && users.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">
-              Loading users…
+            <div className="py-12 text-center text-xs text-[#85858b]">
+              Loading users
             </div>
           ) : users.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
-              No users found in the database.
+            <div className="py-12 text-center text-xs text-[#85858b]">
+              No users found
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-950/70 border-b border-sky-400/15 text-[10px] uppercase tracking-wider text-slate-400">
+                <thead className="bg-[#141415] border-b border-white/[0.08] text-[11px] text-[#85858b]">
                   <tr>
-                    <th className="px-4 py-3 font-semibold">User</th>
-                    <th className="px-4 py-3 font-semibold">Role</th>
-                    <th className="px-4 py-3 font-semibold">Active Tokens</th>
-                    <th className="px-4 py-3 font-semibold">Last Login</th>
-                    <th className="px-4 py-3 font-semibold">Telemetry View</th>
-                    <th className="px-4 py-3 font-semibold text-right">Action</th>
+                    <th className="px-4 py-3 font-medium">User</th>
+                    <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 font-medium">Active tokens</th>
+                    <th className="px-4 py-3 font-medium">Last login</th>
+                    <th className="px-4 py-3 font-medium">Telemetry view</th>
+                    <th className="px-4 py-3 font-medium text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/80">
+                <tbody className="divide-y divide-white/[0.08]">
                   {users.map((u) => {
                     const isAdmin = u.role === 'Admin';
                     const hasAccess = isAdmin || u.canViewTelemetry;
@@ -136,31 +154,31 @@ export function UsersPage() {
                     return (
                       <tr
                         key={u.id}
-                        className="hover:bg-slate-900/45 transition-colors"
+                        className="hover:bg-[#232325]/60 transition-colors"
                       >
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-3">
                             {u.avatarUrl ? (
                               <img
                                 src={u.avatarUrl}
                                 alt={u.callsign}
-                                className="w-7 h-7 rounded-full border border-sky-400/30 object-cover"
+                                className="w-7 h-7 rounded-full border border-white/[0.16] object-cover"
                               />
                             ) : (
-                              <div className="w-7 h-7 rounded-full bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-[11px] font-bold text-sky-300">
+                              <div className="w-7 h-7 rounded-full bg-[#232325] border border-white/[0.16] flex items-center justify-center text-[11px] font-medium text-[#ededed]">
                                 {u.callsign.slice(0, 1).toUpperCase()}
                               </div>
                             )}
                             <div className="min-w-0">
-                              <div className="font-semibold text-slate-100 truncate">
+                              <div className="font-medium text-[#ededed] truncate">
                                 {u.callsign}
                                 {isSelf && (
-                                  <span className="ml-1.5 text-[10px] text-slate-500 font-normal">
+                                  <span className="ml-1.5 text-[11px] text-[#85858b] font-normal">
                                     (you)
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[10px] mono-telemetry text-slate-500">
+                              <div className="text-[11px] mono-telemetry text-[#85858b]">
                                 Joined {formatTimestamp(u.createdAt)}
                               </div>
                             </div>
@@ -169,45 +187,45 @@ export function UsersPage() {
 
                         <td className="px-4 py-3">
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wider ${
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
                               isAdmin
-                                ? 'bg-sky-500/15 text-sky-300 border-sky-400/35'
-                                : 'bg-slate-800/80 text-slate-300 border-slate-700'
+                                ? 'bg-sky-400/10 text-sky-300 border-sky-400/25'
+                                : 'bg-[#232325] text-[#a1a1a6] border-white/[0.08]'
                             }`}
                           >
-                            <ShieldCheck className="w-3 h-3" />
+                            <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
                             {u.role}
                           </span>
                         </td>
 
-                        <td className="px-4 py-3 mono-telemetry text-slate-300">
-                          <span className="inline-flex items-center gap-1">
-                            <KeyRound className="w-3 h-3 text-slate-500" />
+                        <td className="px-4 py-3 mono-telemetry text-[#a1a1a6]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <KeyRound className="w-3.5 h-3.5 text-[#85858b]" strokeWidth={1.5} />
                             {u.activeTokenCount}
                           </span>
                         </td>
 
-                        <td className="px-4 py-3 mono-telemetry text-slate-400">
+                        <td className="px-4 py-3 mono-telemetry text-[#85858b]">
                           {formatTimestamp(u.lastLoginAt)}
                         </td>
 
                         <td className="px-4 py-3">
                           {hasAccess ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[10px] font-semibold uppercase">
-                              <Eye className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 text-[11px] font-medium">
+                              <Eye className="w-3.5 h-3.5" strokeWidth={1.5} />
                               {isAdmin ? 'Admin' : 'Allowed'}
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-700/80 text-[10px] font-semibold uppercase">
-                              <EyeOff className="w-3 h-3" />
-                              Tokens Only
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#141415] text-[#85858b] border border-white/[0.08] text-[11px] font-medium">
+                              <EyeOff className="w-3.5 h-3.5" strokeWidth={1.5} />
+                              Tokens only
                             </span>
                           )}
                         </td>
 
                         <td className="px-4 py-3 text-right">
                           {isAdmin ? (
-                            <span className="text-[11px] text-slate-500">
+                            <span className="text-[11px] text-[#85858b]">
                               Always enabled
                             </span>
                           ) : (
@@ -215,17 +233,17 @@ export function UsersPage() {
                               type="button"
                               disabled={busy}
                               onClick={() => void handleToggleAccess(u)}
-                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
                                 u.canViewTelemetry
-                                  ? 'bg-red-500/10 hover:bg-red-500/20 border-red-500/35 text-red-200'
-                                  : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-200'
+                                  ? 'bg-[#141415] hover:bg-red-500/10 border-white/[0.08] hover:border-red-500/25 text-[#a1a1a6] hover:text-red-400'
+                                  : 'bg-[#232325] hover:bg-emerald-500/10 border-white/[0.16] hover:border-emerald-500/25 text-[#ededed] hover:text-emerald-400'
                               }`}
                             >
                               {busy
-                                ? 'Saving…'
+                                ? 'Saving'
                                 : u.canViewTelemetry
-                                  ? 'Revoke View'
-                                  : 'Allow View'}
+                                  ? 'Revoke view'
+                                  : 'Allow view'}
                             </button>
                           )}
                         </td>

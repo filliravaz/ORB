@@ -128,20 +128,20 @@ export function ReplayScrubberBar() {
 
   const statusDotClass =
     replayWsStatus === 'connected'
-      ? 'bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.85)]'
+      ? 'bg-emerald-400'
       : replayWsStatus === 'connecting'
-        ? 'bg-amber-400 animate-pulse'
+        ? 'bg-amber-400'
         : 'bg-red-500';
 
   return (
     <div
       role="region"
       aria-label="Replay Timeline Controls"
-      className="shrink-0 z-30 border-t border-amber-400/35 bg-slate-950/92 backdrop-blur-md px-3.5 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 shadow-[0_-8px_28px_-12px_rgba(0,0,0,0.85)]"
+      className="shrink-0 z-30 border-t border-white/[0.08] bg-[#141415] px-4 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3"
     >
       {/* Left: REPLAY Badge + Session Name + WS Status Dot */}
-      <div className="flex items-center gap-2.5 min-w-0 shrink-0 max-w-full lg:max-w-[240px]">
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/45 text-[10px] font-bold uppercase tracking-widest mono-telemetry shrink-0">
+      <div className="flex items-center gap-2 min-w-0 shrink-0 max-w-full lg:max-w-[240px]">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-400/30 text-[11px] font-medium mono-telemetry shrink-0">
           <History className="w-3 h-3" />
           Replay
         </span>
@@ -150,7 +150,7 @@ export function ReplayScrubberBar() {
           title={`Replay link: ${replayWsStatus}${error ? ` — ${error}` : ''}`}
         />
         <span
-          className="text-xs font-semibold text-slate-200 truncate"
+          className="text-xs font-medium text-[#ededed] truncate"
           title={selectedSessionName ?? 'Recorded Session'}
         >
           {selectedSessionName ?? 'Recorded Session'}
@@ -158,14 +158,14 @@ export function ReplayScrubberBar() {
       </div>
 
       {/* Center: Play/Pause + Scrubber + Time Readouts */}
-      <div className="flex-1 min-w-[240px] flex items-center gap-2.5">
+      <div className="flex-1 min-w-[240px] flex items-center gap-2">
         <button
           type="button"
           onClick={() => (playing ? sendPause() : sendPlay())}
           disabled={controlsDisabled || safeDuration <= 0}
           title={playing ? 'Pause (Space)' : 'Play (Space)'}
           aria-label={playing ? 'Pause replay' : 'Play replay'}
-          className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
           {playing ? (
             <Pause className="w-4 h-4 fill-current" />
@@ -174,7 +174,7 @@ export function ReplayScrubberBar() {
           )}
         </button>
 
-        <span className="mono-telemetry text-[11px] font-semibold text-amber-200 shrink-0 tabular-nums">
+        <span className="mono-telemetry text-[11px] font-medium text-[#ededed] shrink-0 tabular-nums">
           {formatDurationMs(clampedOffset, forceHours)}
         </span>
 
@@ -217,12 +217,12 @@ export function ReplayScrubberBar() {
             }
           }}
           style={{
-            background: `linear-gradient(to right, #f59e0b 0%, #f59e0b ${progressPct}%, rgba(30, 41, 59, 0.9) ${progressPct}%, rgba(30, 41, 59, 0.9) 100%)`,
+            background: `linear-gradient(to right, #f59e0b 0%, #f59e0b ${progressPct}%, rgba(255, 255, 255, 0.08) ${progressPct}%, rgba(255, 255, 255, 0.08) 100%)`,
           }}
           className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer accent-amber-400 disabled:opacity-40 disabled:cursor-not-allowed"
         />
 
-        <span className="mono-telemetry text-[11px] text-slate-400 shrink-0 tabular-nums">
+        <span className="mono-telemetry text-[11px] text-[#85858b] shrink-0 tabular-nums">
           {formatDurationMs(safeDuration, forceHours)}
         </span>
       </div>
@@ -230,7 +230,7 @@ export function ReplayScrubberBar() {
       {/* Right: Speed Pills + Exit to Live */}
       <div className="flex items-center gap-2 shrink-0 flex-wrap">
         <div
-          className="flex items-center p-0.5 rounded-lg bg-slate-900/90 border border-slate-700/80"
+          className="flex items-center p-0.5 rounded-md bg-[#19191b] border border-white/[0.08]"
           role="group"
           aria-label="Playback speed"
         >
@@ -242,10 +242,10 @@ export function ReplayScrubberBar() {
                 type="button"
                 onClick={() => setSpeed(opt)}
                 disabled={controlsDisabled}
-                className={`px-2 py-1 rounded text-[10px] font-semibold mono-telemetry transition-colors disabled:opacity-40 cursor-pointer ${
+                className={`px-2 py-1 rounded-md text-[11px] font-medium mono-telemetry transition-colors disabled:opacity-40 cursor-pointer ${
                   active
-                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    ? 'bg-[#232325] text-[#ededed] border border-white/[0.16]'
+                    : 'text-[#85858b] hover:text-[#ededed] border border-transparent'
                 }`}
               >
                 {opt}x
@@ -257,10 +257,10 @@ export function ReplayScrubberBar() {
         <button
           type="button"
           onClick={exitReplay}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors cursor-pointer"
         >
           <Radio className="w-3.5 h-3.5" />
-          <span>Exit to Live</span>
+          <span>Exit to live</span>
         </button>
       </div>
     </div>

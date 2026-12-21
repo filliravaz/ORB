@@ -103,3 +103,232 @@ export function formatRelativeTime(tsMs: number): string {
     minute: '2-digit',
   });
 }
+
+export function normalizeHeading(deg: number | undefined | null): number | null {
+  if (typeof deg !== 'number' || Number.isNaN(deg)) return null;
+  return ((deg % 360) + 360) % 360;
+}
+
+const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+export function formatHeading(deg: number | undefined | null): string {
+  const norm = normalizeHeading(deg);
+  if (norm === null) return '—';
+  const idx = Math.round(norm / 45) % 8;
+  return `${Math.round(norm).toString().padStart(3, '0')}° ${CARDINALS[idx]}`;
+}
+
+export function shieldFaceStroke(pct: number): string {
+  if (pct <= 0) return '#475569';
+  if (pct <= 25) return '#ef4444';
+  if (pct <= 55) return '#f59e0b';
+  return '#38bdf8';
+}
+
+export function integrityColor(pct: number, nominalHex = '#10b981'): string {
+  if (pct <= 25) return '#ef4444';
+  if (pct <= 55) return '#f59e0b';
+  return nominalHex;
+}
+
+export function integrityBarClass(pct: number, nominalClass = 'bg-emerald-400'): string {
+  if (pct <= 25) return 'bg-red-500';
+  if (pct <= 55) return 'bg-amber-400';
+  return nominalClass;
+}
+
+export function limbSvgStyle(severity: LimbSeverity): {
+  fill: string;
+  stroke: string;
+  label: string;
+  textClass: string;
+} {
+  switch (severity) {
+    case 'severe':
+      return {
+        fill: 'rgba(239, 68, 68, 0.45)',
+        stroke: '#f87171',
+        label: 'T1',
+        textClass: 'text-red-300',
+      };
+    case 'moderate':
+      return {
+        fill: 'rgba(245, 158, 11, 0.42)',
+        stroke: '#fbbf24',
+        label: 'T2',
+        textClass: 'text-amber-300',
+      };
+    case 'minor':
+      return {
+        fill: 'rgba(234, 179, 8, 0.35)',
+        stroke: '#facc15',
+        label: 'T3',
+        textClass: 'text-yellow-200',
+      };
+    default:
+      return {
+        fill: 'rgba(16, 185, 129, 0.16)',
+        stroke: 'rgba(52, 211, 153, 0.6)',
+        label: 'OK',
+        textClass: 'text-emerald-300/80',
+      };
+  }
+}
+
+export function ammoLevelMeta(raw: string | undefined | null): {
+  pct: number;
+  label: string;
+  textClass: string;
+  barClass: string;
+} {
+  const v = (raw || '').trim().toLowerCase();
+  if (!v) {
+    return { pct: 0, label: '—', textClass: 'text-slate-400', barClass: 'bg-slate-700' };
+  }
+  if (v.includes('empty') || v.includes('none') || v === '0') {
+    return { pct: 0, label: raw || 'EMPTY', textClass: 'text-red-300', barClass: 'bg-red-500' };
+  }
+  if (v.includes('bingo')) {
+    return { pct: 12, label: raw || 'BINGO', textClass: 'text-red-300', barClass: 'bg-red-500' };
+  }
+  if (v.includes('low')) {
+    return { pct: 30, label: raw || 'LOW', textClass: 'text-amber-300', barClass: 'bg-amber-400' };
+  }
+  if (v.includes('medium') || v.includes('med') || v.includes('half')) {
+    return { pct: 55, label: raw || 'MED', textClass: 'text-sky-300', barClass: 'bg-sky-400' };
+  }
+  if (v.includes('high')) {
+    return { pct: 80, label: raw || 'HIGH', textClass: 'text-emerald-300', barClass: 'bg-emerald-400' };
+  }
+  if (v.includes('full')) {
+    return { pct: 100, label: raw || 'FULL', textClass: 'text-emerald-300', barClass: 'bg-emerald-400' };
+  }
+  const numeric = Number.parseFloat(v.replace('%', ''));
+  if (!Number.isNaN(numeric)) {
+    const pct = clampPercent(numeric);
+    return {
+      pct,
+      label: `${Math.round(pct)}%`,
+      textClass: pct <= 25 ? 'text-red-300' : pct <= 55 ? 'text-amber-300' : 'text-emerald-300',
+      barClass: pct <= 25 ? 'bg-red-500' : pct <= 55 ? 'bg-amber-400' : 'bg-emerald-400',
+    };
+  }
+  return { pct: 50, label: raw || '—', textClass: 'text-slate-300', barClass: 'bg-sky-400' };
+}
+
+export function pilotHasThreat(pilot: PilotState): boolean {
+  const ann = pilot.status?.annunciators;
+  if (!ann) return false;
+  return Boolean(
+    ann.missileIncoming ||
+      ann.missileLock ||
+      ann.radarLock ||
+      isAnnunciatorActive(ann.hit) !== 'none' ||
+      isAnnunciatorActive(ann.prox) !== 'none',
+  );
+}
+
+export function pilotHasInjury(pilot: PilotState): boolean {
+  const actor = pilot.status?.actorHealth;
+  if (!actor) return false;
+  const limbs = [
+    actor.head,
+    actor.torso,
+    actor.leftArm,
+    actor.rightArm,
+    actor.leftLeg,
+    actor.rightLeg,
+  ];
+  return limbs.some((l) => classifyLimbSeverity(l) !== 'none');
+}
+
+export function pilotSeverityScore(pilot: PilotState): number {
+  let score = 0;
+  const ann = pilot.status?.annunciators;
+  if (ann?.missileIncoming) score += 1000;
+  if (ann?.missileLock) score += 500;
+  if (isAnnunciatorActive(ann?.hit) === 'major') score += 350;
+  if (ann?.radarLock) score += 200;
+
+  const hull = pilot.status?.shipHealth?.hull;
+  if (typeof hull === 'number') score += Math.max(0, 100 - clampPercent(hull)) * 2;
+
+  const hp = pilot.status?.actorHealth?.health;
+  if (typeof hp === 'number') score += Math.max(0, 100 - clampPercent(hp)) * 2;
+
+  if (pilotHasInjury(pilot)) score += 100;
+  score += (pilot.status?.crimeStat ?? 0) * 25;
+  return score;
+}
+
+export interface FleetSummaryMetrics {
+  total: number;
+  landed: number;
+  inflight: number;
+  crimestat: number;
+  critical: number;
+  threats: number;
+  qtSpooled: number;
+  avgHull: number | null;
+  avgShield: number | null;
+  avgHydrogen: number | null;
+  avgQuantum: number | null;
+  avgActorHp: number | null;
+}
+
+function average(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sum = values.reduce((acc, v) => acc + v, 0);
+  return sum / values.length;
+}
+
+export function computeFleetSummary(pilots: PilotState[]): FleetSummaryMetrics {
+  const hulls: number[] = [];
+  const shields: number[] = [];
+  const hydrogens: number[] = [];
+  const quantums: number[] = [];
+  const actorHps: number[] = [];
+
+  let landed = 0;
+  let inflight = 0;
+  let crimestat = 0;
+  let critical = 0;
+  let threats = 0;
+  let qtSpooled = 0;
+
+  for (const p of pilots) {
+    if (p.position?.isLanded === true) landed += 1;
+    else if (p.position?.isLanded === false) inflight += 1;
+
+    if ((p.status?.crimeStat ?? 0) > 0) crimestat += 1;
+    if (isCriticalPilot(p)) critical += 1;
+    if (pilotHasThreat(p)) threats += 1;
+    if (p.status?.qdrvSpooled) qtSpooled += 1;
+
+    const ship = p.status?.shipHealth;
+    if (typeof ship?.hull === 'number') hulls.push(clampPercent(ship.hull));
+    if (typeof ship?.shieldLevel === 'number') shields.push(clampPercent(ship.shieldLevel));
+
+    const fuel = p.status?.fuel;
+    if (typeof fuel?.hydrogen === 'number') hydrogens.push(clampPercent(fuel.hydrogen));
+    if (typeof fuel?.quantum === 'number') quantums.push(clampPercent(fuel.quantum));
+
+    const hp = p.status?.actorHealth?.health;
+    if (typeof hp === 'number') actorHps.push(clampPercent(hp));
+  }
+
+  return {
+    total: pilots.length,
+    landed,
+    inflight,
+    crimestat,
+    critical,
+    threats,
+    qtSpooled,
+    avgHull: average(hulls),
+    avgShield: average(shields),
+    avgHydrogen: average(hydrogens),
+    avgQuantum: average(quantums),
+    avgActorHp: average(actorHps),
+  };
+}
