@@ -1,3 +1,4 @@
+import { sharedAssetRequestManager } from '../map/shared/AssetRequestManager';
 import type { MapAssetCatalog } from '../types/assets';
 
 export interface RuntimeConfig {
@@ -39,11 +40,10 @@ export async function fetchAssetCatalog(
 ): Promise<MapAssetCatalog | null> {
   const base = mapAssetsUrl.replace(/\/+$/, '');
   try {
-    const res = await fetch(`${base}/catalog.json`, { cache: 'no-cache' });
-    if (res.status === 404 || !res.ok) {
-      return null;
-    }
-    const data = (await res.json()) as MapAssetCatalog;
+    const data = await sharedAssetRequestManager.fetchJson<MapAssetCatalog>(
+      `${base}/catalog.json`,
+      { cache: 'no-cache', useMemoryCache: false, priority: 'high' },
+    );
     if (!data || !Array.isArray(data.systems)) {
       return null;
     }

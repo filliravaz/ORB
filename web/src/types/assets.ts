@@ -25,6 +25,7 @@ export interface MapAssetCatalog {
   version: string;
   generatedAt?: string;
   gameVersion?: string;
+  tiers?: string[];
   systems: CatalogSystemEntry[];
   pois: CatalogPoiEntry[];
 }
@@ -65,6 +66,16 @@ export interface UniverseSystemData {
   pois?: PoiSummaryData[];
 }
 
+export interface PoiModuleLodPaths {
+  far?: string;
+  mid?: string;
+  full?: string;
+}
+
+export type BoundingSphereData =
+  | { center: [number, number, number]; radius: number }
+  | [number, number, number, number];
+
 export interface PoiModuleInstance {
   id: string;
   assetPath: string;
@@ -73,7 +84,61 @@ export interface PoiModuleInstance {
   rotationEuler?: [number, number, number];
   scale?: [number, number, number] | number;
   lod?: 'holo' | 'low-res' | 'standard' | string;
+  lodPaths?: PoiModuleLodPaths;
+  boundingSphere?: BoundingSphereData;
   category?: string;
+}
+
+export interface TerrainOceanConfig {
+  level: number;
+  frozen?: boolean;
+  color?: string | [number, number, number] | [number, number, number, number];
+  shoreColor?: string | [number, number, number] | [number, number, number, number];
+  shoreFalloff?: number;
+  fog?: number | [number, number, number] | Record<string, unknown>;
+}
+
+export interface TerrainBodyEntry {
+  radius: number;
+  k0: number;
+  hemi?: boolean;
+  ocean?: TerrainOceanConfig;
+  json: string;
+  bin: string;
+  ecoBytes?: number;
+}
+
+export interface TerrainPackIndex {
+  bodies: Record<string, TerrainBodyEntry>;
+  ecos?: Record<string, string | Record<string, unknown>>;
+  gtex?: Record<string, string | Record<string, unknown>>;
+}
+
+export interface PlanetAtmoScatterLayer {
+  heightScale: number;
+  beta: number | [number, number, number];
+  g?: number;
+}
+
+export interface PlanetAtmoAbsorptionLayer {
+  layerHeight: number;
+  layerThickness: number;
+  beta: number | [number, number, number];
+}
+
+export interface PlanetAtmoEntry {
+  atmoHeightKm: number;
+  rayleigh: PlanetAtmoScatterLayer;
+  mie: PlanetAtmoScatterLayer;
+  absorption?: PlanetAtmoAbsorptionLayer;
+  sunDisc?: number | boolean | Record<string, unknown>;
+  nightSky?: number | [number, number, number] | Record<string, unknown>;
+  sunLin?: number | [number, number, number];
+  radiusKm?: number;
+}
+
+export interface PlanetAtmoConfig {
+  bodies: Record<string, PlanetAtmoEntry>;
 }
 
 export interface PoiManifest {
@@ -82,6 +147,7 @@ export interface PoiManifest {
   systemId: string;
   referenceFrame?: string;
   origin: AssetVec3;
+  rotationQuat?: [number, number, number, number];
   boundingRadiusMeters: number;
   bounds?: {
     min: [number, number, number];
@@ -92,5 +158,6 @@ export interface PoiManifest {
     lowRes?: string;
     standard?: string;
   };
+  boundingSphere?: BoundingSphereData;
   modules: PoiModuleInstance[];
 }
