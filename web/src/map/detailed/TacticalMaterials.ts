@@ -150,6 +150,21 @@ function cloneWithClipping(
   return Array.isArray(material) ? material.map(apply) : apply(material);
 }
 
+function ensureEdgeOverlay(
+  mesh: THREE.Mesh,
+  material: THREE.LineBasicMaterial,
+): THREE.LineSegments | undefined {
+  if (!mesh.userData[EDGE_ATTACHED_KEY] && mesh.geometry) {
+    const edgesGeom = new THREE.EdgesGeometry(mesh.geometry, 26);
+    const edgeLines = new THREE.LineSegments(edgesGeom, material);
+    edgeLines.userData[EDGE_OVERLAY_KEY] = true;
+    edgeLines.raycast = () => {};
+    mesh.add(edgeLines);
+    mesh.userData[EDGE_ATTACHED_KEY] = edgeLines;
+  }
+  return mesh.userData[EDGE_ATTACHED_KEY] as THREE.LineSegments | undefined;
+}
+
 /**
  * Applies the selected tactical look + X-Ray mode to every mesh under `root`.
  * Lazily attaches `EdgesGeometry` line overlays once per mesh so switching
@@ -181,22 +196,10 @@ export function applyTacticalMaterials(
       mesh.userData[ORIGINAL_MATERIAL_KEY] = mesh.material;
     }
 
-    if (!mesh.userData[EDGE_ATTACHED_KEY] && mesh.geometry) {
-      const edgesGeom = new THREE.EdgesGeometry(mesh.geometry, 26);
-      const edgeLines = new THREE.LineSegments(edgesGeom, bundle.holoEdge);
-      edgeLines.userData[EDGE_OVERLAY_KEY] = true;
-      edgeLines.raycast = () => {};
-      mesh.add(edgeLines);
-      mesh.userData[EDGE_ATTACHED_KEY] = edgeLines;
-    }
-
-    const edgeLines = mesh.userData[EDGE_ATTACHED_KEY] as
-      | THREE.LineSegments
-      | undefined;
-
     if (xray) {
       mesh.material = bundle.xrayMesh;
       mesh.renderOrder = 1;
+      const edgeLines = ensureEdgeOverlay(mesh, bundle.xrayEdge);
       if (edgeLines) {
         edgeLines.visible = true;
         edgeLines.material = bundle.xrayEdge;
@@ -209,6 +212,7 @@ export function applyTacticalMaterials(
 
     if (look === 'holo') {
       mesh.material = bundle.holoMesh;
+      const edgeLines = ensureEdgeOverlay(mesh, bundle.holoEdge);
       if (edgeLines) {
         edgeLines.visible = true;
         edgeLines.material = bundle.holoEdge;
@@ -216,6 +220,7 @@ export function applyTacticalMaterials(
       }
     } else if (look === 'clay') {
       mesh.material = bundle.clayMesh;
+      const edgeLines = ensureEdgeOverlay(mesh, bundle.clayEdge);
       if (edgeLines) {
         edgeLines.visible = true;
         edgeLines.material = bundle.clayEdge;
@@ -235,12 +240,16 @@ export function applyTacticalMaterials(
         mesh.material = mesh.userData[TEXTURED_CLIPPED_KEY] as
           | THREE.Material
           | THREE.Material[];
+        const edgeLines = mesh.userData[EDGE_ATTACHED_KEY] as
+          | THREE.LineSegments
+          | undefined;
         if (edgeLines) {
           edgeLines.visible = false;
         }
       } else {
         // Fallback to clay if the GLB or synthetic geometry has no textures.
         mesh.material = bundle.clayMesh;
+        const edgeLines = ensureEdgeOverlay(mesh, bundle.clayEdge);
         if (edgeLines) {
           edgeLines.visible = true;
           edgeLines.material = bundle.clayEdge;

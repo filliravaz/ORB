@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { isSosAlert } from '../../components/flat/telemetryHelpers';
+import {
+  getActiveSosCallsigns,
+  isSosAlert,
+} from '../../components/flat/telemetryHelpers';
 import { useFleetStore, type PilotState } from '../../store/fleetStore';
 import type { AssetVec3 } from '../../types/assets';
 import type { ActorHealthDto, AlertDto } from '../../types/telemetry';
@@ -197,6 +200,7 @@ export class SquadOverlayLayer {
     const state = useFleetStore.getState();
     const { pilots, alerts, selectedPilotId } = state;
     const nowPerfMs = performance.now();
+    const sosCallsigns = getActiveSosCallsigns(alerts);
 
     // Remove stale pilot visuals
     for (const [pilotId, entry] of this.entries.entries()) {
@@ -273,7 +277,7 @@ export class SquadOverlayLayer {
         entry.selectedRingMesh.rotation.y = -this.elapsedSec * 1.6;
       }
 
-      const isSos = hasActiveSosAlert(pilot, alerts);
+      const isSos = sosCallsigns.has(pilot.callsign.trim().toLowerCase());
       entry.sosRingMesh.visible = isSos;
       if (isSos) {
         const pulse = (this.elapsedSec * 1.5) % 1;
@@ -470,7 +474,7 @@ export class SquadOverlayLayer {
 
     const badgeEl = document.createElement('span');
     badgeEl.className =
-      'hidden rounded px-1 py-px text-[9px] font-bold uppercase tracking-wider';
+      'hidden rounded px-1 py-px text-[10px] font-bold uppercase tracking-wider';
 
     topRow.append(callsignEl, badgeEl);
 
@@ -576,10 +580,10 @@ export class SquadOverlayLayer {
         entry.badgeEl.classList.remove('hidden');
         if (isSos || status === 'critical') {
           entry.badgeEl.className =
-            'rounded bg-red-500/25 px-1 py-px text-[9px] font-bold uppercase tracking-wider text-red-300 border border-red-400/40';
+            'rounded bg-red-500/25 px-1 py-px text-[10px] font-bold uppercase tracking-wider text-red-300 border border-red-400/40';
         } else {
           entry.badgeEl.className =
-            'rounded bg-amber-500/20 px-1 py-px text-[9px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/40';
+            'rounded bg-amber-500/20 px-1 py-px text-[10px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/40';
         }
       } else {
         entry.badgeEl.className = 'hidden';

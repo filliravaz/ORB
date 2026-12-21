@@ -71,6 +71,8 @@ export class PoiTacticalEngine {
   private transitionPos: THREE.Vector3 | null = null;
   private transitionTarget: THREE.Vector3 | null = null;
   private readonly followOffset = new THREE.Vector3(14, 16, 14);
+  private readonly tmpPrevTarget = new THREE.Vector3();
+  private readonly tmpFollowDelta = new THREE.Vector3();
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -438,10 +440,10 @@ export class PoiTacticalEngine {
         const pilotPos = this.squadLayer.getPilotWorldPosition(selectedId);
         if (pilotPos) {
           const alpha = 1 - Math.exp(-7 * dt);
-          const prevTarget = this.controls.target.clone();
+          this.tmpPrevTarget.copy(this.controls.target);
           this.controls.target.lerp(pilotPos, alpha);
-          const delta = this.controls.target.clone().sub(prevTarget);
-          this.camera.position.add(delta);
+          this.tmpFollowDelta.subVectors(this.controls.target, this.tmpPrevTarget);
+          this.camera.position.add(this.tmpFollowDelta);
         }
       }
     }

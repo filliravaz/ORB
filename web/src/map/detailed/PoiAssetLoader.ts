@@ -7,7 +7,17 @@ import type {
   PoiManifest,
   PoiModuleInstance,
 } from '../../types/assets';
+import {
+  type AssetRequestManager,
+  sharedAssetRequestManager,
+} from '../shared/AssetRequestManager';
 import type { FloorPreset } from './HeightSliceController';
+import {
+  type ModuleLodSelectionOptions,
+  selectModuleAssetPath,
+} from './PoiStreamManager';
+
+export type PoiLoadOptions = ModuleLodSelectionOptions;
 
 export interface PoiTerrainMeta {
   path?: string;
@@ -31,6 +41,7 @@ export interface LoadedPoiResult {
     radius: number;
   };
   floorPresets?: FloorPreset[];
+  moduleUrls?: string[];
   source: 'http' | 'local' | 'synthetic';
 }
 
@@ -164,6 +175,98 @@ function applyModuleTransform(
   }
 }
 
+function markSharedAssetSubtree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.userData.__orbSharedAsset = true;
+    }
+  });
+}
+
+function buildModuleMatrix(mod: PoiModuleInstance, out: THREE.Matrix4): THREE.Matrix4 {
+  const pos = new THREE.Vector3(mod.position[0], mod.position[1], mod.position[2]);
+  const quat = new THREE.Quaternion();
+  if (mod.rotationQuat && mod.rotationQuat.length === 4) {
+    quat.set(
+      mod.rotationQuat[0],
+      mod.rotationQuat[1],
+      mod.rotationQuat[2],
+      mod.rotationQuat[3],
+    );
+  } else if (mod.rotationEuler && mod.rotationEuler.length === 3) {
+    quat.setFromEuler(
+      new THREE.Euler(mod.rotationEuler[0], mod.rotationEuler[1], mod.rotationEuler[2]),
+    );
+  }
+  const scale = new THREE.Vector3(1, 1, 1);
+  if (typeof mod.scale === 'number') {
+    scale.setScalar(mod.scale);
+  } else if (Array.isArray(mod.scale) && mod.scale.length === 3) {
+    scale.set(mod.scale[0], mod.scale[1], mod.scale[2]);
+  }
+  return out.compose(pos, quat, scale);
+}
+
+/**
+ * Mounts all instances sharing one template `.glb` into `root`.
+ * Single instances reuse the cached template's geometries/materials directly.
+ * Repeated instances (e.g. New Babbage towers/clusters) are batched into
+ * `THREE.InstancedMesh` per template sub-mesh to minimize draw calls and GPU uploads.
+ */
+function appendBatchedModuleGroup(
+  root: THREE.Group,
+  template: THREE.Group,
+  modList: ReadonlyArray<PoiModuleInstance>,
+): void {
+  if (modList.length === 0) return;
+
+  if (modList.length === 1) {
+    const instance = template.clone(true);
+    markSharedAssetSubtree(instance);
+    applyModuleTransform(instance, modList[0]);
+    root.add(instance);
+    return;
+  }
+
+  template.updateMatrixWorld(true);
+  const subMeshes: Array<{ mesh: THREE.Mesh; localMatrix: THREE.Matrix4 }> = [];
+  template.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry) {
+      subMeshes.push({ mesh, localMatrix: mesh.matrixWorld.clone() });
+    }
+  });
+
+  if (subMeshes.length === 0) return;
+
+  const modMatrices = modList.map((mod) => buildModuleMatrix(mod, new THREE.Matrix4()));
+  const finalMatrix = new THREE.Matrix4();
+  const baseCategory = (modList[0].category ?? '').toLowerCase();
+  const instanceIds = modList.map((m) => m.id);
+
+  for (let meshIdx = 0; meshIdx < subMeshes.length; meshIdx += 1) {
+    const { mesh, localMatrix } = subMeshes[meshIdx];
+    const instanced = new THREE.InstancedMesh(
+      mesh.geometry,
+      mesh.material,
+      modList.length,
+    );
+    instanced.name = `instanced:${modList[0].id}:${meshIdx}`;
+    instanced.userData.__orbSharedAsset = true;
+    instanced.userData.__orbModuleCategory = baseCategory;
+    instanced.userData.__orbInstanceIds = instanceIds;
+
+    for (let i = 0; i < modMatrices.length; i += 1) {
+      finalMatrix.multiplyMatrices(modMatrices[i], localMatrix);
+      instanced.setMatrixAt(i, finalMatrix);
+    }
+    instanced.instanceMatrix.needsUpdate = true;
+    instanced.computeBoundingBox();
+    instanced.computeBoundingSphere();
+    root.add(instanced);
+  }
+}
+
 function buildTerrainMeshFromHeightmap(
   buffer: ArrayBuffer,
   meta?: PoiTerrainMeta,
@@ -245,13 +348,55 @@ function computeGroupBounds(
   };
 }
 
+function stripEmbeddedLights(root: THREE.Object3D): THREE.Object3D {
+  const lights: THREE.Object3D[] = [];
+  root.traverse((obj) => {
+    if ((obj as THREE.Light).isLight) {
+      lights.push(obj);
+    }
+  });
+  for (const light of lights) {
+    light.parent?.remove(light);
+  }
+  return root;
+}
+
+function disposeTemplateSubtree(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    const mats = Array.isArray(mesh.material)
+      ? mesh.material
+      : mesh.material
+        ? [mesh.material]
+        : [];
+    for (const mat of mats) {
+      materials.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value && (value as THREE.Texture).isTexture) {
+          textures.add(value as THREE.Texture);
+        }
+      }
+    }
+  });
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+  for (const geo of geometries) geo.dispose();
+}
+
 export class PoiAssetLoader {
   private readonly gltfLoader: GLTFLoader;
+  private readonly requestManager: AssetRequestManager;
   private readonly moduleCache = new Map<string, Promise<THREE.Group>>();
   private decoderReadyPromise: Promise<void> | null = null;
 
-  constructor() {
+  constructor(requestManager: AssetRequestManager = sharedAssetRequestManager) {
     this.gltfLoader = new GLTFLoader();
+    this.requestManager = requestManager;
   }
 
   private async ensureMeshoptReady(): Promise<void> {
@@ -270,6 +415,8 @@ export class PoiAssetLoader {
     poiId: string,
     assetBaseUrl: string,
     manifestPath?: string,
+    signal?: AbortSignal,
+    loadOptions?: PoiLoadOptions,
   ): Promise<LoadedPoiResult> {
     await this.ensureMeshoptReady();
 
@@ -279,26 +426,31 @@ export class PoiAssetLoader {
       : `pois/${poiId}/manifest.json`;
     const manifestUrl = `${base}/${relManifest}`;
 
-    const res = await fetch(manifestUrl, { cache: 'no-cache' });
-    if (!res.ok) {
-      throw new Error(
-        `Failed to fetch POI manifest (${res.status}): ${manifestUrl}`,
-      );
-    }
-
-    const manifest = (await res.json()) as ExtendedPoiManifest;
+    const manifest = await this.requestManager.fetchJson<ExtendedPoiManifest>(
+      manifestUrl,
+      { priority: 'high', signal },
+    );
     const root = new THREE.Group();
     root.name = `poi-${manifest.id}`;
 
     const modules = manifest.modules ?? [];
+    const groupedByUrl = new Map<string, PoiModuleInstance[]>();
+    for (const mod of modules) {
+      const { assetPath } = selectModuleAssetPath(mod, loadOptions);
+      const relPath = normalizeAssetPath(assetPath);
+      const url = `${base}/${relPath}`;
+      const bucket = groupedByUrl.get(url);
+      if (bucket) {
+        bucket.push(mod);
+      } else {
+        groupedByUrl.set(url, [mod]);
+      }
+    }
+
     await Promise.all(
-      modules.map(async (mod) => {
-        const relPath = normalizeAssetPath(mod.assetPath);
-        const url = `${base}/${relPath}`;
-        const template = await this.loadCachedHttpModule(url);
-        const instance = template.clone(true);
-        applyModuleTransform(instance, mod);
-        root.add(instance);
+      Array.from(groupedByUrl.entries()).map(async ([url, modList]) => {
+        const template = await this.loadCachedHttpModule(url, signal);
+        appendBatchedModuleGroup(root, template, modList);
       }),
     );
 
@@ -311,17 +463,21 @@ export class PoiAssetLoader {
         ? normalizeAssetPath(manifest.terrain.path)
         : `${poiDir}/terrain.bin`;
       try {
-        const terrainRes = await fetch(`${base}/${terrainRel}`);
-        if (terrainRes.ok) {
-          const terrainMesh = buildTerrainMeshFromHeightmap(
-            await terrainRes.arrayBuffer(),
-            manifest.terrain,
-          );
-          if (terrainMesh) {
-            root.add(terrainMesh);
-          }
+        const buffer = await this.requestManager.fetchArrayBuffer(
+          `${base}/${terrainRel}`,
+          { priority: 'normal', signal },
+        );
+        const terrainMesh = buildTerrainMeshFromHeightmap(
+          buffer,
+          manifest.terrain,
+        );
+        if (terrainMesh) {
+          root.add(terrainMesh);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          throw err;
+        }
         // Optional terrain; ignore if missing
       }
     }
@@ -330,6 +486,7 @@ export class PoiAssetLoader {
       manifest,
       group: root,
       bounds: computeGroupBounds(root, manifest),
+      moduleUrls: Array.from(groupedByUrl.keys()),
       source: 'http',
     };
   }
@@ -342,6 +499,7 @@ export class PoiAssetLoader {
     poiId: string,
     fileMap: Map<string, File>,
     manifestPath?: string,
+    loadOptions?: PoiLoadOptions,
   ): Promise<LoadedPoiResult> {
     await this.ensureMeshoptReady();
 
@@ -360,16 +518,25 @@ export class PoiAssetLoader {
     root.name = `poi-local-${manifest.id}`;
 
     const modules = manifest.modules ?? [];
+    const groupedByFile = new Map<string, { file: File; modList: PoiModuleInstance[] }>();
+    for (const mod of modules) {
+      const { assetPath } = selectModuleAssetPath(mod, loadOptions);
+      const relPath = normalizeAssetPath(assetPath);
+      const file = findLocalFile(fileMap, relPath) ?? findLocalFile(fileMap, mod.assetPath);
+      if (!file) continue;
+      const cacheKey = `local:${relPath.toLowerCase()}:${file.size}:${file.lastModified}`;
+      const bucket = groupedByFile.get(cacheKey);
+      if (bucket) {
+        bucket.modList.push(mod);
+      } else {
+        groupedByFile.set(cacheKey, { file, modList: [mod] });
+      }
+    }
+
     await Promise.all(
-      modules.map(async (mod) => {
-        const relPath = normalizeAssetPath(mod.assetPath);
-        const file = findLocalFile(fileMap, relPath);
-        if (!file) return;
-        const cacheKey = `local:${relPath.toLowerCase()}:${file.size}:${file.lastModified}`;
+      Array.from(groupedByFile.entries()).map(async ([cacheKey, { file, modList }]) => {
         const template = await this.loadCachedLocalModule(cacheKey, file);
-        const instance = template.clone(true);
-        applyModuleTransform(instance, mod);
-        root.add(instance);
+        appendBatchedModuleGroup(root, template, modList);
       }),
     );
 
@@ -399,21 +566,56 @@ export class PoiAssetLoader {
       manifest,
       group: root,
       bounds: computeGroupBounds(root, manifest),
+      moduleUrls: Array.from(groupedByFile.keys()),
       source: 'local',
     };
   }
 
-  clearCache(): void {
-    this.moduleCache.clear();
+  /**
+   * Evicts and disposes cached GLB templates whose keys are not in `keepUrls`.
+   */
+  evictUnusedModules(keepUrls: ReadonlySet<string>): number {
+    let evicted = 0;
+    for (const [key, promise] of this.moduleCache.entries()) {
+      if (keepUrls.has(key)) continue;
+      this.moduleCache.delete(key);
+      evicted += 1;
+      void promise.then(
+        (group) => disposeTemplateSubtree(group),
+        () => {},
+      );
+    }
+    return evicted;
   }
 
-  private loadCachedHttpModule(url: string): Promise<THREE.Group> {
+  clearCache(): void {
+    this.evictUnusedModules(new Set());
+  }
+
+  private async loadCachedHttpModule(
+    url: string,
+    signal?: AbortSignal,
+  ): Promise<THREE.Group> {
     const existing = this.moduleCache.get(url);
     if (existing) return existing;
 
+    const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+    const buffer = await this.requestManager.fetchArrayBuffer(url, {
+      priority: 'high',
+      signal,
+    });
+    if (signal?.aborted) {
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      throw err;
+    }
+
+    const cachedAfterFetch = this.moduleCache.get(url);
+    if (cachedAfterFetch) return cachedAfterFetch;
+
     const promise = this.gltfLoader
-      .loadAsync(url)
-      .then((gltf) => gltf.scene)
+      .parseAsync(buffer, baseDir)
+      .then((gltf) => stripEmbeddedLights(gltf.scene) as THREE.Group)
       .catch((err) => {
         this.moduleCache.delete(url);
         throw err;
@@ -432,7 +634,7 @@ export class PoiAssetLoader {
     const promise = file
       .arrayBuffer()
       .then((buffer) => this.gltfLoader.parseAsync(buffer, ''))
-      .then((gltf) => gltf.scene)
+      .then((gltf) => stripEmbeddedLights(gltf.scene) as THREE.Group)
       .catch((err) => {
         this.moduleCache.delete(cacheKey);
         throw err;
