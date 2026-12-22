@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Bell,
   CheckCheck,
   Radio,
@@ -8,7 +9,7 @@ import {
 } from 'lucide-react';
 import { sendAdminAlert } from '../../api/alerts';
 import { useFleetStore } from '../../store/fleetStore';
-import { formatRelativeTime } from './telemetryHelpers';
+import { deriveCriticalAlerts, formatRelativeTime } from './telemetryHelpers';
 
 function alertKindBadge(kind: string): string {
   const k = kind.toLowerCase();
@@ -24,9 +25,18 @@ function alertKindBadge(kind: string): string {
   return 'bg-sky-500/20 text-sky-200 border-sky-400/50';
 }
 
-export function CommsAlertsTab() {
+export function CommsAlertsTab({
+  onSelectPilot,
+}: {
+  onSelectPilot?: (pilotId: string) => void;
+} = {}) {
+  const pilotsMap = useFleetStore((s) => s.pilots);
   const alerts = useFleetStore((s) => s.alerts);
   const events = useFleetStore((s) => s.events);
+  const autoAlerts = useMemo(
+    () => deriveCriticalAlerts(Object.values(pilotsMap)),
+    [pilotsMap],
+  );
 
   const [mode, setMode] = useState<'alert' | 'notice'>('alert');
   const [kind, setKind] = useState<'Comms' | 'Help' | 'Sos' | 'Contract'>('Comms');
@@ -80,15 +90,15 @@ export function CommsAlertsTab() {
       {/* Admin Broadcast Form */}
       <form
         onSubmit={handleSubmit}
-        className="p-3 border-b border-white/[0.08] bg-[#141415] space-y-2 shrink-0"
+        className="p-3 border-b border-white/[0.08] bg-[#0e1015] space-y-2 shrink-0"
       >
         <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#ededed]">
-            <Radio className="w-3.5 h-3.5 text-[#85858b]" />
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#f1f5f9]">
+            <Radio className="w-3.5 h-3.5 text-[#64748b]" />
             Command broadcast
           </span>
 
-          <div className="flex rounded-md bg-[#232325] border border-white/[0.08] p-1 text-[11px] font-medium">
+          <div className="flex rounded-md bg-[#171a22] border border-white/[0.08] p-1 text-[11px] font-medium">
             <button
               type="button"
               aria-pressed={mode === 'alert'}
@@ -96,7 +106,7 @@ export function CommsAlertsTab() {
               className={`px-2 py-1 rounded cursor-pointer ${
                 mode === 'alert'
                   ? 'bg-sky-500/20 text-sky-300'
-                  : 'text-[#85858b] hover:text-[#ededed]'
+                  : 'text-[#64748b] hover:text-[#f1f5f9]'
               }`}
             >
               Fleet alert
@@ -108,7 +118,7 @@ export function CommsAlertsTab() {
               className={`px-2 py-1 rounded cursor-pointer ${
                 mode === 'notice'
                   ? 'bg-amber-500/20 text-amber-200'
-                  : 'text-[#85858b] hover:text-[#ededed]'
+                  : 'text-[#64748b] hover:text-[#f1f5f9]'
               }`}
             >
               HUD notice
@@ -126,7 +136,7 @@ export function CommsAlertsTab() {
                     e.target.value as 'Comms' | 'Help' | 'Sos' | 'Contract',
                   )
                 }
-                className="rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1 text-xs text-[#ededed] focus:border-sky-400/60"
+                className="rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1 text-xs text-[#f1f5f9] focus:border-sky-400/60"
               >
                 <option value="Comms">Comms</option>
                 <option value="Contract">Contract</option>
@@ -138,7 +148,7 @@ export function CommsAlertsTab() {
                 value={shipName}
                 onChange={(e) => setShipName(e.target.value)}
                 placeholder="Origin or ship"
-                className="flex-1 min-w-0 rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1 text-xs text-[#ededed] placeholder:text-[#85858b] focus:border-sky-400/60"
+                className="flex-1 min-w-0 rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1 text-xs text-[#f1f5f9] placeholder:text-[#64748b] focus:border-sky-400/60"
               />
             </>
           ) : (
@@ -147,7 +157,7 @@ export function CommsAlertsTab() {
               onChange={(e) =>
                 setLevel(e.target.value as 'info' | 'warn' | 'error')
               }
-              className="w-full rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1 text-xs text-[#ededed] focus:border-sky-400/60"
+              className="w-full rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1 text-xs text-[#f1f5f9] focus:border-sky-400/60"
             >
               <option value="info">Level: Info</option>
               <option value="warn">Level: Warn</option>
@@ -166,7 +176,7 @@ export function CommsAlertsTab() {
                 ? 'HUD notice message'
                 : 'Alert message'
             }
-            className="flex-1 min-w-0 rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1.5 text-xs text-[#ededed] placeholder:text-[#85858b] focus:border-sky-400/60"
+            className="flex-1 min-w-0 rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1.5 text-xs text-[#f1f5f9] placeholder:text-[#64748b] focus:border-sky-400/60"
           />
           <button
             type="submit"
@@ -189,18 +199,73 @@ export function CommsAlertsTab() {
         )}
       </form>
 
-      {/* Scrollable Feed: Alerts + Discrete Events */}
+      {/* Scrollable Feed: Auto Alerts + Manual Comms + Discrete Events */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {autoAlerts.length > 0 && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-red-300">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                System alerts ({autoAlerts.length})
+              </span>
+              <span className="text-[10px] mono-telemetry uppercase tracking-wider text-[#64748b]">
+                Auto
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              {autoAlerts.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectPilot?.(item.pilotId)}
+                  className={`w-full text-left rounded-lg border px-3 py-2 text-xs transition-colors cursor-pointer flex items-start justify-between gap-2 ${
+                    item.severity === 'critical'
+                      ? 'bg-red-500/12 border-red-500/35 hover:border-red-400/60'
+                      : 'bg-amber-500/10 border-amber-500/30 hover:border-amber-400/55'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          item.severity === 'critical'
+                            ? 'text-red-200'
+                            : 'text-amber-200'
+                        }`}
+                      >
+                        {item.label}
+                      </span>
+                      <span className="text-[11px] text-[#f1f5f9] truncate">
+                        · {item.callsign}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-[#94a3b8] truncate mt-0.5">
+                      {item.detail}
+                    </div>
+                  </div>
+                  <span className="text-[9.5px] mono-telemetry uppercase px-1.5 py-0.5 rounded bg-[#0e1015]/80 border border-white/[0.08] text-[#94a3b8] shrink-0">
+                    {item.severity === 'critical' ? 'CRIT' : 'WARN'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         <section className="space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+          <div className="flex items-center justify-between text-xs font-medium text-[#94a3b8]">
             <span className="inline-flex items-center gap-1.5">
-              <Bell className="w-3.5 h-3.5 text-[#85858b]" />
-              Active alerts ({alerts.length})
+              <Bell className="w-3.5 h-3.5 text-[#64748b]" />
+              Comms alerts ({alerts.length})
+            </span>
+            <span className="text-[10px] mono-telemetry uppercase tracking-wider text-[#64748b]">
+              Manual
             </span>
           </div>
 
           {alerts.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-[#85858b]">
+            <div className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-[#64748b]">
               No fleet alerts in current session
             </div>
           ) : (
@@ -208,7 +273,7 @@ export function CommsAlertsTab() {
               {alerts.map((alert) => (
                 <div
                   key={alert.alertId}
-                  className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 space-y-1.5 text-xs"
+                  className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-1.5 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -217,21 +282,21 @@ export function CommsAlertsTab() {
                       >
                         {alert.kind}
                       </span>
-                      <span className="font-medium text-[#ededed] truncate">
+                      <span className="font-medium text-[#f1f5f9] truncate">
                         {alert.sender}
                       </span>
                       {alert.shipName && (
-                        <span className="text-[11px] text-[#85858b] truncate">
+                        <span className="text-[11px] text-[#64748b] truncate">
                           ({alert.shipName})
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] mono-telemetry text-[#85858b] shrink-0">
+                    <span className="text-[11px] mono-telemetry text-[#64748b] shrink-0">
                       {formatRelativeTime(alert.timestampMs)}
                     </span>
                   </div>
 
-                  <p className="text-[#ededed] text-xs leading-snug">
+                  <p className="text-[#f1f5f9] text-xs leading-snug">
                     {alert.message}
                   </p>
 
@@ -248,32 +313,32 @@ export function CommsAlertsTab() {
         </section>
 
         <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#a1a1a6]">
-            <Activity className="w-3.5 h-3.5 text-[#85858b]" />
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
+            <Activity className="w-3.5 h-3.5 text-[#64748b]" />
             Event log ({events.length})
           </div>
 
           {events.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-[#85858b]">
+            <div className="rounded-lg border border-dashed border-white/[0.08] py-4 text-center text-[11px] text-[#64748b]">
               No discrete pilot events logged yet
             </div>
           ) : (
-            <div className="rounded-lg bg-[#141415] border border-white/[0.08] divide-y divide-white/[0.08]">
+            <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] divide-y divide-white/[0.08]">
               {events.map((ev, index) => (
                 <div
                   key={`${ev.ts}-${ev.callsign}-${index}`}
                   className="px-3 py-2 text-[11px] space-y-0.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-[#ededed]">
+                    <span className="font-medium text-[#f1f5f9]">
                       {ev.callsign}
                     </span>
-                    <span className="text-[11px] mono-telemetry text-[#85858b]">
+                    <span className="text-[11px] mono-telemetry text-[#64748b]">
                       {formatRelativeTime(ev.ts)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[#a1a1a6]">
-                    <span className="text-[11px] mono-telemetry text-[#ededed]">
+                  <div className="flex items-center gap-1.5 text-[#94a3b8]">
+                    <span className="text-[11px] mono-telemetry text-[#f1f5f9]">
                       {ev.kind}
                     </span>
                     {ev.detail && <span className="truncate">· {ev.detail}</span>}

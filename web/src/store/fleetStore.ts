@@ -31,6 +31,33 @@ export type FleetEventEntry = DiscreteEventDto & { ts: number };
 const MAX_POSITION_HISTORY = 3;
 const MAX_ALERTS = 50;
 const MAX_EVENTS = 150;
+const SQUAD_ROLES_STORAGE_KEY = 'orb.squadRoles';
+
+function loadSquadRoles(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(SQUAD_ROLES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.trim()) {
+        result[k.toLowerCase()] = v.trim();
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function saveSquadRoles(roles: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(SQUAD_ROLES_STORAGE_KEY, JSON.stringify(roles));
+  } catch {
+    // Ignore storage errors (private mode / quota)
+  }
+}
 
 function pushPositionSample(
   history: PilotPositionSample[],
@@ -48,11 +75,13 @@ interface FleetState {
   events: FleetEventEntry[];
   wsStatus: WsConnectionStatus;
   selectedPilotId: string | null;
+  squadRoles: Record<string, string>;
   applyEnvelope: (env: WsEnvelope) => void;
   setWsStatus: (status: WsConnectionStatus) => void;
   clearEvents: () => void;
   clearFleet: () => void;
   selectPilot: (id: string | null) => void;
+  setSquadRole: (callsign: string, role: string) => void;
 }
 
 export const useFleetStore = create<FleetState>((set) => ({
@@ -61,10 +90,26 @@ export const useFleetStore = create<FleetState>((set) => ({
   events: [],
   wsStatus: 'disconnected',
   selectedPilotId: null,
+  squadRoles: typeof window === 'undefined' ? {} : loadSquadRoles(),
 
   setWsStatus: (wsStatus) => set({ wsStatus }),
 
   selectPilot: (selectedPilotId) => set({ selectedPilotId }),
+
+  setSquadRole: (callsign, role) =>
+    set((state) => {
+      const key = callsign.trim().toLowerCase();
+      if (!key) return state;
+      const trimmed = role.trim();
+      const next = { ...state.squadRoles };
+      if (trimmed) {
+        next[key] = trimmed;
+      } else {
+        delete next[key];
+      }
+      saveSquadRoles(next);
+      return { squadRoles: next };
+    }),
 
   clearEvents: () => set({ events: [] }),
 

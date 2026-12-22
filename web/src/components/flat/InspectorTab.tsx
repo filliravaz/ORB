@@ -11,14 +11,25 @@ import {
   Shield,
   UserCheck,
 } from 'lucide-react';
-import type { PilotState } from '../../store/fleetStore';
+import { useFleetStore, type PilotState } from '../../store/fleetStore';
 import { useViewStore } from '../../store/viewStore';
+
+const SQUAD_ROLE_PRESETS = [
+  'Lead',
+  'Point',
+  'Recon',
+  'Overwatch',
+  'Medic',
+  'Breacher',
+  'Engineer',
+] as const;
 import {
   ammoLevelMeta,
   clampPercent,
   formatRelativeTime,
   integrityBarClass,
   isAnnunciatorActive,
+  isPilotOnFoot,
 } from './telemetryHelpers';
 import {
   ActorBodyDiagram,
@@ -32,13 +43,15 @@ interface InspectorTabProps {
 
 export function InspectorTab({ pilot }: InspectorTabProps) {
   const { setActiveView, openPoiInDetailedView, assetCatalog } = useViewStore();
+  const squadRoles = useFleetStore((s) => s.squadRoles);
+  const setSquadRole = useFleetStore((s) => s.setSquadRole);
 
   if (!pilot) {
     return (
-      <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[#85858b] space-y-2">
-        <UserCheck className="w-8 h-8 text-[#85858b]" />
-        <p className="text-xs font-medium text-[#ededed]">No pilot selected</p>
-        <p className="text-[11px] max-w-60 text-[#a1a1a6]">
+      <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[#64748b] space-y-2">
+        <UserCheck className="w-8 h-8 text-[#64748b]" />
+        <p className="text-xs font-medium text-[#f1f5f9]">No pilot selected</p>
+        <p className="text-[11px] max-w-60 text-[#94a3b8]">
           Select any pilot card to inspect shields, attitude, medical status, ordnance, and annunciators
         </p>
       </div>
@@ -53,6 +66,10 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
   const ammo = st?.ammo ?? null;
   const ann = st?.annunciators ?? null;
   const extraEntries = st?.extra ? Object.entries(st.extra) : [];
+  const isOnFoot = isPilotOnFoot(pilot);
+  const showVehicleSections = !isOnFoot;
+  const assignedRole =
+    squadRoles[pilot.callsign.trim().toLowerCase()] ?? '';
 
   const handleJumpDetailed = () => {
     const locationText = (
@@ -101,40 +118,40 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
   return (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
       {/* Pilot Summary Header */}
-      <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 space-y-3">
+      <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-[#ededed] truncate">
+            <div className="text-sm font-semibold text-[#f1f5f9] truncate">
               {pilot.callsign}
             </div>
-            <div className="text-xs text-[#a1a1a6] truncate">
+            <div className="text-xs text-[#94a3b8] truncate">
               {st?.shipName || 'No active vessel'}
               {st?.shipClass ? (
-                <span className="text-[#85858b] font-normal">
+                <span className="text-[#64748b] font-normal">
                   {' '}
                   · {st.shipClass}
                 </span>
               ) : null}
             </div>
           </div>
-          <span className="text-[11px] mono-telemetry text-[#85858b] shrink-0">
+          <span className="text-[11px] mono-telemetry text-[#64748b] shrink-0">
             {formatRelativeTime(pilot.lastSeenMs)}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 text-[11px] mono-telemetry">
           {st?.locomotion && (
-            <span className="px-1.5 py-0.5 rounded bg-[#232325] border border-white/[0.08] text-[#a1a1a6]">
+            <span className="px-1.5 py-0.5 rounded bg-[#171a22] border border-white/[0.08] text-[#94a3b8]">
               {st.locomotion}
             </span>
           )}
           {st?.masterMode && (
-            <span className="px-1.5 py-0.5 rounded bg-[#232325] border border-white/[0.08] text-[#ededed]">
+            <span className="px-1.5 py-0.5 rounded bg-[#171a22] border border-white/[0.08] text-[#f1f5f9]">
               {st.masterMode}
             </span>
           )}
           {st?.crewRole && (
-            <span className="px-1.5 py-0.5 rounded bg-[#232325] border border-white/[0.08] text-[#a1a1a6]">
+            <span className="px-1.5 py-0.5 rounded bg-[#171a22] border border-white/[0.08] text-[#94a3b8]">
               {st.crewRole}
             </span>
           )}
@@ -143,6 +160,34 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
               QT spooled
             </span>
           )}
+          {assignedRole && (
+            <span className="px-1.5 py-0.5 rounded bg-teal-500/15 border border-teal-400/35 text-teal-300 font-medium">
+              {assignedRole}
+            </span>
+          )}
+        </div>
+
+        {/* Admin-assigned ORB Squad Role */}
+        <div className="flex items-center gap-2 pt-2 border-t border-white/[0.08]">
+          <label
+            htmlFor="inspector-squad-role"
+            className="text-[11px] text-[#64748b] shrink-0"
+          >
+            Squad role
+          </label>
+          <select
+            id="inspector-squad-role"
+            value={assignedRole}
+            onChange={(e) => setSquadRole(pilot.callsign, e.target.value)}
+            className="flex-1 min-w-0 rounded-md bg-[#12141a] border border-white/[0.09] focus:border-sky-400/55 px-2 py-1 text-[11px] text-[#f1f5f9] cursor-pointer"
+          >
+            <option value="">None (auto)</option>
+            {SQUAD_ROLE_PRESETS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="flex items-center gap-2 pt-2 border-t border-white/[0.08]">
@@ -157,7 +202,7 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
           <button
             type="button"
             onClick={handleJumpDetailed}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-[#232325] hover:bg-[#2a2a2d] border border-white/[0.08] px-2 py-1.5 text-[11px] font-medium text-[#ededed] transition-colors cursor-pointer"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-[#171a22] hover:bg-[#2a2a2d] border border-white/[0.08] px-2 py-1.5 text-[11px] font-medium text-[#f1f5f9] transition-colors cursor-pointer"
           >
             <Box className="w-3.5 h-3.5" />
             Detailed Map
@@ -165,14 +210,47 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
         </div>
       </div>
 
+      {/* On-Foot / EVA: strictly ActorFrame data; vehicle sections appear automatically when seated */}
+      {!showVehicleSections ? (
+        <section className="space-y-2">
+          {st?.shipName && (
+            <div className="rounded-lg bg-[#0e1015] border border-white/[0.07] px-3 py-2 flex items-center justify-between text-[11px] mono-telemetry">
+              <span className="text-[#64748b]">Parked ship</span>
+              <span className="text-[#cbd5e1] truncate ml-2">
+                {st.shipName}
+                {ship ? ` · ${Math.round(clampPercent(ship.hull))}% hull` : ''}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between text-xs font-medium text-[#94a3b8]">
+            <span className="inline-flex items-center gap-1.5">
+              <HeartPulse className="w-3.5 h-3.5 text-[#64748b]" />
+              Pilot medical
+            </span>
+            <span className="mono-telemetry text-[11px] text-[#f1f5f9]">
+              {actor ? `${Math.round(clampPercent(actor.health))}% HP` : '—'}
+            </span>
+          </div>
+
+          {actor ? (
+            <ActorBodyDiagram actor={actor} />
+          ) : (
+            <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
+              No actor health telemetry reported
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
       {/* Flight Attitude & Kinematics */}
       <section className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+        <div className="flex items-center justify-between text-xs font-medium text-[#94a3b8]">
           <span className="inline-flex items-center gap-1.5">
-            <Gauge className="w-3.5 h-3.5 text-[#85858b]" />
+            <Gauge className="w-3.5 h-3.5 text-[#64748b]" />
             Flight attitude
           </span>
-          <span className="mono-telemetry text-[11px] text-[#85858b] truncate max-w-40">
+          <span className="mono-telemetry text-[11px] text-[#64748b] truncate max-w-40">
             {st?.location || pos?.referenceFrame || 'No frame'}
           </span>
         </div>
@@ -189,12 +267,12 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
 
       {/* Ship Shield & Integrity Schematic */}
       <section className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+        <div className="flex items-center justify-between text-xs font-medium text-[#94a3b8]">
           <span className="inline-flex items-center gap-1.5">
-            <Shield className="w-3.5 h-3.5 text-[#85858b]" />
+            <Shield className="w-3.5 h-3.5 text-[#64748b]" />
             Shields & hull
           </span>
-          <span className="mono-telemetry text-[11px] text-[#ededed]">
+          <span className="mono-telemetry text-[11px] text-[#f1f5f9]">
             {ship ? `${Math.round(clampPercent(ship.shieldLevel))}% avg` : '—'}
           </span>
         </div>
@@ -202,7 +280,7 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
         {ship ? (
           <ShieldSchematic ship={ship} />
         ) : (
-          <div className="text-[11px] text-[#85858b] rounded-md border border-white/[0.08] px-3 py-2">
+          <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
             No ship integrity or shield face data reported
           </div>
         )}
@@ -210,12 +288,12 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
 
       {/* Actor Medical Diagram */}
       <section className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+        <div className="flex items-center justify-between text-xs font-medium text-[#94a3b8]">
           <span className="inline-flex items-center gap-1.5">
-            <HeartPulse className="w-3.5 h-3.5 text-[#85858b]" />
+            <HeartPulse className="w-3.5 h-3.5 text-[#64748b]" />
             Pilot medical
           </span>
-          <span className="mono-telemetry text-[11px] text-[#ededed]">
+          <span className="mono-telemetry text-[11px] text-[#f1f5f9]">
             {actor ? `${Math.round(clampPercent(actor.health))}% HP` : '—'}
           </span>
         </div>
@@ -223,20 +301,22 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
         {actor ? (
           <ActorBodyDiagram actor={actor} />
         ) : (
-          <div className="text-[11px] text-[#85858b] rounded-md border border-white/[0.08] px-3 py-2">
+          <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
             No actor health telemetry reported
           </div>
         )}
       </section>
+        </>
+      )}
 
-      {/* Propellant / Fuel Gauges */}
-      {fuel && (
+      {/* Propellant / Fuel Gauges (only when seated in a vehicle) */}
+      {showVehicleSections && fuel && (
         <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#a1a1a6]">
-            <Fuel className="w-3.5 h-3.5 text-[#85858b]" />
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
+            <Fuel className="w-3.5 h-3.5 text-[#64748b]" />
             Propellant reserves
           </div>
-          <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#141415] border border-white/[0.08] p-3 text-[11px] mono-telemetry">
+          <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 text-[11px] mono-telemetry">
             {[
               { label: 'H2', val: clampPercent(fuel.hydrogen), nominal: 'bg-sky-400' },
               { label: 'QT', val: clampPercent(fuel.quantum), nominal: 'bg-amber-400' },
@@ -244,12 +324,12 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
             ].map((item) => (
               <div key={item.label} className="space-y-1">
                 <div className="flex justify-between">
-                  <span className="text-[#85858b]">{item.label}</span>
-                  <span className="text-[#ededed] font-medium">
+                  <span className="text-[#64748b]">{item.label}</span>
+                  <span className="text-[#f1f5f9] font-medium">
                     {Math.round(item.val)}%
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-[#232325] overflow-hidden border border-white/[0.08]">
+                <div className="h-2 rounded-full bg-[#171a22] overflow-hidden border border-white/[0.08]">
                   <div
                     className={`h-full transition-[width] duration-300 ${integrityBarClass(item.val, item.nominal)}`}
                     style={{ width: `${item.val}%` }}
@@ -261,15 +341,16 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
         </section>
       )}
 
-      {/* Ordnance & Countermeasures */}
+      {/* Ordnance & Countermeasures (Vehicle only) */}
+      {showVehicleSections && (
       <section className="space-y-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-[#a1a1a6]">
-          <Crosshair className="w-3.5 h-3.5 text-[#85858b]" />
+        <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
+          <Crosshair className="w-3.5 h-3.5 text-[#64748b]" />
           Ammo & countermeasures
         </div>
 
         {ammo ? (
-          <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 space-y-2 text-[11px] mono-telemetry">
+          <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-2 text-[11px] mono-telemetry">
             <div className="grid grid-cols-5 gap-1 text-center">
               {[
                 { label: 'ALL', val: ammo.overall },
@@ -283,13 +364,13 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
                   <div
                     key={item.label}
                     title={`${item.label}: ${item.val || 'Unknown'}`}
-                    className="rounded bg-[#232325] border border-white/[0.08] py-1 px-1 space-y-1"
+                    className="rounded bg-[#171a22] border border-white/[0.08] py-1 px-1 space-y-1"
                   >
-                    <div className="text-[11px] text-[#85858b]">{item.label}</div>
+                    <div className="text-[11px] text-[#64748b]">{item.label}</div>
                     <div className={`font-medium truncate ${meta.textClass}`}>
                       {meta.label}
                     </div>
-                    <div className="h-1 w-full rounded-full bg-[#141415] overflow-hidden">
+                    <div className="h-1 w-full rounded-full bg-[#0e1015] overflow-hidden">
                       <div
                         className={`h-full transition-[width] duration-300 ${meta.barClass}`}
                         style={{ width: `${meta.pct}%` }}
@@ -300,31 +381,32 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
               })}
             </div>
             <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.08]">
-              <div className="flex items-center justify-between rounded bg-[#232325] border border-white/[0.08] px-2 py-1">
-                <span className="text-[#85858b]">Decoys</span>
-                <span className="text-[#ededed] font-medium text-xs">
+              <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
+                <span className="text-[#64748b]">Decoys</span>
+                <span className="text-[#f1f5f9] font-medium text-xs">
                   {ammo.decoyCount}
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded bg-[#232325] border border-white/[0.08] px-2 py-1">
-                <span className="text-[#85858b]">Noise</span>
-                <span className="text-[#ededed] font-medium text-xs">
+              <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
+                <span className="text-[#64748b]">Noise</span>
+                <span className="text-[#f1f5f9] font-medium text-xs">
                   {ammo.noiseCount}
                 </span>
               </div>
             </div>
           </div>
         ) : (
-          <div className="text-[11px] text-[#85858b] rounded-md border border-white/[0.08] px-3 py-2">
+          <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
             No ammo telemetry reported
           </div>
         )}
       </section>
+      )}
 
-      {/* Annunciator Matrix */}
-      {(annunciatorItems.length > 0 || threatPills.length > 0) && (
+      {/* Annunciator Matrix (VehicleAnnunciator — only exists on VehicleState, never on ActorFrame) */}
+      {showVehicleSections && (annunciatorItems.length > 0 || threatPills.length > 0) && (
         <section className="space-y-2">
-          <div className="text-xs font-medium text-[#a1a1a6]">
+          <div className="text-xs font-medium text-[#94a3b8]">
             Annunciator matrix
           </div>
 
@@ -361,7 +443,7 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
                         ? 'bg-red-500/20 text-red-200 border-red-500/60'
                         : state === 'minor'
                           ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                          : 'bg-[#141415] text-[#85858b] border-white/[0.08]'
+                          : 'bg-[#0e1015] text-[#64748b] border-white/[0.08]'
                     }`}
                   >
                     <div className="flex items-center gap-1">
@@ -386,20 +468,20 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
       )}
 
       {/* UEC & Coordinates */}
-      <section className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 space-y-1 text-[11px] mono-telemetry">
+      <section className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-1 text-[11px] mono-telemetry">
         <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-[#85858b]">
+          <span className="inline-flex items-center gap-1.5 text-[#64748b]">
             <Coins className="w-3.5 h-3.5" />
             aUEC balance
           </span>
-          <span className="font-medium text-[#ededed]">
+          <span className="font-medium text-[#f1f5f9]">
             {typeof st?.uecBalance === 'number'
               ? `${st.uecBalance.toLocaleString()} aUEC`
               : '—'}
           </span>
         </div>
         {pos?.coords && (
-          <div className="text-[11px] text-[#85858b] pt-1 border-t border-white/[0.08] break-all">
+          <div className="text-[11px] text-[#64748b] pt-1 border-t border-white/[0.08] break-all">
             XYZ: {pos.coords.x.toFixed(1)}, {pos.coords.y.toFixed(1)},{' '}
             {pos.coords.z.toFixed(1)}
           </div>
@@ -409,18 +491,18 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
       {/* Extra Metadata */}
       {extraEntries.length > 0 && (
         <section className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#a1a1a6]">
-            <Info className="w-3.5 h-3.5 text-[#85858b]" />
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
+            <Info className="w-3.5 h-3.5 text-[#64748b]" />
             Extra telemetry
           </div>
-          <div className="rounded-lg bg-[#141415] border border-white/[0.08] divide-y divide-white/[0.08] text-[11px]">
+          <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] divide-y divide-white/[0.08] text-[11px]">
             {extraEntries.map(([k, v]) => (
               <div
                 key={k}
                 className="flex items-center justify-between gap-2 px-3 py-1.5"
               >
-                <span className="text-[#85858b] truncate">{k}</span>
-                <span className="mono-telemetry text-[#ededed] text-right break-all">
+                <span className="text-[#64748b] truncate">{k}</span>
+                <span className="mono-telemetry text-[#f1f5f9] text-right break-all">
                   {v}
                 </span>
               </div>

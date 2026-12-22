@@ -40,6 +40,44 @@ export function isCriticalPilot(pilot: PilotState): boolean {
   return false;
 }
 
+export function isPilotOnFoot(pilot: PilotState): boolean {
+  const st = pilot.status;
+  const ship = st?.shipHealth ?? null;
+  const loco = (st?.locomotion ?? '').toLowerCase();
+  return (
+    (!st?.shipName && !ship) ||
+    loco.includes('foot') ||
+    loco.includes('eva') ||
+    loco.includes('prone') ||
+    loco.includes('crouch')
+  );
+}
+
+export interface VehicleInstanceInfo {
+  displayName: string;
+  instanceId: string | null;
+}
+
+/**
+ * Extracts the trailing numeric entity ID from Star Citizen internal ship names
+ * (e.g. "RSI_CONSTELLATION_TAURUS_273463" -> displayName: "RSI Constellation Taurus", instanceId: "273463").
+ */
+export function parseVehicleInstance(shipName: string | undefined | null): VehicleInstanceInfo {
+  const raw = (shipName ?? '').trim();
+  if (!raw) return { displayName: '', instanceId: null };
+
+  const match = raw.match(/^(.*?)_(\d{4,})$/);
+  if (!match) {
+    return { displayName: raw, instanceId: null };
+  }
+
+  const base = match[1].replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    displayName: base || raw,
+    instanceId: match[2],
+  };
+}
+
 export type LimbSeverity = 'none' | 'minor' | 'moderate' | 'severe';
 
 export function classifyLimbSeverity(raw: string | undefined | null): LimbSeverity {
@@ -60,13 +98,13 @@ export function classifyLimbSeverity(raw: string | undefined | null): LimbSeveri
 export function limbBadgeStyle(severity: LimbSeverity): string {
   switch (severity) {
     case 'severe':
-      return 'bg-red-500/25 text-red-200 border-red-500/60';
+      return 'bg-red-500/20 text-red-200 border-red-500/50';
     case 'moderate':
-      return 'bg-amber-500/25 text-amber-200 border-amber-500/60';
+      return 'bg-amber-500/20 text-amber-200 border-amber-500/45';
     case 'minor':
-      return 'bg-yellow-500/20 text-yellow-200 border-yellow-500/45';
+      return 'bg-yellow-500/15 text-yellow-200 border-yellow-500/40';
     default:
-      return 'bg-slate-900/80 text-slate-400 border-slate-700/60';
+      return 'bg-[#0e1015] text-[#64748b] border-white/[0.06]';
   }
 }
 
@@ -331,4 +369,134 @@ export function computeFleetSummary(pilots: PilotState[]): FleetSummaryMetrics {
     avgQuantum: average(quantums),
     avgActorHp: average(actorHps),
   };
+}
+
+export interface AutoTelemetryAlert {
+  id: string;
+  pilotId: string;
+  callsign: string;
+  severity: 'critical' | 'warn';
+  label: string;
+  detail: string;
+}
+
+/**
+ * Derives live, automatic UI alerts directly from telemetry state.
+ * Distinct from manual FleetComms messages: these appear/clear automatically
+ * as pilot vitals, vehicle health, or annunciators cross critical thresholds.
+ */
+export function deriveCriticalAlerts(pilots: PilotState[]): AutoTelemetryAlert[] {
+  const alerts: AutoTelemetryAlert[] = [];
+
+  for (const p of pilots) {
+    const st = p.status;
+    const onFoot = isPilotOnFoot(p);
+    const ann = st?.annunciators;
+    const ship = st?.shipHealth;
+    const actor = st?.actorHealth;
+    const fuel = st?.fuel;
+
+    if (!onFoot && ann?.missileIncoming) {
+      alerts.push({
+        id: `${p.pilotId}:misl-inc`,
+        pilotId: p.pilotId,
+        callsign: p.callsign,
+        severity: 'critical',
+        label: 'Missile incoming',
+        detail: st?.location || p.position?.referenceFrame || st?.shipName || 'In flight',
+      });
+    } else if (!onFoot && ann?.missileLock) {
+      alerts.push({
+        id: `${p.pilotId}:misl-lock`,
+        pilotId: p.pilotId,
+        callsign: p.callsign,
+        severity: 'critical',
+        label: 'Missile lock',
+        detail: st?.location || p.position?.referenceFrame || st?.shipName || 'In flight',
+      });
+    }
+
+    if (!onFoot && typeof ship?.hull === 'number' && clampPercent(ship.hull) <= 35) {
+      alerts.push({
+        id: `${p.pilotId}:hull`,
+        pilotId: p.pilotId,
+        callsign: p.callsign,
+        severity: 'critical',
+        label: `Hull critical (${Math.round(clampPercent(ship.hull))}%)`,
+        detail: st?.shipName ? parseVehicleInstance(st.shipName).displayName : 'Vehicle',
+      });
+    }
+
+    if (actor && typeof actor.health === 'number' && clampPercent(actor.health) <= 35) {
+      alerts.push({
+        id: `${p.pilotId}:hp`,
+        pilotId: p.pilotId,
+        callsign: p.callsign,
+        severity: 'critical',
+        label: `HP critical (${Math.round(clampPercent(actor.health))}%)`,
+        detail: onFoot ? 'On foot / EVA' : st?.shipName ? parseVehicleInstance(st.shipName).displayName : 'Pilot',
+      });
+    }
+
+    if (actor) {
+      const limbs = [
+        { name: 'Head', val: actor.head },
+        { name: 'Torso', val: actor.torso },
+        { name: 'L-Arm', val: actor.leftArm },
+        { name: 'R-Arm', val: actor.rightArm },
+        { name: 'L-Leg', val: actor.leftLeg },
+        { name: 'R-Leg', val: actor.rightLeg },
+      ];
+      const severe = limbs.filter((l) => classifyLimbSeverity(l.val) === 'severe');
+      if (severe.length > 0) {
+        alerts.push({
+          id: `${p.pilotId}:t1`,
+          pilotId: p.pilotId,
+          callsign: p.callsign,
+          severity: 'critical',
+          label: `Severe injury (T1)`,
+          detail: severe.map((s) => s.name).join(', '),
+        });
+      }
+
+      if (typeof actor.oxygen === 'number' && clampPercent(actor.oxygen) <= 50) {
+        alerts.push({
+          id: `${p.pilotId}:o2`,
+          pilotId: p.pilotId,
+          callsign: p.callsign,
+          severity: 'warn',
+          label: `Low O2 (${Math.round(clampPercent(actor.oxygen))}%)`,
+          detail: st?.location || (onFoot ? 'On foot / EVA' : 'Cockpit'),
+        });
+      }
+    }
+
+    if (!onFoot && p.position?.isLanded === false && fuel) {
+      if (typeof fuel.hydrogen === 'number' && clampPercent(fuel.hydrogen) <= 15) {
+        alerts.push({
+          id: `${p.pilotId}:h2`,
+          pilotId: p.pilotId,
+          callsign: p.callsign,
+          severity: 'warn',
+          label: `Low H2 (${Math.round(clampPercent(fuel.hydrogen))}%)`,
+          detail: st?.location || p.position?.referenceFrame || 'In flight',
+        });
+      }
+      if (typeof fuel.quantum === 'number' && clampPercent(fuel.quantum) <= 15) {
+        alerts.push({
+          id: `${p.pilotId}:qt`,
+          pilotId: p.pilotId,
+          callsign: p.callsign,
+          severity: 'warn',
+          label: `Low QT (${Math.round(clampPercent(fuel.quantum))}%)`,
+          detail: st?.location || p.position?.referenceFrame || 'In flight',
+        });
+      }
+    }
+  }
+
+  return alerts.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'critical' ? -1 : 1;
+    return a.callsign.localeCompare(b.callsign);
+  });
 }

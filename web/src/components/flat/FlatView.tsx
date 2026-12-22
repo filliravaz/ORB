@@ -18,14 +18,21 @@ import { InspectorTab } from './InspectorTab';
 import { PilotCard } from './PilotCard';
 import {
   computeFleetSummary,
-  integrityColor,
+  deriveCriticalAlerts,
   isCriticalPilot,
+  isPilotOnFoot,
+  parseVehicleInstance,
   pilotHasThreat,
   pilotSeverityScore,
 } from './telemetryHelpers';
-import { RingGauge } from './TelemetryVisuals';
 
-type FleetFilter = 'all' | 'threats' | 'crimestat' | 'critical' | 'landed' | 'inflight';
+type FleetFilter =
+  | 'all'
+  | 'threats'
+  | 'crimestat'
+  | 'critical'
+  | 'landed'
+  | 'inflight';
 type FleetSort = 'callsign' | 'severity' | 'speed' | 'crimestat';
 type TacticalTab = 'inspector' | 'comms' | 'split';
 
@@ -34,10 +41,10 @@ const TACTICAL_TABS: TacticalTab[] = ['inspector', 'comms', 'split'];
 const FILTER_OPTIONS: { id: FleetFilter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'threats', label: 'Threats' },
-  { id: 'crimestat', label: 'Crimestat' },
-  { id: 'critical', label: 'Critical Health' },
+  { id: 'crimestat', label: 'CS' },
+  { id: 'critical', label: 'Critical' },
+  { id: 'inflight', label: 'In-flight' },
   { id: 'landed', label: 'Landed' },
-  { id: 'inflight', label: 'In-Flight' },
 ];
 
 export function FlatView() {
@@ -48,9 +55,11 @@ export function FlatView() {
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FleetFilter>('all');
-  const [sortBy, setSortBy] = useState<FleetSort>('callsign');
+  const [sortBy, setSortBy] = useState<FleetSort>('severity');
   const [rightTab, setRightTab] = useState<TacticalTab>('inspector');
-  const tabRefs = useRef<Partial<Record<TacticalTab, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<TacticalTab, HTMLButtonElement | null>>>(
+    {},
+  );
 
   const handleTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
@@ -76,6 +85,21 @@ export function FlatView() {
   );
 
   const summary = useMemo(() => computeFleetSummary(allPilots), [allPilots]);
+  const autoAlerts = useMemo(() => deriveCriticalAlerts(allPilots), [allPilots]);
+  const hasCriticalAuto = autoAlerts.some((a) => a.severity === 'critical');
+  const totalCommsCount = alerts.length + autoAlerts.length;
+
+  const filterCounts = useMemo<Record<FleetFilter, number>>(
+    () => ({
+      all: summary.total,
+      threats: summary.threats,
+      crimestat: summary.crimestat,
+      critical: summary.critical,
+      inflight: summary.inflight,
+      landed: summary.landed,
+    }),
+    [summary],
+  );
 
   const filteredPilots = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -131,168 +155,300 @@ export function FlatView() {
   const selectedPilot =
     (selectedPilotId ? pilotsMap[selectedPilotId] : null) ?? null;
 
+  // Group seated crew/gunners sharing the same trailing numeric vehicle instance ID
+  // (e.g. "AEGIS_REDEEMER_448912"). Pilots without an instance ID stay standalone cards.
+  const groupedCards = useMemo(() => {
+    const byInstance = new Map<string, typeof filteredPilots>();
+    const standalone: typeof filteredPilots = [];
+
+    for (const p of filteredPilots) {
+      if (isPilotOnFoot(p)) {
+        standalone.push(p);
+        continue;
+      }
+      const { instanceId } = parseVehicleInstance(p.status?.shipName);
+      if (!instanceId) {
+        standalone.push(p);
+        continue;
+      }
+      const list = byInstance.get(instanceId) ?? [];
+      list.push(p);
+      byInstance.set(instanceId, list);
+    }
+
+    const cards: { primary: (typeof filteredPilots)[number]; crew: typeof filteredPilots }[] = [];
+    for (const p of standalone) {
+      cards.push({ primary: p, crew: [] });
+    }
+    for (const list of byInstance.values()) {
+      const pilotIdx = list.findIndex(
+        (m) => (m.status?.crewRole ?? '').toLowerCase() === 'pilot',
+      );
+      const primaryIdx = pilotIdx >= 0 ? pilotIdx : 0;
+      const primary = list[primaryIdx];
+      const crew = list.filter((_, idx) => idx !== primaryIdx);
+      cards.push({ primary, crew });
+    }
+
+    // Preserve active sort order for primary cards
+    const order = new Map(filteredPilots.map((p, i) => [p.pilotId, i]));
+    cards.sort(
+      (a, b) => (order.get(a.primary.pilotId) ?? 0) - (order.get(b.primary.pilotId) ?? 0),
+    );
+    return cards;
+  }, [filteredPilots]);
+
   return (
-    <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4 p-4 tactical-grid-bg overflow-hidden">
-      {/* Left/Main Area: Fleet Roster & Status Grid */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-3">
-        {/* Telemetry Summary & Filter Bar */}
-        <div className="glass-panel rounded-xl p-3 flex flex-col gap-3 shrink-0">
-          {/* Top Row: Fleet Counts & Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-xs mono-telemetry text-[#ededed]">
-                <Users className="w-4 h-4 text-[#a1a1a6]" />
-                <span className="font-semibold">{summary.total}</span>
-                <span className="text-[#85858b]">Online</span>
-              </div>
-
+    <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 tactical-grid-bg overflow-hidden">
+      {/* Left/Main Area: Status Counters + Toolbar + High-Density Pilot Grid */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2.5">
+        {/* Compact Status Counters Row */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+          {/* Online KPI */}
+          <div className="glass-panel rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="text-[11px] font-medium text-[#94a3b8]">
+                Online
+              </span>
+              <span className="text-lg font-semibold mono-telemetry text-[#f1f5f9] leading-none">
+                {summary.total}
+              </span>
               {(summary.inflight > 0 || summary.landed > 0) && (
-                <div className="flex items-center gap-1 text-[11px] mono-telemetry text-[#a1a1a6] px-2 py-1 rounded bg-[#232325] border border-white/[0.08]">
-                  <Plane className="w-3 h-3 text-[#85858b]" />
-                  <span className="text-[#ededed]">{summary.inflight} Air</span>
-                  <span className="text-[#85858b]">/</span>
-                  <span className="text-emerald-300">{summary.landed} Lnd</span>
-                </div>
-              )}
-
-              {summary.threats > 0 && (
-                <div className="flex items-center gap-1 text-[11px] mono-telemetry text-red-200 px-2 py-1 rounded bg-red-500/20 border border-red-500/50 animate-pulse">
-                  <AlertTriangle className="w-3 h-3" />
-                  <span>{summary.threats} Threat</span>
-                </div>
-              )}
-
-              {summary.qtSpooled > 0 && (
-                <div className="flex items-center gap-1 text-[11px] mono-telemetry text-sky-300 px-2 py-1 rounded bg-sky-500/15 border border-sky-400/40">
-                  <Zap className="w-3 h-3" />
-                  <span>{summary.qtSpooled} QT</span>
-                </div>
-              )}
-
-              {summary.crimestat > 0 && (
-                <div className="flex items-center gap-1 text-[11px] mono-telemetry text-red-300 px-2 py-1 rounded bg-red-500/15 border border-red-500/35">
-                  <ShieldAlert className="w-3 h-3" />
-                  <span>{summary.crimestat} CS</span>
-                </div>
-              )}
-
-              {summary.critical > 0 && (
-                <div className="flex items-center gap-1 text-[11px] mono-telemetry text-amber-300 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/35">
-                  <Activity className="w-3 h-3" />
-                  <span>{summary.critical} Crit</span>
-                </div>
+                <span className="text-[10.5px] mono-telemetry text-[#64748b] inline-flex items-center gap-0.5 truncate">
+                  <Plane className="w-2.5 h-2.5 shrink-0" />
+                  {summary.inflight}/{summary.landed}
+                </span>
               )}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-64">
-              <div className="relative flex-1 max-w-xs min-w-40">
-                <Search className="w-3.5 h-3.5 text-[#85858b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search callsign, ship, location"
-                  className="w-full rounded-lg bg-[#141415] border border-white/[0.08] focus:border-sky-400/60 pl-8 pr-3 py-1.5 text-xs text-[#ededed] placeholder:text-[#85858b]"
-                />
-              </div>
-
-              <label className="inline-flex items-center gap-1 text-[11px] text-[#85858b] bg-[#141415] border border-white/[0.08] rounded-lg px-2 py-1">
-                <ArrowUpDown className="w-3 h-3 text-[#a1a1a6] shrink-0" />
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as FleetSort)}
-                  className="bg-transparent text-[#ededed] text-[11px] font-medium cursor-pointer"
-                  aria-label="Sort pilots"
-                >
-                  <option value="callsign" className="bg-[#141415]">Callsign</option>
-                  <option value="severity" className="bg-[#141415]">Priority</option>
-                  <option value="speed" className="bg-[#141415]">Speed</option>
-                  <option value="crimestat" className="bg-[#141415]">Crimestat</option>
-                </select>
-              </label>
-
-              <div className="flex items-center gap-1 flex-wrap">
-                {FILTER_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={filter === opt.id}
-                    onClick={() => setFilter(opt.id)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                      filter === opt.id
-                        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/50'
-                        : 'bg-[#232325] text-[#a1a1a6] hover:text-[#ededed] border border-white/[0.08]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <Users className="w-4 h-4 text-[#64748b] shrink-0" strokeWidth={1.6} />
           </div>
 
-          {/* Fleet Aggregate Radial Gauges (shown when pilots are connected) */}
-          {summary.total > 0 && (
-            <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <RingGauge
-                  label="Avg Hull"
-                  value={summary.avgHull}
-                  colorHex={integrityColor(summary.avgHull ?? 0, '#10b981')}
-                />
-                <RingGauge
-                  label="Avg Shld"
-                  value={summary.avgShield}
-                  colorHex={integrityColor(summary.avgShield ?? 0, '#38bdf8')}
-                />
-                <RingGauge
-                  label="Avg HP"
-                  value={summary.avgActorHp}
-                  colorHex={integrityColor(summary.avgActorHp ?? 0, '#34d399')}
-                />
-                <RingGauge
-                  label="Avg H2"
-                  value={summary.avgHydrogen}
-                  colorHex={integrityColor(summary.avgHydrogen ?? 0, '#38bdf8')}
-                />
-                <RingGauge
-                  label="Avg QT"
-                  value={summary.avgQuantum}
-                  colorHex={integrityColor(summary.avgQuantum ?? 0, '#f59e0b')}
-                />
-              </div>
-              <div className="text-[11px] mono-telemetry text-[#85858b] hidden sm:block">
-                Showing {filteredPilots.length} of {summary.total}
-              </div>
+          {/* Threats KPI */}
+          <div
+            className={`rounded-lg px-3 py-2 flex items-center justify-between gap-2 border ${
+              summary.threats > 0
+                ? 'bg-red-500/12 border-red-500/40'
+                : 'glass-panel'
+            }`}
+          >
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`text-[11px] font-medium ${
+                  summary.threats > 0 ? 'text-red-300' : 'text-[#94a3b8]'
+                }`}
+              >
+                Threats
+              </span>
+              <span
+                className={`text-lg font-semibold mono-telemetry leading-none ${
+                  summary.threats > 0 ? 'text-red-200' : 'text-[#f1f5f9]'
+                }`}
+              >
+                {summary.threats}
+              </span>
             </div>
-          )}
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 ${
+                summary.threats > 0
+                  ? 'text-red-300 animate-pulse'
+                  : 'text-[#64748b]'
+              }`}
+              strokeWidth={1.6}
+            />
+          </div>
+
+          {/* Critical / CS KPI */}
+          <div
+            className={`rounded-lg px-3 py-2 flex items-center justify-between gap-2 border ${
+              summary.critical > 0 || summary.crimestat > 0
+                ? 'bg-amber-500/10 border-amber-500/35'
+                : 'glass-panel'
+            }`}
+          >
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`text-[11px] font-medium ${
+                  summary.critical > 0 || summary.crimestat > 0
+                    ? 'text-amber-300'
+                    : 'text-[#94a3b8]'
+                }`}
+              >
+                Crit / CS
+              </span>
+              <span className="inline-flex items-baseline gap-1 mono-telemetry leading-none">
+                <span
+                  className={`text-lg font-semibold ${
+                    summary.critical > 0 ? 'text-amber-200' : 'text-[#f1f5f9]'
+                  }`}
+                >
+                  {summary.critical}
+                </span>
+                <span className="text-xs text-[#64748b]">/</span>
+                <span
+                  className={`text-sm font-semibold ${
+                    summary.crimestat > 0 ? 'text-red-300' : 'text-[#64748b]'
+                  }`}
+                >
+                  {summary.crimestat}
+                </span>
+              </span>
+            </div>
+            <ShieldAlert
+              className={`w-4 h-4 shrink-0 ${
+                summary.critical > 0 || summary.crimestat > 0
+                  ? 'text-amber-300'
+                  : 'text-[#64748b]'
+              }`}
+              strokeWidth={1.6}
+            />
+          </div>
+
+          {/* QT Spooled KPI */}
+          <div
+            className={`rounded-lg px-3 py-2 flex items-center justify-between gap-2 border ${
+              summary.qtSpooled > 0
+                ? 'bg-sky-500/10 border-sky-400/30'
+                : 'glass-panel'
+            }`}
+          >
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`text-[11px] font-medium ${
+                  summary.qtSpooled > 0 ? 'text-sky-300' : 'text-[#94a3b8]'
+                }`}
+              >
+                QT Spooled
+              </span>
+              <span
+                className={`text-lg font-semibold mono-telemetry leading-none ${
+                  summary.qtSpooled > 0 ? 'text-sky-200' : 'text-[#f1f5f9]'
+                }`}
+              >
+                {summary.qtSpooled}
+              </span>
+            </div>
+            <Zap
+              className={`w-4 h-4 shrink-0 ${
+                summary.qtSpooled > 0 ? 'text-sky-300' : 'text-[#64748b]'
+              }`}
+              strokeWidth={1.6}
+            />
+          </div>
+        </div>
+
+        {/* Unified Filter / Search / Sort Toolbar */}
+        <div className="glass-panel rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 flex-wrap">
+            {FILTER_OPTIONS.map((opt) => {
+              const active = filter === opt.id;
+              const count = filterCounts[opt.id];
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter(opt.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border ${
+                    active
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-400/35'
+                      : 'bg-transparent text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.04] border-transparent'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span
+                    className={`mono-telemetry text-[10.5px] ${
+                      active ? 'text-sky-200/80' : 'text-[#64748b]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 flex-1 justify-end min-w-56">
+            <div className="relative flex-1 max-w-64 min-w-40">
+              <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search callsign, ship, frame…"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.08] focus:border-sky-400/55 pl-8 pr-3 py-1.5 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#64748b] bg-[#0e1015] border border-white/[0.08] rounded-lg px-2.5 py-1.5">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as FleetSort)}
+                className="bg-transparent text-[#f1f5f9] text-[11px] font-medium cursor-pointer"
+                aria-label="Sort pilots"
+              >
+                <option value="severity" className="bg-[#12141a]">
+                  Priority
+                </option>
+                <option value="callsign" className="bg-[#12141a]">
+                  Callsign
+                </option>
+                <option value="speed" className="bg-[#12141a]">
+                  Speed
+                </option>
+                <option value="crimestat" className="bg-[#12141a]">
+                  Crimestat
+                </option>
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* Pilot Grid */}
         <div className="flex-1 min-h-0 overflow-y-auto pr-1">
           {filteredPilots.length === 0 ? (
-            <div className="h-full min-h-60 glass-panel rounded-xl flex flex-col items-center justify-center text-center p-8 text-[#85858b] space-y-2">
-              <Users className="w-8 h-8 text-[#85858b]" />
-              <p className="text-sm font-medium text-[#ededed]">
+            <div className="h-full min-h-60 glass-panel rounded-xl flex flex-col items-center justify-center text-center p-8 space-y-2.5">
+              <div className="w-11 h-11 rounded-xl bg-[#0e1015] border border-white/[0.08] flex items-center justify-center text-[#64748b]">
+                <Users className="w-5 h-5" strokeWidth={1.6} />
+              </div>
+              <p className="text-sm font-medium text-[#f1f5f9]">
                 {allPilots.length === 0
                   ? 'Awaiting fleet telemetry'
                   : 'No pilots match active filter'}
               </p>
-              <p className="text-xs text-[#a1a1a6] max-w-sm">
+              <p className="text-xs text-[#94a3b8] max-w-sm leading-relaxed">
                 {allPilots.length === 0
-                  ? 'Connect an ORB Desktop Client with a valid relay token to stream telemetry'
-                  : 'Clear the search query or switch the status filter above'}
+                  ? 'Connect an ORB desktop client with a valid relay token to see live ship and crew vitals here.'
+                  : 'Clear the search query or switch the status filter above.'}
               </p>
+              {allPilots.length > 0 && (filter !== 'all' || search) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter('all');
+                    setSearch('');
+                  }}
+                  className="mt-1 rounded-lg bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-[#f1f5f9] cursor-pointer"
+                >
+                  Reset filters
+                </button>
+              )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pb-2">
-              {filteredPilots.map((pilot) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5 pb-2">
+              {groupedCards.map(({ primary, crew }) => (
                 <PilotCard
-                  key={pilot.pilotId}
-                  pilot={pilot}
-                  selected={selectedPilotId === pilot.pilotId}
+                  key={primary.pilotId}
+                  pilot={primary}
+                  crew={crew}
+                  selected={selectedPilotId === primary.pilotId}
+                  selectedPilotId={selectedPilotId}
                   onSelect={() => {
-                    selectPilot(pilot.pilotId);
+                    selectPilot(primary.pilotId);
+                    setRightTab('inspector');
+                  }}
+                  onSelectPilot={(id) => {
+                    selectPilot(id);
                     setRightTab('inspector');
                   }}
                 />
@@ -303,11 +459,11 @@ export function FlatView() {
       </div>
 
       {/* Right Tactical Panel */}
-      <aside className="w-full lg:w-96 xl:w-[416px] shrink-0 min-h-84 lg:min-h-0 glass-panel rounded-xl flex flex-col overflow-hidden">
+      <aside className="w-full lg:w-[372px] xl:w-[396px] shrink-0 min-h-84 lg:min-h-0 glass-panel rounded-xl flex flex-col overflow-hidden">
         <div
           role="tablist"
           aria-label="Tactical inspector tabs"
-          className="grid grid-cols-3 border-b border-white/[0.08] bg-[#141415] shrink-0"
+          className="grid grid-cols-3 border-b border-white/[0.075] bg-[#0e1015] shrink-0"
         >
           <button
             ref={(el) => {
@@ -319,13 +475,13 @@ export function FlatView() {
             tabIndex={rightTab === 'inspector' ? 0 : -1}
             onClick={() => setRightTab('inspector')}
             onKeyDown={(e) => handleTabKeyDown(e, 'inspector')}
-            className={`flex items-center justify-center gap-2 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               rightTab === 'inspector'
-                ? 'border-sky-400 text-[#ededed] bg-[#19191b]'
-                : 'border-transparent text-[#85858b] hover:text-[#ededed]'
+                ? 'border-sky-400 text-[#f1f5f9] bg-[#12141a]'
+                : 'border-transparent text-[#64748b] hover:text-[#f1f5f9]'
             }`}
           >
-            <Activity className="w-3.5 h-3.5" />
+            <Activity className="w-3.5 h-3.5" strokeWidth={1.75} />
             Inspector
           </button>
 
@@ -339,17 +495,23 @@ export function FlatView() {
             tabIndex={rightTab === 'comms' ? 0 : -1}
             onClick={() => setRightTab('comms')}
             onKeyDown={(e) => handleTabKeyDown(e, 'comms')}
-            className={`flex items-center justify-center gap-2 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               rightTab === 'comms'
-                ? 'border-sky-400 text-[#ededed] bg-[#19191b]'
-                : 'border-transparent text-[#85858b] hover:text-[#ededed]'
+                ? 'border-sky-400 text-[#f1f5f9] bg-[#12141a]'
+                : 'border-transparent text-[#64748b] hover:text-[#f1f5f9]'
             }`}
           >
-            <Bell className="w-3.5 h-3.5" />
+            <Bell className="w-3.5 h-3.5" strokeWidth={1.75} />
             Comms
-            {alerts.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[11px] mono-telemetry leading-none">
-                {alerts.length}
+            {totalCommsCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10.5px] mono-telemetry leading-none ${
+                  hasCriticalAuto
+                    ? 'bg-red-500/25 text-red-200 animate-pulse'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {totalCommsCount}
               </span>
             )}
           </button>
@@ -364,20 +526,27 @@ export function FlatView() {
             tabIndex={rightTab === 'split' ? 0 : -1}
             onClick={() => setRightTab('split')}
             onKeyDown={(e) => handleTabKeyDown(e, 'split')}
-            className={`flex items-center justify-center gap-2 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               rightTab === 'split'
-                ? 'border-sky-400 text-[#ededed] bg-[#19191b]'
-                : 'border-transparent text-[#85858b] hover:text-[#ededed]'
+                ? 'border-sky-400 text-[#f1f5f9] bg-[#12141a]'
+                : 'border-transparent text-[#64748b] hover:text-[#f1f5f9]'
             }`}
           >
-            <Coins className="w-3.5 h-3.5" />
+            <Coins className="w-3.5 h-3.5" strokeWidth={1.75} />
             Split
           </button>
         </div>
 
         <div className="flex-1 min-h-0 overflow-hidden">
           {rightTab === 'inspector' && <InspectorTab pilot={selectedPilot} />}
-          {rightTab === 'comms' && <CommsAlertsTab />}
+          {rightTab === 'comms' && (
+            <CommsAlertsTab
+              onSelectPilot={(id) => {
+                selectPilot(id);
+                setRightTab('inspector');
+              }}
+            />
+          )}
           {rightTab === 'split' && <ContractSplitTab />}
         </div>
       </aside>

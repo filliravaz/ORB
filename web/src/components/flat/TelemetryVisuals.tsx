@@ -71,15 +71,15 @@ export function RingGauge({
             />
           )}
         </svg>
-        <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold mono-telemetry text-[#ededed]">
+        <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold mono-telemetry text-[#f1f5f9]">
           {hasValue ? Math.round(pct) : '—'}
         </span>
       </div>
       <div className="leading-tight">
-        <div className="text-[11px] text-[#85858b] font-normal">
+        <div className="text-[11px] text-[#64748b] font-normal">
           {label}
         </div>
-        <div className="text-[11px] mono-telemetry font-medium text-[#ededed]">
+        <div className="text-[11px] mono-telemetry font-medium text-[#f1f5f9]">
           {hasValue ? `${Math.round(pct)}%` : 'N/A'}
         </div>
       </div>
@@ -160,6 +160,47 @@ export function MiniShieldIcon({ faces, avgLevel }: MiniShieldIconProps) {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                               MiniBodyIcon                                 */
+/* -------------------------------------------------------------------------- */
+
+interface MiniBodyIconProps {
+  actor: ActorHealthDto | null | undefined;
+}
+
+export function MiniBodyIcon({ actor }: MiniBodyIconProps) {
+  const fillFor = (raw: string | undefined | null) => {
+    const sev = classifyLimbSeverity(raw);
+    if (sev === 'severe') return '#ef4444';
+    if (sev === 'moderate') return '#f59e0b';
+    if (sev === 'minor') return '#eab308';
+    return 'rgba(148, 163, 184, 0.38)';
+  };
+
+  return (
+    <svg
+      width={20}
+      height={28}
+      viewBox="0 0 20 28"
+      className="shrink-0"
+      aria-label="Suit medical status"
+    >
+      {/* Head */}
+      <circle cx="10" cy="4" r="2.6" fill={fillFor(actor?.head)} />
+      {/* Torso */}
+      <rect x="6.5" y="7.5" width="7" height="9" rx="1.8" fill={fillFor(actor?.torso)} />
+      {/* Left Arm */}
+      <rect x="3" y="8" width="2.6" height="8" rx="1.2" fill={fillFor(actor?.leftArm)} />
+      {/* Right Arm */}
+      <rect x="14.4" y="8" width="2.6" height="8" rx="1.2" fill={fillFor(actor?.rightArm)} />
+      {/* Left Leg */}
+      <rect x="6.6" y="17.5" width="2.9" height="9.2" rx="1.2" fill={fillFor(actor?.leftLeg)} />
+      {/* Right Leg */}
+      <rect x="10.5" y="17.5" width="2.9" height="9.2" rx="1.2" fill={fillFor(actor?.rightLeg)} />
+    </svg>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*                              ShieldSchematic                               */
 /* -------------------------------------------------------------------------- */
 
@@ -217,7 +258,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
   const hullCircum = 2 * Math.PI * hullR;
 
   return (
-    <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 flex flex-col sm:flex-row items-center gap-3">
+    <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 flex flex-col sm:flex-row items-center gap-3">
       {/* Radial SVG */}
       <div className="relative shrink-0">
         <svg width={160} height={160} viewBox="0 0 160 160">
@@ -319,7 +360,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             x={80}
             y={12}
             textAnchor="middle"
-            className="fill-[#ededed] text-[10px] font-medium mono-telemetry"
+            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
           >
             F {Math.round(fore)}%
           </text>
@@ -327,7 +368,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             x={80}
             y={155}
             textAnchor="middle"
-            className="fill-[#ededed] text-[10px] font-medium mono-telemetry"
+            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
           >
             A {Math.round(aft)}%
           </text>
@@ -335,7 +376,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             x={2}
             y={83}
             textAnchor="start"
-            className="fill-[#ededed] text-[10px] font-medium mono-telemetry"
+            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
           >
             {Math.round(port)}%
           </text>
@@ -343,7 +384,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             x={158}
             y={83}
             textAnchor="end"
-            className="fill-[#ededed] text-[10px] font-medium mono-telemetry"
+            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
           >
             {Math.round(stbd)}%
           </text>
@@ -354,7 +395,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
       <div className="flex-1 w-full space-y-2 text-[11px] mono-telemetry">
         <div className="space-y-1">
           <div className="flex justify-between">
-            <span className="text-[#85858b]">Hull</span>
+            <span className="text-[#64748b]">Hull</span>
             <span
               className="font-medium"
               style={{ color: integrityColor(hullPct) }}
@@ -362,7 +403,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
               {Math.round(hullPct)}%
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full transition-[width] duration-300"
               style={{
@@ -375,12 +416,12 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
 
         <div className="space-y-1">
           <div className="flex justify-between">
-            <span className="text-[#85858b]">Armor</span>
+            <span className="text-[#64748b]">Armor</span>
             <span className="font-medium text-amber-300">
               {Math.round(armorPct)}%
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full bg-amber-400 transition-[width] duration-300"
               style={{ width: `${armorPct}%` }}
@@ -390,7 +431,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
 
         <div className="space-y-1">
           <div className="flex justify-between">
-            <span className="text-[#85858b]">Shield avg</span>
+            <span className="text-[#64748b]">Shield avg</span>
             <span
               className="font-medium"
               style={{ color: shieldFaceStroke(avgPct) }}
@@ -398,7 +439,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
               {Math.round(avgPct)}%
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full transition-[width] duration-300"
               style={{
@@ -411,21 +452,21 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
 
         {(hasTop || hasBottom) && (
           <div className="grid grid-cols-2 gap-1 pt-2 border-t border-white/[0.08]">
-            <div className="rounded bg-[#232325] border border-white/[0.08] px-2 py-1 text-center">
-              <div className="text-[11px] text-[#85858b]">Top</div>
+            <div className="rounded bg-[#171a22] border border-white/[0.08] px-2 py-1 text-center">
+              <div className="text-[11px] text-[#64748b]">Top</div>
               <div
                 className="font-medium"
-                style={{ color: top !== null ? shieldFaceStroke(top) : '#85858b' }}
+                style={{ color: top !== null ? shieldFaceStroke(top) : '#64748b' }}
               >
                 {top !== null ? `${Math.round(top)}%` : '—'}
               </div>
             </div>
-            <div className="rounded bg-[#232325] border border-white/[0.08] px-2 py-1 text-center">
-              <div className="text-[11px] text-[#85858b]">Bot</div>
+            <div className="rounded bg-[#171a22] border border-white/[0.08] px-2 py-1 text-center">
+              <div className="text-[11px] text-[#64748b]">Bot</div>
               <div
                 className="font-medium"
                 style={{
-                  color: bottom !== null ? shieldFaceStroke(bottom) : '#85858b',
+                  color: bottom !== null ? shieldFaceStroke(bottom) : '#64748b',
                 }}
               >
                 {bottom !== null ? `${Math.round(bottom)}%` : '—'}
@@ -472,7 +513,7 @@ export function AttitudeHeadingWidget({
   const pitchOffsetPx = Math.max(-32, Math.min(32, (pitch / 45) * 26));
 
   return (
-    <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 flex items-center gap-3">
+    <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 flex items-center gap-3">
       {/* Artificial Horizon */}
       <div className="relative shrink-0 w-[92px] h-[92px]">
         <svg width={92} height={92} viewBox="0 0 92 92">
@@ -486,7 +527,7 @@ export function AttitudeHeadingWidget({
             cx="46"
             cy="46"
             r="41"
-            fill="#0f0f10"
+            fill="#0c0d10"
             stroke={hasAim ? 'rgba(56, 189, 248, 0.45)' : 'rgba(255, 255, 255, 0.16)'}
             strokeWidth="1.5"
           />
@@ -497,7 +538,7 @@ export function AttitudeHeadingWidget({
                 {/* Sky */}
                 <rect x="-80" y="-120" width="160" height="120" fill="rgba(56, 189, 248, 0.18)" />
                 {/* Ground */}
-                <rect x="-80" y="0" width="160" height="120" fill="#19191b" />
+                <rect x="-80" y="0" width="160" height="120" fill="#12141a" />
                 {/* Horizon Line */}
                 <line
                   x1="-70"
@@ -541,12 +582,12 @@ export function AttitudeHeadingWidget({
           <circle cx="46" cy="46" r="2" fill="#f59e0b" />
 
           {/* Heading Badge on Top Rim */}
-          <rect x="22" y="1" width="48" height="13" rx="3" fill="#0f0f10" stroke="rgba(255, 255, 255, 0.16)" strokeWidth="0.7" />
+          <rect x="22" y="1" width="48" height="13" rx="3" fill="#0c0d10" stroke="rgba(255, 255, 255, 0.16)" strokeWidth="0.7" />
           <text
             x="46"
             y="11"
             textAnchor="middle"
-            className="fill-[#ededed] text-[10px] font-medium mono-telemetry"
+            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
           >
             {heading !== null ? `${Math.round(heading).toString().padStart(3, '0')}°` : '---°'}
           </text>
@@ -556,40 +597,40 @@ export function AttitudeHeadingWidget({
       {/* Kinematics Grid */}
       <div className="flex-1 min-w-0 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] mono-telemetry">
         <div>
-          <div className="text-[11px] text-[#85858b]">Heading</div>
-          <div className="text-[#ededed] font-medium truncate">
+          <div className="text-[11px] text-[#64748b]">Heading</div>
+          <div className="text-[#f1f5f9] font-medium truncate">
             {formatHeading(aim?.headingDeg)}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[11px] text-[#85858b]">State</div>
+          <div className="text-[11px] text-[#64748b]">State</div>
           <div
-            className={`font-medium ${isLanded ? 'text-emerald-300' : 'text-[#ededed]'}`}
+            className={`font-medium ${isLanded ? 'text-emerald-300' : 'text-[#f1f5f9]'}`}
           >
             {isLanded === true ? 'Landed' : isLanded === false ? 'In-flight' : '—'}
           </div>
         </div>
         <div>
-          <div className="text-[11px] text-[#85858b]">Speed</div>
-          <div className="text-[#ededed] font-medium">{formatSpeed(speed)}</div>
+          <div className="text-[11px] text-[#64748b]">Speed</div>
+          <div className="text-[#f1f5f9] font-medium">{formatSpeed(speed)}</div>
         </div>
         <div className="text-right">
-          <div className="text-[11px] text-[#85858b]">Pitch / Roll</div>
-          <div className="text-[#a1a1a6]">
+          <div className="text-[11px] text-[#64748b]">Pitch / Roll</div>
+          <div className="text-[#94a3b8]">
             {hasAim ? `${Math.round(pitch)}° / ${Math.round(roll)}°` : '—'}
           </div>
         </div>
         <div>
-          <div className="text-[11px] text-[#85858b]">ALT (MSL)</div>
-          <div className="text-[#ededed]">{formatAltitude(altitude)}</div>
+          <div className="text-[11px] text-[#64748b]">ALT (MSL)</div>
+          <div className="text-[#f1f5f9]">{formatAltitude(altitude)}</div>
         </div>
         <div className="text-right">
-          <div className="text-[11px] text-[#85858b]">AGL (Radar)</div>
+          <div className="text-[11px] text-[#64748b]">AGL (Radar)</div>
           <div
             className={
               typeof radarAltitude === 'number' && !isLanded && radarAltitude > 0 && radarAltitude < 100
                 ? 'text-amber-300 font-medium'
-                : 'text-[#ededed]'
+                : 'text-[#f1f5f9]'
             }
           >
             {formatAltitude(radarAltitude)}
@@ -598,12 +639,12 @@ export function AttitudeHeadingWidget({
         {typeof boostReserves === 'number' && (
           <div className="col-span-2 pt-2 border-t border-white/[0.08] space-y-1">
             <div className="flex justify-between">
-              <span className="text-[11px] text-[#85858b]">Boost capacitor</span>
-              <span className="text-[#ededed] font-medium">
+              <span className="text-[11px] text-[#64748b]">Boost capacitor</span>
+              <span className="text-[#f1f5f9] font-medium">
                 {Math.round(clampPercent(boostReserves))}%
               </span>
             </div>
-            <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+            <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
               <div
                 className="h-full bg-sky-400 transition-[width] duration-300"
                 style={{ width: `${clampPercent(boostReserves)}%` }}
@@ -643,7 +684,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
   const byKey = Object.fromEntries(zones.map((z) => [z.key, z]));
 
   return (
-    <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 flex items-center gap-3">
+    <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 flex items-center gap-3">
       {/* Anatomical Silhouette SVG */}
       <svg
         width={76}
@@ -734,12 +775,12 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
       <div className="flex-1 min-w-0 space-y-2 text-[11px] mono-telemetry">
         <div className="space-y-1">
           <div className="flex justify-between">
-            <span className="text-[#85858b]">HP</span>
+            <span className="text-[#64748b]">HP</span>
             <span className="font-medium" style={{ color: integrityColor(hp) }}>
               {Math.round(hp)}%
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full transition-[width] duration-300"
               style={{ width: `${hp}%`, backgroundColor: integrityColor(hp) }}
@@ -749,7 +790,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
 
         <div className="space-y-1">
           <div className="flex justify-between">
-            <span className="text-[#85858b]">O2</span>
+            <span className="text-[#64748b]">O2</span>
             <span
               className="font-medium"
               style={{ color: integrityColor(o2, '#38bdf8') }}
@@ -757,7 +798,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
               {Math.round(o2)}%
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[#232325] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full transition-[width] duration-300"
               style={{
@@ -773,9 +814,9 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
             <div
               key={z.key}
               title={`${z.label}: ${z.raw || 'Nominal'}`}
-              className="flex items-center justify-between rounded bg-[#232325] border border-white/[0.08] px-2 py-0.5"
+              className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-0.5"
             >
-              <span className="text-[#85858b]">{z.label}</span>
+              <span className="text-[#64748b]">{z.label}</span>
               <span className={`font-medium ${z.style.textClass}`}>
                 {z.style.label}
               </span>

@@ -149,14 +149,14 @@ export function ContractSplitTab() {
 
   return (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
-      <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3 space-y-3">
+      <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#ededed]">
-            <Coins className="w-3.5 h-3.5 text-[#85858b]" />
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#f1f5f9]">
+            <Coins className="w-3.5 h-3.5 text-[#64748b]" />
             Contract split
           </span>
 
-          <div className="flex rounded-md bg-[#232325] border border-white/[0.08] p-1 text-[11px] font-medium">
+          <div className="flex rounded-md bg-[#171a22] border border-white/[0.08] p-1 text-[11px] font-medium">
             <button
               type="button"
               aria-pressed={splitMode === 'equal'}
@@ -164,7 +164,7 @@ export function ContractSplitTab() {
               className={`px-2 py-1 rounded cursor-pointer ${
                 splitMode === 'equal'
                   ? 'bg-sky-500/20 text-sky-300'
-                  : 'text-[#85858b] hover:text-[#ededed]'
+                  : 'text-[#64748b] hover:text-[#f1f5f9]'
               }`}
             >
               Equal
@@ -176,7 +176,7 @@ export function ContractSplitTab() {
               className={`px-2 py-1 rounded cursor-pointer ${
                 splitMode === 'weighted'
                   ? 'bg-sky-500/20 text-sky-300'
-                  : 'text-[#85858b] hover:text-[#ededed]'
+                  : 'text-[#64748b] hover:text-[#f1f5f9]'
               }`}
             >
               Weighted
@@ -186,7 +186,7 @@ export function ContractSplitTab() {
 
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">
-            <span className="text-[11px] text-[#85858b] block">
+            <span className="text-[11px] text-[#64748b] block">
               Total payout (aUEC)
             </span>
             <input
@@ -195,11 +195,11 @@ export function ContractSplitTab() {
               step={1000}
               value={grossPayout}
               onChange={(e) => setGrossPayout(e.target.value)}
-              className="w-full rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1.5 text-xs mono-telemetry text-[#ededed] focus:border-sky-400/60"
+              className="w-full rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1.5 text-xs mono-telemetry text-[#f1f5f9] focus:border-sky-400/60"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] text-[#85858b] block">
+            <span className="text-[11px] text-[#64748b] block">
               Expenses (aUEC)
             </span>
             <input
@@ -208,13 +208,13 @@ export function ContractSplitTab() {
               step={500}
               value={expenses}
               onChange={(e) => setExpenses(e.target.value)}
-              className="w-full rounded-md bg-[#19191b] border border-white/[0.08] px-2 py-1.5 text-xs mono-telemetry text-[#ededed] focus:border-sky-400/60"
+              className="w-full rounded-md bg-[#12141a] border border-white/[0.08] px-2 py-1.5 text-xs mono-telemetry text-[#f1f5f9] focus:border-sky-400/60"
             />
           </label>
         </div>
 
         <div className="flex items-center justify-between pt-2 border-t border-white/[0.08] text-xs mono-telemetry">
-          <span className="text-[#a1a1a6]">Net distributable</span>
+          <span className="text-[#94a3b8]">Net distributable</span>
           <span className="font-semibold text-emerald-300">
             {netPool.toLocaleString()} aUEC
           </span>
@@ -239,13 +239,13 @@ export function ContractSplitTab() {
             }
           }}
           placeholder="Add crew callsign"
-          className="flex-1 min-w-0 rounded-md bg-[#141415] border border-white/[0.08] px-2 py-1.5 text-xs text-[#ededed] placeholder:text-[#85858b] focus:border-sky-400/60"
+          className="flex-1 min-w-0 rounded-md bg-[#0e1015] border border-white/[0.08] px-2 py-1.5 text-xs text-[#f1f5f9] placeholder:text-[#64748b] focus:border-sky-400/60"
         />
         <button
           type="button"
           onClick={handleAddParticipant}
           disabled={!customCallsign.trim()}
-          className="inline-flex items-center gap-1 rounded-md bg-[#232325] hover:bg-[#2a2a2d] border border-white/[0.08] px-2 py-1.5 text-xs font-medium text-[#ededed] disabled:opacity-40 cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-md bg-[#171a22] hover:bg-[#2a2a2d] border border-white/[0.08] px-2 py-1.5 text-xs font-medium text-[#f1f5f9] disabled:opacity-40 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           Add
@@ -255,11 +255,11 @@ export function ContractSplitTab() {
       {/* Participants List */}
       <div className="space-y-2">
         {rows.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-white/[0.08] py-6 text-center text-[11px] text-[#85858b]">
+          <div className="rounded-lg border border-dashed border-white/[0.08] py-6 text-center text-[11px] text-[#64748b]">
             No online pilots yet — add a crew member above
           </div>
         ) : (
-          <div className="divide-y divide-white/[0.08] rounded-lg border border-white/[0.08] bg-[#141415]">
+          <div className="divide-y divide-white/[0.08] rounded-lg border border-white/[0.08] bg-[#0e1015]">
             {rows.map((row) => (
               <div
                 key={row.id}
@@ -270,13 +270,13 @@ export function ContractSplitTab() {
                     type="checkbox"
                     checked={row.included}
                     onChange={() => toggleIncluded(row.id, row.included)}
-                    className="rounded border-white/[0.16] bg-[#232325] text-sky-400 focus:ring-sky-500"
+                    className="rounded border-white/[0.16] bg-[#171a22] text-sky-400 focus:ring-sky-500"
                   />
                   <span
                     className={`truncate font-medium ${
                       row.included
-                        ? 'text-[#ededed]'
-                        : 'text-[#85858b] line-through'
+                        ? 'text-[#f1f5f9]'
+                        : 'text-[#64748b] line-through'
                     }`}
                   >
                     {row.callsign}
@@ -291,15 +291,15 @@ export function ContractSplitTab() {
                       step={0.5}
                       value={row.weight}
                       onChange={(e) => updateWeight(row.id, e.target.value)}
-                      className="w-16 rounded bg-[#232325] border border-white/[0.08] px-2 py-0.5 text-[11px] mono-telemetry text-right text-[#ededed]"
+                      className="w-16 rounded bg-[#171a22] border border-white/[0.08] px-2 py-0.5 text-[11px] mono-telemetry text-right text-[#f1f5f9]"
                       title="Share weight"
                     />
                   )}
                   <div className="text-right mono-telemetry min-w-24">
-                    <div className="text-[#ededed] font-medium">
+                    <div className="text-[#f1f5f9] font-medium">
                       {row.amount.toLocaleString()}
                     </div>
-                    <div className="text-[11px] text-[#85858b]">
+                    <div className="text-[11px] text-[#64748b]">
                       {row.sharePct.toFixed(1)}%
                     </div>
                   </div>
@@ -307,7 +307,7 @@ export function ContractSplitTab() {
                     <button
                       type="button"
                       onClick={() => removeManual(row.id)}
-                      className="p-2 min-w-8 min-h-8 inline-flex items-center justify-center rounded-md text-[#85858b] hover:text-red-300 cursor-pointer"
+                      className="p-2 min-w-8 min-h-8 inline-flex items-center justify-center rounded-md text-[#64748b] hover:text-red-300 cursor-pointer"
                       aria-label={`Remove ${row.callsign}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
