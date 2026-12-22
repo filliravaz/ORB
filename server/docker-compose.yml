@@ -3,15 +3,15 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: orb
-      POSTGRES_USER: orb
-      POSTGRES_PASSWORD: orb_dev_password
+      POSTGRES_DB: ${POSTGRES_DB:-orb}
+      POSTGRES_USER: ${POSTGRES_USER:-orb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orb_dev_password}
     ports:
       - "5432:5432"
     volumes:
       - orb_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U orb -d orb"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orb} -d ${POSTGRES_DB:-orb}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -25,11 +25,38 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=orb;Username=orb;Password=orb_dev_password"
-      Server__HttpPort: "8080"
-      Server__GrpcPort: "5001"
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:-orb_dev_password}"
+      Server__HttpPort: "${Server__HttpPort:-8080}"
+      Server__GrpcPort: "${Server__GrpcPort:-5001}"
       Recording__StoragePath: "/app/recordings"
+      Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost:5173}"
+      # Discord OAuth (set Auth__Discord__Enabled=false to disable)
+      Auth__Discord__Enabled: "${Auth__Discord__Enabled:-true}"
+      Auth__Discord__ClientId: "${Auth__Discord__ClientId:-}"
+      Auth__Discord__ClientSecret: "${Auth__Discord__ClientSecret:-}"
+      Auth__Discord__RedirectUri: "${Auth__Discord__RedirectUri:-http://localhost:8080/api/auth/callback/discord}"
+      Auth__Discord__GuildId: "${Auth__Discord__GuildId:-}"
+      Auth__Discord__VerifiedRoleId: "${Auth__Discord__VerifiedRoleId:-}"
+      Auth__Discord__AdminRoleId: "${Auth__Discord__AdminRoleId:-}"
+      # Optional External OAuth2 / OIDC Provider (Keycloak, Authentik, GitHub, Google, etc.)
+      Auth__External__Enabled: "${Auth__External__Enabled:-false}"
+      Auth__External__Name: "${Auth__External__Name:-SSO}"
+      Auth__External__ProviderKey: "${Auth__External__ProviderKey:-External}"
+      Auth__External__AuthorizeUrl: "${Auth__External__AuthorizeUrl:-}"
+      Auth__External__TokenUrl: "${Auth__External__TokenUrl:-}"
+      Auth__External__UserInfoUrl: "${Auth__External__UserInfoUrl:-}"
+      Auth__External__ClientId: "${Auth__External__ClientId:-}"
+      Auth__External__ClientSecret: "${Auth__External__ClientSecret:-}"
+      Auth__External__RedirectUri: "${Auth__External__RedirectUri:-http://localhost:8080/api/auth/callback/external}"
+      Auth__External__Scopes: "${Auth__External__Scopes:-openid profile email}"
+      Auth__External__SubjectClaim: "${Auth__External__SubjectClaim:-sub}"
+      Auth__External__CallsignClaim: "${Auth__External__CallsignClaim:-preferred_username}"
+      Auth__External__UsernameClaim: "${Auth__External__UsernameClaim:-preferred_username}"
+      Auth__External__AvatarClaim: "${Auth__External__AvatarClaim:-picture}"
+      Auth__External__RolesClaim: "${Auth__External__RolesClaim:-roles}"
+      Auth__External__VerifiedRoleValue: "${Auth__External__VerifiedRoleValue:-}"
+      Auth__External__AdminRoleValue: "${Auth__External__AdminRoleValue:-}"
     ports:
       - "8080:8080"
       - "5001:5001"

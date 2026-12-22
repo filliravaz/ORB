@@ -1,16 +1,18 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   KeyRound,
+  Loader2,
   LogIn,
   MonitorCheck,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { getDiscordLoginUrl } from '../../api/auth';
+import { getAuthProviders, type AuthProviderDto } from '../../api/auth';
 import { useAuthStore } from '../../store/authStore';
 
 const SETUP_STEPS = [
-  { icon: LogIn, label: 'Sign in', desc: 'Verify via Discord' },
+  { icon: LogIn, label: 'Sign in', desc: 'Verify your account' },
   { icon: KeyRound, label: 'Create token', desc: 'One-click key issue' },
   { icon: MonitorCheck, label: 'Connect app', desc: 'Paste in desktop relay' },
 ] as const;
@@ -19,6 +21,21 @@ export function LoginGate() {
   const { loading, error, devSignIn } = useAuthStore();
   const [devCallsign, setDevCallsign] = useState('CommandOne');
   const [asAdmin, setAsAdmin] = useState(true);
+  const [providers, setProviders] = useState<AuthProviderDto[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getAuthProviders()
+      .then((list) => {
+        if (!cancelled) setProviders(list);
+      })
+      .catch(() => {
+        if (!cancelled) setProviders([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleDevSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -68,8 +85,8 @@ export function LoginGate() {
                 Sign in to ORB
               </h1>
               <p className="text-sm text-[#94a3b8] leading-relaxed max-w-xs mx-auto">
-                Authenticate with Discord to generate your desktop relay token or
-                open fleet telemetry.
+                Sign in to generate your desktop relay token or open fleet
+                telemetry.
               </p>
             </div>
           </div>
@@ -87,14 +104,41 @@ export function LoginGate() {
             </div>
           )}
 
-          {/* Primary Action */}
-          <a
-            href={getDiscordLoginUrl()}
-            className="w-full flex items-center justify-center gap-2.5 rounded-lg bg-[#5865F2] hover:bg-[#4c58db] active:bg-[#414cc2] text-white font-medium text-sm py-3 px-4 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
-          >
-            <LogIn className="w-4 h-4" strokeWidth={2} />
-            Continue with Discord
-          </a>
+          {/* Enabled OAuth Provider Buttons */}
+          <div className="space-y-2.5">
+            {providers === null ? (
+              <div className="flex items-center justify-center gap-2 py-3 text-xs text-[#64748b]">
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
+                Loading sign-in options…
+              </div>
+            ) : providers.length === 0 ? (
+              <div className="rounded-lg bg-[#0e1015] border border-dashed border-white/[0.12] px-4 py-3 text-center text-xs text-[#94a3b8]">
+                No OAuth login providers are enabled on this server.
+              </div>
+            ) : (
+              providers.map((provider) => {
+                const isDiscord = provider.id === 'discord';
+                return (
+                  <a
+                    key={provider.id}
+                    href={provider.loginUrl}
+                    className={
+                      isDiscord
+                        ? 'w-full flex items-center justify-center gap-2.5 rounded-lg bg-[#5865F2] hover:bg-[#4c58db] active:bg-[#414cc2] text-white font-medium text-sm py-3 px-4 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                        : 'w-full flex items-center justify-center gap-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 active:bg-sky-600 text-[#0c0d10] font-medium text-sm py-3 px-4 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    }
+                  >
+                    {isDiscord ? (
+                      <LogIn className="w-4 h-4" strokeWidth={2} />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4" strokeWidth={2} />
+                    )}
+                    Continue with {provider.name}
+                  </a>
+                );
+              })
+            )}
+          </div>
 
           {/* 3-Step Flow Expectation */}
           <div className="grid grid-cols-3 gap-2 pt-5 border-t border-white/[0.075]">
@@ -150,7 +194,11 @@ export function LoginGate() {
                 disabled={loading}
                 className="shrink-0 rounded-lg bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.14] text-[#f1f5f9] font-medium text-xs py-2 px-3.5 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {loading ? 'Signing in…' : asAdmin ? 'Enter Admin' : 'Enter Member'}
+                {loading
+                  ? 'Signing in…'
+                  : asAdmin
+                    ? 'Enter Admin'
+                    : 'Enter Member'}
               </button>
             </div>
 
@@ -167,7 +215,7 @@ export function LoginGate() {
         )}
 
         <p className="text-center text-[11px] text-[#64748b]">
-          Authorized Discord guild members only
+          Authorized members only
         </p>
       </div>
     </div>

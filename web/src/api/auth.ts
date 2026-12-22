@@ -1,6 +1,12 @@
 import { apiFetch } from './http';
 import type { CreatedRelayTokenDto, UserDto } from '../types/telemetry';
 
+export interface AuthProviderDto {
+  id: string;
+  name: string;
+  loginUrl: string;
+}
+
 export interface DevLoginRequest {
   callsign?: string;
   asAdmin?: boolean;
@@ -16,8 +22,12 @@ export function getMe(): Promise<UserDto> {
   return apiFetch<UserDto>('/api/auth/me');
 }
 
+export function getAuthProviders(): Promise<AuthProviderDto[]> {
+  return apiFetch<AuthProviderDto[]>('/api/auth/providers');
+}
+
 export function getDiscordLoginUrl(): string {
-  return '/api/auth/login';
+  return '/api/auth/login/discord';
 }
 
 export function logout(): Promise<void> {

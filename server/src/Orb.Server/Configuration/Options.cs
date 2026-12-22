@@ -20,16 +20,41 @@ public sealed class AuthOptions
     public string FrontendBaseUrl { get; set; } = "http://localhost:5173";
     public int TokenCacheSeconds { get; set; } = 60;
     public DiscordAuthOptions Discord { get; set; } = new();
+    public ExternalOAuthOptions External { get; set; } = new();
 }
 
 public sealed class DiscordAuthOptions
 {
+    public bool Enabled { get; set; } = true;
     public string ClientId { get; set; } = string.Empty;
     public string ClientSecret { get; set; } = string.Empty;
     public string RedirectUri { get; set; } = "http://localhost:8080/api/auth/callback/discord";
     public string GuildId { get; set; } = string.Empty;
     public string VerifiedRoleId { get; set; } = string.Empty;
     public string AdminRoleId { get; set; } = string.Empty;
+}
+
+public sealed class ExternalOAuthOptions
+{
+    public bool Enabled { get; set; } = false;
+    public string Name { get; set; } = "SSO";
+    public string ProviderKey { get; set; } = "External";
+    public string AuthorizeUrl { get; set; } = string.Empty;
+    public string TokenUrl { get; set; } = string.Empty;
+    public string UserInfoUrl { get; set; } = string.Empty;
+    public string ClientId { get; set; } = string.Empty;
+    public string ClientSecret { get; set; } = string.Empty;
+    public string RedirectUri { get; set; } = "http://localhost:8080/api/auth/callback/external";
+    public string Scopes { get; set; } = "openid profile email";
+
+    // Configurable claim mappings for OIDC / generic OAuth2 providers
+    public string SubjectClaim { get; set; } = "sub";
+    public string CallsignClaim { get; set; } = "preferred_username";
+    public string UsernameClaim { get; set; } = "preferred_username";
+    public string AvatarClaim { get; set; } = "picture";
+    public string RolesClaim { get; set; } = "roles";
+    public string VerifiedRoleValue { get; set; } = string.Empty;
+    public string AdminRoleValue { get; set; } = string.Empty;
 }
 
 public sealed class RecordingOptions

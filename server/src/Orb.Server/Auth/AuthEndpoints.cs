@@ -19,31 +19,105 @@ public static class AuthEndpoints
     {
         var authGroup = app.MapGroup("/api/auth").RequireRateLimiting("auth");
 
+        authGroup.MapGet("/providers", (IOptions<AuthOptions> authOptions) =>
+        {
+            var opts = authOptions.Value;
+            var providers = new List<object>();
+
+            if (opts.Discord.Enabled)
+            {
+                providers.Add(new
+                {
+                    id = "discord",
+                    name = "Discord",
+                    loginUrl = "/api/auth/login/discord"
+                });
+            }
+
+            if (opts.External.Enabled)
+            {
+                providers.Add(new
+                {
+                    id = "external",
+                    name = string.IsNullOrWhiteSpace(opts.External.Name) ? "SSO" : opts.External.Name.Trim(),
+                    loginUrl = "/api/auth/login/external"
+                });
+            }
+
+            return Results.Ok(providers);
+        });
+
         authGroup.MapGet("/login", (
-            IExternalAuthProvider provider,
+            IOptions<AuthOptions> authOptions,
+            DiscordAuthProvider discordProvider,
+            ExternalOAuthProvider externalProvider,
             IMemoryCache cache) =>
         {
+            var opts = authOptions.Value;
+            var (providerId, provider) = opts.Discord.Enabled
+                ? ("discord", (IExternalAuthProvider)discordProvider)
+                : opts.External.Enabled
+                    ? ("external", (IExternalAuthProvider)externalProvider)
+                    : (string.Empty, null);
+
+            if (provider is null)
+            {
+                return Results.Json(
+                    new { error = "No OAuth login providers are currently enabled." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
             var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            cache.Set($"oauth_state:{state}", true, TimeSpan.FromMinutes(10));
+            cache.Set($"oauth_state:{state}", providerId, TimeSpan.FromMinutes(10));
             return Results.Redirect(provider.BuildAuthorizationUrl(state));
         });
 
-        authGroup.MapGet("/callback/discord", async (
+        authGroup.MapGet("/login/{providerId}", (
+            string providerId,
+            IOptions<AuthOptions> authOptions,
+            DiscordAuthProvider discordProvider,
+            ExternalOAuthProvider externalProvider,
+            IMemoryCache cache) =>
+        {
+            var normalizedId = providerId.Trim().ToLowerInvariant();
+            var provider = ResolveProvider(normalizedId, authOptions.Value, discordProvider, externalProvider);
+            if (provider is null)
+            {
+                return Results.NotFound(new { error = $"Auth provider '{providerId}' is not enabled." });
+            }
+
+            var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            cache.Set($"oauth_state:{state}", normalizedId, TimeSpan.FromMinutes(10));
+            return Results.Redirect(provider.BuildAuthorizationUrl(state));
+        });
+
+        authGroup.MapGet("/callback/{providerId}", async (
+            string providerId,
             string? code,
             string? state,
             HttpContext httpContext,
-            IExternalAuthProvider provider,
+            DiscordAuthProvider discordProvider,
+            ExternalOAuthProvider externalProvider,
             IMemoryCache cache,
             OrbDbContext db,
             IOptions<AuthOptions> authOptions,
             CancellationToken ct) =>
         {
+            var normalizedId = providerId.Trim().ToLowerInvariant();
+            var provider = ResolveProvider(normalizedId, authOptions.Value, discordProvider, externalProvider);
+            if (provider is null)
+            {
+                return Results.NotFound(new { error = $"Auth provider '{providerId}' is not enabled." });
+            }
+
             if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(state))
             {
                 return Results.BadRequest(new { error = "Missing code or state parameter." });
             }
 
-            if (!cache.TryGetValue($"oauth_state:{state}", out _))
+            if (!cache.TryGetValue($"oauth_state:{state}", out object? expectedObj)
+                || expectedObj is not string expectedProvider
+                || !string.Equals(expectedProvider, normalizedId, StringComparison.OrdinalIgnoreCase))
             {
                 return Results.BadRequest(new { error = "Invalid or expired OAuth state." });
             }
@@ -416,6 +490,18 @@ public static class AuthEndpoints
 
     public static bool TryGetUserId(ClaimsPrincipal principal, out Guid userId) =>
         Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+
+    private static IExternalAuthProvider? ResolveProvider(
+        string providerId,
+        AuthOptions opts,
+        DiscordAuthProvider discordProvider,
+        ExternalOAuthProvider externalProvider) =>
+        providerId switch
+        {
+            "discord" when opts.Discord.Enabled => discordProvider,
+            "external" when opts.External.Enabled => externalProvider,
+            _ => null
+        };
 
     private static object ToUserDto(User user) => new
     {

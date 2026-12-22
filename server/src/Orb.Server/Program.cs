@@ -57,7 +57,9 @@ builder.Services.AddDbContext<OrbDbContext>(options =>
 
 // Caching, Auth & CORS
 builder.Services.AddMemoryCache();
-builder.Services.AddHttpClient<IExternalAuthProvider, DiscordAuthProvider>();
+builder.Services.AddHttpClient<DiscordAuthProvider>();
+builder.Services.AddHttpClient<ExternalOAuthProvider>();
+builder.Services.AddScoped<IExternalAuthProvider>(sp => sp.GetRequiredService<DiscordAuthProvider>());
 builder.Services.AddSingleton<ITokenService, TokenService>();
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
