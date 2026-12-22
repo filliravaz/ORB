@@ -555,6 +555,14 @@ export function SimpleView() {
         </div>
       )}
 
+      {/* Work In Progress Badge */}
+      <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20">
+        <div className="inline-flex items-center gap-2 rounded-lg bg-amber-500/25 backdrop-blur-md border border-amber-400/70 px-4 py-1.5 text-xs font-semibold tracking-wide uppercase text-amber-100 shadow-[0_6px_20px_rgba(245,158,11,0.25)]">
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" strokeWidth={2} />
+          <span>Work In Progress</span>
+        </div>
+      </div>
+
       {/* System Load Error Banner */}
       {systemError && !showMissingCatalogOverlay && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 hud-panel border-red-500/35 rounded-lg px-4 py-2.5 flex items-center gap-3 text-xs text-red-200">

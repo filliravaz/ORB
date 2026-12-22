@@ -23,10 +23,11 @@ const VIEW_OPTIONS: {
   id: ActiveView;
   label: string;
   icon: typeof LayoutGrid;
+  wip?: boolean;
 }[] = [
   { id: 'flat', label: 'Flat', icon: LayoutGrid },
-  { id: 'simple', label: 'Simple', icon: Compass },
-  { id: 'detailed', label: 'Detailed', icon: Box },
+  { id: 'simple', label: 'Simple', icon: Compass, wip: true },
+  { id: 'detailed', label: 'Detailed', icon: Box, wip: true },
 ];
 
 export function TopBar({ onOpenTokens }: TopBarProps) {
@@ -134,6 +135,11 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
               >
                 <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span className="hidden sm:inline">{opt.label}</span>
+                {opt.wip && (
+                  <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/55 text-[9.5px] font-semibold mono-telemetry leading-none text-amber-200 uppercase">
+                    WIP
+                  </span>
+                )}
               </button>
             );
           })}

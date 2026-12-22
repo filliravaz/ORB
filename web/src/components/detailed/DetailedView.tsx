@@ -337,6 +337,14 @@ export function DetailedView() {
         {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
       />
 
+      {/* Work In Progress Badge */}
+      <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20">
+        <div className="inline-flex items-center gap-2 rounded-lg bg-amber-500/25 backdrop-blur-md border border-amber-400/70 px-4 py-1.5 text-xs font-semibold tracking-wide uppercase text-amber-100 shadow-[0_6px_20px_rgba(245,158,11,0.25)]">
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" strokeWidth={2} />
+          <span>Work In Progress</span>
+        </div>
+      </div>
+
       {/* TOP-LEFT POI HEADER */}
       <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[calc(100%-24px)] flex-col gap-2">
         <div className="hud-panel pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-2">
