@@ -1,0 +1,216 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v1.0.0 or v1.0.0-beta.1)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Determine release metadata & whether this tag is a pre-release
+  # ---------------------------------------------------------------------------
+  meta:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
+      is_prerelease: ${{ steps.info.outputs.is_prerelease }}
+      owner: ${{ steps.info.outputs.owner }}
+    steps:
+      - name: Compute version and pre-release flag
+        id: info
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+
+          # Any semver pre-release identifier (e.g. -alpha, -beta.1, -rc.2, -dev, -pre)
+          if [[ "$TAG" =~ -(alpha|beta|rc|pre|dev|nightly|canary|snapshot)([.\-0-9a-zA-Z]*)?$ || "$TAG" =~ -[0-9A-Za-z] ]]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
+
+          echo "Tag: $TAG | Version: $VERSION | Pre-release: $IS_PRE | Owner: $OWNER"
+
+  # ---------------------------------------------------------------------------
+  # 2. Build & push Docker images to GHCR (server & web)
+  # ---------------------------------------------------------------------------
+  docker:
+    name: GHCR image (${{ matrix.component }})
+    needs: meta
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: server
+            image: orb-server
+            context: .
+            dockerfile: server/Dockerfile
+          - component: web
+            image: orb-web
+            context: ./web
+            dockerfile: web/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata & tags
+        id: docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ needs.meta.outputs.owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=${{ needs.meta.outputs.version }}
+            type=raw,value=${{ needs.meta.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.meta.outputs.tag }},enable=${{ needs.meta.outputs.is_prerelease == 'false' }}
+            type=semver,pattern={{major}},value=${{ needs.meta.outputs.tag }},enable=${{ needs.meta.outputs.is_prerelease == 'false' }}
+            type=raw,value=latest,enable=${{ needs.meta.outputs.is_prerelease == 'false' }}
+            type=raw,value=prerelease,enable=${{ needs.meta.outputs.is_prerelease == 'true' }}
+            type=sha,prefix=sha-
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  # ---------------------------------------------------------------------------
+  # 3. Build Rust desktop client for Windows and Linux
+  # ---------------------------------------------------------------------------
+  client:
+    name: Build client (${{ matrix.os_label }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: windows-x64
+            runner: windows-latest
+            archive_ext: zip
+          - os_label: linux-x64
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Install Linux GUI & GL dependencies
+        if: matrix.runner == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgl1-mesa-dev \
+            libgtk-3-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxrandr-dev \
+            libwayland-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+          key: ${{ matrix.os_label }}
+
+      - name: Build release binary
+        working-directory: client
+        run: cargo build --release
+
+      - name: Package Windows binary
+        if: matrix.runner == 'windows-latest'
+        shell: pwsh
+        run: |
+          $archive = "orb-client-${{ needs.meta.outputs.tag }}-${{ matrix.os_label }}.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "client/target/release/orb-client.exe" -DestinationPath "dist/$archive" -Force
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $archive" | Set-Content -Path "dist/$archive.sha256" -NoNewline
+
+      - name: Package Linux binary
+        if: matrix.runner == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ARCHIVE="orb-client-${{ needs.meta.outputs.tag }}-${{ matrix.os_label }}.tar.gz"
+          mkdir -p dist
+          tar -czf "dist/$ARCHIVE" -C client/target/release orb-client
+          (cd dist && sha256sum "$ARCHIVE" > "$ARCHIVE.sha256")
+
+      - name: Upload client artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: orb-client-${{ matrix.os_label }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 4. Publish GitHub Release with client binaries & checksums
+  # ---------------------------------------------------------------------------
+  release:
+    name: Publish GitHub Release
+    needs: [meta, docker, client]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download client artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: ORB ${{ needs.meta.outputs.tag }}
+          prerelease: ${{ needs.meta.outputs.is_prerelease }}
+          make_latest: ${{ needs.meta.outputs.is_prerelease == 'false' && 'true' || 'false' }}
+          generate_release_notes: true
+          files: release-assets/*
