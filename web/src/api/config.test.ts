@@ -53,6 +53,30 @@ test('resolvePublicGrpcAddress expands bare ports and Nginx paths against curren
   );
 });
 
+test('resolvePublicGrpcAddress uses grpcTls scheme for direct ports when frontend is http', () => {
+  const httpLoc = {
+    protocol: 'http:',
+    hostname: 'localhost',
+    origin: 'http://localhost:5173',
+  };
+  assert.equal(
+    resolvePublicGrpcAddress('', 5001, httpLoc, true),
+    'https://localhost:5001',
+  );
+  assert.equal(
+    resolvePublicGrpcAddress('', 5001, httpLoc, false),
+    'http://localhost:5001',
+  );
+  assert.equal(
+    resolvePublicGrpcAddress(':8443', 5001, httpLoc, true),
+    'https://localhost:8443',
+  );
+  assert.equal(
+    resolvePublicGrpcAddress('/grpc', 5001, httpLoc, true),
+    'http://localhost:5173/grpc',
+  );
+});
+
 test('resolvePublicGrpcAddress rejects protocol-relative URLs and prepends scheme to bare hosts', () => {
   assert.equal(
     resolvePublicGrpcAddress('//evil.example/grpc', 5001, LOC),

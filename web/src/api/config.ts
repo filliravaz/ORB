@@ -8,6 +8,7 @@ export interface RuntimeConfig {
 export interface PublicServerConfig {
   publicGrpcAddress: string;
   grpcPort: number;
+  grpcTls: boolean;
 }
 
 const DEFAULT_CONFIG: RuntimeConfig = {
@@ -17,6 +18,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
 const DEFAULT_SERVER_CONFIG: PublicServerConfig = {
   publicGrpcAddress: '',
   grpcPort: 5001,
+  grpcTls: true,
 };
 
 let cachedConfig: RuntimeConfig | null = null;
@@ -44,7 +46,11 @@ export async function getPublicServerConfig(): Promise<PublicServerConfig> {
       json.grpcPort <= 65535
         ? json.grpcPort
         : DEFAULT_SERVER_CONFIG.grpcPort;
-    cachedServerConfig = { publicGrpcAddress, grpcPort };
+    const grpcTls =
+      typeof json.grpcTls === 'boolean'
+        ? json.grpcTls
+        : DEFAULT_SERVER_CONFIG.grpcTls;
+    cachedServerConfig = { publicGrpcAddress, grpcPort, grpcTls };
     return cachedServerConfig;
   } catch {
     return DEFAULT_SERVER_CONFIG;
@@ -55,13 +61,15 @@ export function resolvePublicGrpcAddress(
   raw: string | null | undefined,
   grpcPort = DEFAULT_SERVER_CONFIG.grpcPort,
   location?: Pick<Location, 'protocol' | 'hostname' | 'origin'>,
+  grpcTls = DEFAULT_SERVER_CONFIG.grpcTls,
 ): string {
   const loc =
     location ?? (typeof window !== 'undefined' ? window.location : undefined);
+  const directScheme = grpcTls ? 'https:' : 'http:';
   const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
 
   if (!trimmed) {
-    return loc ? `${loc.protocol}//${loc.hostname}:${grpcPort}` : `:${grpcPort}`;
+    return loc ? `${directScheme}//${loc.hostname}:${grpcPort}` : `:${grpcPort}`;
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
@@ -69,7 +77,7 @@ export function resolvePublicGrpcAddress(
   }
 
   if (trimmed.startsWith('//')) {
-    return loc ? `${loc.protocol}//${loc.hostname}:${grpcPort}` : `:${grpcPort}`;
+    return loc ? `${directScheme}//${loc.hostname}:${grpcPort}` : `:${grpcPort}`;
   }
 
   if (trimmed.startsWith('/')) {
@@ -80,12 +88,11 @@ export function resolvePublicGrpcAddress(
   if (portMatch) {
     const port = Number(portMatch[1]);
     if (port >= 1 && port <= 65535) {
-      return loc ? `${loc.protocol}//${loc.hostname}:${port}` : `:${port}`;
+      return loc ? `${directScheme}//${loc.hostname}:${port}` : `:${port}`;
     }
   }
 
-  const scheme = loc?.protocol ?? 'https:';
-  return `${scheme}//${trimmed}`;
+  return `${directScheme}//${trimmed}`;
 }
 
 export async function getRuntimeConfig(): Promise<RuntimeConfig> {

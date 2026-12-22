@@ -16,7 +16,12 @@ export function GrpcEndpointDisplay() {
     void getPublicServerConfig().then((cfg) => {
       if (!cancelled) {
         setAddress(
-          resolvePublicGrpcAddress(cfg.publicGrpcAddress, cfg.grpcPort),
+          resolvePublicGrpcAddress(
+            cfg.publicGrpcAddress,
+            cfg.grpcPort,
+            undefined,
+            cfg.grpcTls,
+          ),
         );
       }
     });
