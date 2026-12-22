@@ -6,19 +6,15 @@ use crate::state::LinkStatus;
 use crate::store::settings;
 use crate::win32_overlay;
 
-use super::theme;
 use super::OrbHudApp;
+use super::theme::{
+    self, DANGER, DANGER_SOFT, DIVIDER, ELEVATED, MUTED, OK, OK_SOFT, PRIMARY, PRIMARY_SOFT,
+    SURFACE_WELL, TXT, TXT_SECONDARY, WARN, WARN_SOFT, draw_orb_icon, gauge_color,
+};
 
-/// Size of the bottom-right resize grip, in points.
-const GRIP: f32 = 14.0;
-/// Gap between the grip and the window's bottom-right corner, in points.
-const GRIP_MARGIN: f32 = 4.0;
-
-/// Overlay UI surface: the in-game HUD. Moved verbatim from the old `hud.rs`
-/// so behaviour is byte-identical when the Client UI is closed.
+/// In-game Tactical HUD overlay rendered inside its own transparent viewport.
 pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     let (
-        visible,
         interactive,
         sc_status,
         sc_auth_error,
@@ -31,85 +27,85 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     ) = {
         let guard = app.hud_state.lock().unwrap();
         (
-            guard.visible,
             guard.interactive,
             guard.sc_status.clone(),
             guard.sc_auth_error.clone(),
             guard.relay_status.clone(),
             guard.online_pilots,
             guard.telemetry.clone(),
-            guard.alerts.iter().take(6).cloned().collect::<Vec<_>>(),
+            guard.alerts.iter().take(if app.overlay.compact { 3 } else { 5 }).cloned().collect::<Vec<_>>(),
             guard.last_notice.clone(),
             guard.pending_profile.clone(),
         )
     };
 
-    // Active profile snapshot for the consent diff line.
     let active_profile = app.profile.read().unwrap().clone();
-
-    let _ = visible;
-
+    let compact = app.overlay.compact;
     let panel_fill = if interactive {
-        theme::PANEL
+        egui::Color32::from_rgb(16, 19, 25)
     } else {
-        theme::PANEL_LOCKED
+        egui::Color32::from_rgb(12, 14, 19)
     };
+    let border_col = theme::overlay_border(interactive);
+
+    let has_below_telemetry = !alerts.is_empty()
+        || last_notice.is_some()
+        || interactive
+        || app.overlay.debug_line;
+    let margin_y: i8 = if compact { 8 } else { 10 };
 
     let frame_style = egui::Frame::NONE
         .fill(panel_fill)
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            if interactive {
-                theme::PRIMARY
-            } else {
-                theme::PRIMARY_DIM
-            },
-        ))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(10));
+        .stroke(egui::Stroke::new(1.0_f32, border_col))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(12, margin_y));
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE)
+        .frame(egui::Frame::NONE.fill(win32_overlay::OVERLAY_COLOR_KEY))
         .show(ctx, |ui| {
-            // The CentralPanel fills the window and the teal frame is drawn on
-            // top of it, so the CentralPanel rect *is* the visible panel's rect.
-            // Anchor the resize grip to its bottom-right corner (not the OS
-            // window rect) so it always sits on the teal-bordered panel.
             let panel_rect = ui.max_rect();
-            frame_style.show(ui, |ui| {
-                // Header bar
-                let header_resp = ui.horizontal(|ui| {
-                    ui.strong(
-                        egui::RichText::new("ORB")
-                            .color(theme::PRIMARY)
-                            .size(14.0),
-                    );
-                    status_pill(ui, "SC", &sc_status);
-                    status_pill(ui, "RELAY", &relay_status);
 
+            let inner_resp = frame_style.show(ui, |ui| {
+                // Keep width filling the window; height auto-fits content
+                // so neither locked nor interactive mode ever clips or wastes space.
+                ui.set_min_width(ui.available_width());
+                // Header / drag bar.
+                let header_resp = ui.horizontal(|ui| {
+                    draw_orb_icon(ui, app.icon_texture.as_ref(), 18.0);
+                    ui.label(egui::RichText::new("ORB").size(12.0).strong().color(TXT));
+
+                    ui.add_space(4.0);
+                    link_dot(ui, "SC", &sc_status);
+                    ui.add_space(2.0);
+                    link_dot(ui, "RLY", &relay_status);
+
+                    ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(t_fmt("overlay.fleet", &[&online_pilots.to_string()]))
-                            .size(11.0)
-                            .color(theme::MUTED),
+                        egui::RichText::new(format!("{online_pilots}"))
+                            .monospace()
+                            .size(10.5)
+                            .color(TXT_SECONDARY),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mode_text = if interactive {
-                            t_fmt("overlay.mode_interact", &[&app.config.hotkeys.toggle_interact])
+                        let (mode_text, mode_col, mode_bg) = if interactive {
+                            (
+                                t_fmt("overlay.mode_interact", &[&app.config.hotkeys.toggle_interact]),
+                                WARN,
+                                WARN_SOFT,
+                            )
                         } else {
-                            t_fmt("overlay.mode_locked", &[&app.config.hotkeys.toggle_interact])
+                            (
+                                t_fmt("overlay.mode_locked", &[&app.config.hotkeys.toggle_interact]),
+                                MUTED,
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+                            )
                         };
-                        let mode_color = if interactive {
-                            theme::WARN
-                        } else {
-                            theme::MUTED
-                        };
-                        ui.label(egui::RichText::new(mode_text).size(10.5).color(mode_color));
+                        pill_chip(ui, &mode_text, mode_col, mode_bg);
                     });
                 });
 
-                // Drag support: while the overlay is interactive (not
-                // click-through), dragging the header bar moves the window.
+                // Dragging header moves the overlay window while interactive.
                 if interactive {
                     let drag = ui.interact(
                         header_resp.response.rect,
@@ -122,57 +118,66 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     }
                     if drag.drag_stopped() {
                         app.overlay_dragging = false;
-                        persist_geometry(app);
+                        persist_geometry(ctx, app, false);
                     }
                 }
 
-                ui.separator();
+                hud_divider(ui);
 
-                // S9 consent prompt: a pushed telemetry profile awaits a
-                // decision and the SC link is up, so the prompt lives here on
-                // the overlay (the Client UI card takes it when the link is
-                // down). Mirrors the passphrase block: title + diff + buttons,
-                // or the interact hint while the overlay is locked.
+                // S9 consent prompt when SC is connected.
                 if sc_status == LinkStatus::Connected
                     && let Some(pending) = pending_profile
                 {
-                    ui.label(
-                        egui::RichText::new(
-                            t_fmt("consent.title", &[&pending.revision.to_string()]),
-                        )
-                        .size(10.5)
-                        .color(theme::WARN),
-                    );
-                    let diff = crate::state::profile_diff(&active_profile, &pending);
-                    if !diff.is_empty() {
-                        ui.label(
-                            egui::RichText::new(diff)
-                                .size(10.5)
-                                .color(theme::TXT_SECONDARY),
-                        );
-                    }
-                    if interactive {
-                        ui.horizontal(|ui| {
-                            if ui.button(t("consent.approve")).clicked() {
-                                app.send_profile_decision(true);
+                    egui::Frame::new()
+                        .fill(WARN_SOFT)
+                        .stroke(egui::Stroke::new(1.0_f32, WARN.gamma_multiply(0.5)))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(t_fmt(
+                                    "consent.title",
+                                    &[&pending.revision.to_string()],
+                                ))
+                                .size(11.0)
+                                .strong()
+                                .color(WARN),
+                            );
+                            let diff = crate::state::profile_diff(&active_profile, &pending);
+                            if !diff.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(diff)
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(TXT_SECONDARY),
+                                );
                             }
-                            if ui.button(t("consent.deny")).clicked() {
-                                app.send_profile_decision(false);
+                            if interactive {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if hud_btn(ui, t("consent.approve"), PRIMARY) {
+                                        app.send_profile_decision(true);
+                                    }
+                                    if hud_btn(ui, t("consent.deny"), MUTED) {
+                                        app.send_profile_decision(false);
+                                    }
+                                });
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(t_fmt(
+                                        "consent.hint",
+                                        &[&app.config.hotkeys.toggle_interact],
+                                    ))
+                                    .size(10.5)
+                                    .color(TXT_SECONDARY),
+                                );
                             }
                         });
-                    } else {
-                        ui.label(
-                            egui::RichText::new(
-                                t_fmt("consent.hint", &[&app.config.hotkeys.toggle_interact]),
-                            )
-                            .size(10.5)
-                            .color(theme::MUTED),
-                        );
-                    }
-                    ui.separator();
+                    ui.add_space(4.0);
                 }
 
-                // Telemetry passphrase prompt when unauthenticated
+                // SC passphrase prompt.
                 if sc_status == LinkStatus::Unauthenticated {
                     ui.label(
                         egui::RichText::new(
@@ -180,8 +185,8 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 .as_deref()
                                 .unwrap_or(t("overlay.passphrase_required")),
                         )
-                        .size(10.5)
-                        .color(theme::WARN),
+                        .size(11.0)
+                        .color(WARN),
                     );
                     if !interactive {
                         ui.label(
@@ -190,56 +195,61 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                 &[&app.config.hotkeys.toggle_interact],
                             ))
                             .size(10.5)
-                            .color(theme::MUTED),
+                            .color(MUTED),
                         );
                     }
-                    ui.separator();
+                    if has_below_telemetry {
+                        hud_divider(ui);
+                    }
                 }
 
-                // Telemetry strip
+                // Telemetry instrument block.
                 if !telemetry.ship_name.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(&telemetry.ship_name)
                                 .strong()
-                                .size(12.0)
-                                .color(theme::TXT),
+                                .size(12.5)
+                                .color(TXT),
                         );
                         if !telemetry.master_mode.is_empty() {
-                            ui.label(
-                                egui::RichText::new(format!("[{}]", telemetry.master_mode))
-                                    .size(11.0)
-                                    .color(theme::PRIMARY),
-                            );
+                            pill_chip(ui, &telemetry.master_mode, PRIMARY, PRIMARY_SOFT);
                         }
                         if telemetry.crime_stat > 0 {
-                            ui.label(
-                                egui::RichText::new(t_fmt(
-                                    "overlay.crime_stat",
-                                    &[&telemetry.crime_stat.to_string()],
-                                ))
-                                .strong()
-                                .size(11.0)
-                                .color(theme::DANGER),
-                            );
+                            let cs = t_fmt("overlay.crime_stat", &[&telemetry.crime_stat.to_string()]);
+                            pill_chip(ui, &cs, DANGER, DANGER_SOFT);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(t_fmt(
-                                "overlay.hull_line",
-                                &[
-                                    &format!("{:.0}", telemetry.health),
-                                    &format!("{:.0}", telemetry.shield_level * 100.0),
-                                    &format!("{:.0}", telemetry.speed),
-                                    &format!("{:.0}", telemetry.altitude),
-                                ],
-                            ))
-                            .size(11.0)
-                            .color(theme::TXT_SECONDARY),
-                        );
-                    });
-                    if !telemetry.location.is_empty() || !telemetry.contract_title.is_empty() {
+
+                    ui.add_space(4.0);
+
+                    let hull_frac = (telemetry.health / 100.0).clamp(0.0, 1.0);
+                    let shld_frac = telemetry.shield_level.clamp(0.0, 1.0);
+
+                    if compact {
+                        ui.horizontal(|ui| {
+                            stat_pair(ui, "HULL", &format!("{:.0}%", telemetry.health), gauge_color(hull_frac));
+                            ui.add_space(6.0);
+                            stat_pair(ui, "SHLD", &format!("{:.0}%", shld_frac * 100.0), gauge_color(shld_frac));
+                            ui.add_space(6.0);
+                            stat_pair(ui, "SPD", &format!("{:.0}", telemetry.speed), TXT);
+                            ui.add_space(6.0);
+                            stat_pair(ui, "ALT", &format!("{:.0}m", telemetry.altitude), TXT_SECONDARY);
+                        });
+                    } else {
+                        ui.columns(2, |cols| {
+                            gauge_bar(&mut cols[0], "HULL", hull_frac);
+                            gauge_bar(&mut cols[1], "SHLD", shld_frac);
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            stat_pair(ui, "SPD", &format!("{:.0} m/s", telemetry.speed), TXT);
+                            ui.add_space(12.0);
+                            stat_pair(ui, "ALT", &format!("{:.0} m", telemetry.altitude), TXT_SECONDARY);
+                        });
+                    }
+
+                    if !compact && (!telemetry.location.is_empty() || !telemetry.contract_title.is_empty()) {
                         let mut parts = Vec::new();
                         if !telemetry.location.is_empty() {
                             parts.push(telemetry.location.as_str());
@@ -247,79 +257,26 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         if !telemetry.contract_title.is_empty() {
                             parts.push(telemetry.contract_title.as_str());
                         }
+                        ui.add_space(2.0);
                         ui.label(
-                            egui::RichText::new(parts.join("  |  "))
-                                .size(10.5)
-                                .color(theme::MUTED),
+                            egui::RichText::new(parts.join("  ·  "))
+                                .size(11.0)
+                                .color(MUTED),
                         );
                     }
-                    ui.separator();
+                    if has_below_telemetry {
+                        hud_divider(ui);
+                    }
                 }
 
-                // Hotkey / Action bar
-                ui.horizontal(|ui| {
-                    let help_label = t_fmt("overlay.btn_help", &[&app.config.hotkeys.call_for_help]);
-                    if ui
-                        .button(
-                            egui::RichText::new(help_label)
-                                .size(11.0)
-                                .color(theme::DANGER),
-                        )
-                        .clicked()
-                    {
-                        app.send_comms(
-                            AlertKind::Help,
-                            t("common.comms_help").to_string(),
-                            String::new(),
-                            telemetry.ship_name.clone(),
-                        );
-                    }
-
-                    let ack_label = t_fmt("overlay.btn_ack", &[&app.config.hotkeys.ack_alert]);
-                    if ui
-                        .button(
-                            egui::RichText::new(ack_label)
-                                .size(11.0)
-                                .color(theme::OK),
-                        )
-                        .clicked()
-                        && let Some(alert_id) = app
-                            .hud_state
-                            .lock()
-                            .unwrap()
-                            .latest_unacked_alert_id(&app.config.callsign)
-                    {
-                        app.send_comms(
-                            AlertKind::Ack,
-                            t("common.comms_ack").to_string(),
-                            alert_id,
-                            telemetry.ship_name.clone(),
-                        );
-                    }
-
-                    ui.label(
-                        egui::RichText::new(t_fmt(
-                            "overlay.btn_hide",
-                            &[&app.config.hotkeys.toggle_hud],
-                        ))
-                        .size(10.5)
-                        .color(theme::MUTED),
-                    );
-                });
-
-                // Fleet Alerts Feed
+                // Fleet alert feed.
                 if !alerts.is_empty() {
-                    ui.add_space(4.0);
                     for alert in &alerts {
-                        let (tag, tag_color) = match alert.kind {
-                            AlertKind::Help | AlertKind::Sos => {
-                                (t("overlay.tag_sos"), theme::DANGER)
-                            }
-                            AlertKind::Ack => (t("overlay.tag_ack"), theme::OK),
-                            AlertKind::Contract => {
-                                (t("overlay.tag_ctr"), theme::WARN)
-                            }
-                            _ => (t("overlay.tag_msg"), theme::PRIMARY),
+                        let (tag, tag_color, tag_bg) = match alert.kind {
+                            AlertKind::Help | AlertKind::Sos => (t("overlay.tag_sos"), DANGER, DANGER_SOFT),
+                            AlertKind::Ack => (t("overlay.tag_ack"), OK, OK_SOFT),
+                            AlertKind::Contract => (t("overlay.tag_ctr"), WARN, WARN_SOFT),
+                            _ => (t("overlay.tag_msg"), PRIMARY, PRIMARY_SOFT),
                         };
                         let age_s = alert.received_at.elapsed().as_secs();
                         let ack_suffix = if alert.acked_by.is_empty() {
@@ -328,52 +285,89 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             t_fmt("overlay.ack_suffix", &[&alert.acked_by.join(", ")])
                         };
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!("[{tag}]"))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(tag_color),
-                            );
-                            ui.label(
-                                egui::RichText::new(t_fmt(
-                                    "overlay.alert_line",
-                                    &[&alert.sender, &alert.message, &age_s.to_string(), &ack_suffix],
-                                ))
-                                .size(11.0)
-                                .color(theme::TXT),
-                            );
-                        });
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 7))
+                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16)))
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::symmetric(7, 4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    pill_chip(ui, tag, tag_color, tag_bg);
+                                    ui.label(
+                                        egui::RichText::new(&alert.sender)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(TXT),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("{}{}", alert.message, ack_suffix))
+                                            .size(11.0)
+                                            .color(TXT_SECONDARY),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("{age_s}s"))
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(MUTED),
+                                        );
+                                    });
+                                });
+                            });
+                        ui.add_space(3.0);
                     }
                 } else if let Some(notice) = &last_notice {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(notice)
-                            .size(10.5)
-                            .color(theme::MUTED),
-                    );
+                    ui.label(egui::RichText::new(notice).size(11.0).color(MUTED));
                 }
 
-                // Interactive Comms & Passphrase Input
+                // Interactive drawer only shows a top divider if something was above it.
                 if interactive {
+                    if telemetry.ship_name.is_empty() && alerts.is_empty() && last_notice.is_none() {
+                        hud_divider(ui);
+                    } else if !alerts.is_empty() || last_notice.is_some() {
+                        hud_divider(ui);
+                    }
+                    ui.horizontal(|ui| {
+                        let help_label = t_fmt("overlay.btn_help", &[&app.config.hotkeys.call_for_help]);
+                        if hud_btn(ui, &help_label, DANGER) {
+                            app.send_comms(
+                                AlertKind::Help,
+                                t("common.comms_help").to_string(),
+                                String::new(),
+                                telemetry.ship_name.clone(),
+                            );
+                        }
+                        let ack_label = t_fmt("overlay.btn_ack", &[&app.config.hotkeys.ack_alert]);
+                        if hud_btn(ui, &ack_label, OK)
+                            && let Some(alert_id) = app
+                                .hud_state
+                                .lock()
+                                .unwrap()
+                                .latest_unacked_alert_id(&app.config.callsign)
+                        {
+                            app.send_comms(
+                                AlertKind::Ack,
+                                t("common.comms_ack").to_string(),
+                                alert_id,
+                                telemetry.ship_name.clone(),
+                            );
+                        }
+                        let hide_label = t_fmt("overlay.btn_hide", &[&app.config.hotkeys.toggle_hud]);
+                        if hud_btn(ui, &hide_label, MUTED) {
+                            app.hud_state.lock().unwrap().visible = false;
+                        }
+                    });
+
                     if sc_status == LinkStatus::Unauthenticated
                         || sc_status == LinkStatus::Disconnected
                     {
-                        ui.add_space(4.0);
+                        ui.add_space(5.0);
                         ui.horizontal(|ui| {
-                            let mut pass = {
-                                let guard = app.hud_state.lock().unwrap();
-                                guard.sc_passphrase_draft.clone()
-                            };
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut pass)
-                                    .password(true)
-                                    .hint_text(t("overlay.hint_passphrase"))
-                                    .desired_width(220.0),
-                            );
-                            let submit = ui.button(t("overlay.btn_link")).clicked()
-                                || (resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                            let mut pass = app.hud_state.lock().unwrap().sc_passphrase_draft.clone();
+                            let resp = hud_input(ui, &mut pass, 210.0, t("overlay.hint_passphrase"), true);
+                            let submit = hud_btn(ui, t("overlay.btn_link"), PRIMARY)
+                                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                             if submit && !pass.trim().is_empty() {
                                 let _ = app.passphrase_tx.send(pass.trim().to_string());
                                 pass.clear();
@@ -382,21 +376,12 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         });
                     }
 
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        let mut draft = {
-                            let guard = app.hud_state.lock().unwrap();
-                            guard.draft_message.clone()
-                        };
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut draft)
-                                .hint_text(t("overlay.hint_message"))
-                                .desired_width(240.0),
-                        );
-                        let send_pressed = ui.button(t("overlay.btn_send")).clicked()
-                            || (resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-
+                        let mut draft = app.hud_state.lock().unwrap().draft_message.clone();
+                        let resp = hud_input(ui, &mut draft, 230.0, t("overlay.hint_message"), false);
+                        let send_pressed = hud_btn(ui, t("overlay.btn_send"), PRIMARY)
+                            || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                         if send_pressed && !draft.trim().is_empty() {
                             let msg = draft.trim().to_string();
                             draft.clear();
@@ -411,82 +396,195 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     });
                 }
 
-                // Bottom-right resize grip. Only while the overlay is both
-                // interactive and resizable; dragging it resizes south-east.
+                // Live debug line (wired to Settings → Overlay → Debug).
+                if app.overlay.debug_line {
+                    hud_divider(ui);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "DBG  {}×{} @ ({},{})  op:{:.0}%  alerts:{}  mode:{}",
+                            app.overlay.w,
+                            app.overlay.h,
+                            app.overlay.x,
+                            app.overlay.y,
+                            app.overlay.opacity * 100.0,
+                            alerts.len(),
+                            if compact { "compact" } else { "std" }
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(MUTED),
+                    );
+                }
+
+                // Small breathing room for the resize grip in interactive mode.
                 if interactive && app.overlay.resizable {
-                    let grip_rect = egui::Rect::from_min_size(
-                        panel_rect.max - egui::vec2(GRIP + GRIP_MARGIN, GRIP + GRIP_MARGIN),
-                        egui::vec2(GRIP, GRIP),
-                    );
-                    let grip = ui.interact(
-                        grip_rect,
-                        ui.id().with("overlay_resize_grip"),
-                        egui::Sense::drag(),
-                    );
-                    if grip.drag_started() {
-                        app.overlay_dragging = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
-                            egui::ResizeDirection::SouthEast,
-                        ));
-                    }
-                    if grip.drag_stopped() {
-                        app.overlay_dragging = false;
-                        persist_geometry(app);
-                    }
-                    ui.painter().add(egui::Shape::line(
-                        vec![
-                            egui::pos2(grip_rect.max.x - 3.0, grip_rect.min.y + 3.0),
-                            egui::pos2(grip_rect.min.x + 3.0, grip_rect.max.y - 3.0),
-                            egui::pos2(grip_rect.max.x - 7.0, grip_rect.max.y - 3.0),
-                            egui::pos2(grip_rect.min.x + 3.0, grip_rect.min.y + 7.0),
-                        ],
-                        egui::Stroke::new(
-                            1.0_f32,
-                            theme::PRIMARY_GLOW,
-                        ),
-                    ));
+                    ui.add_space(4.0);
                 }
             });
+
+            // Auto-fit window height tightly to the rendered HUD card when not
+            // manually dragging/resizing. Zero clipping, zero empty gap below!
+            if !app.overlay_dragging {
+                let desired_h = inner_resp.response.rect.height().ceil().max(80.0);
+                let current_h = panel_rect.height();
+                if (current_h - desired_h).abs() > 2.0 {
+                    let cur_w = panel_rect.width().max(320.0);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                        [cur_w, desired_h].into(),
+                    ));
+                }
+            }
         });
 }
 
-/// Read the window's current geometry back from Win32, mirror it into the
-/// Client UI drafts and persist it, so a drag/resize survives a restart.
-fn persist_geometry(app: &mut OrbHudApp) {
-    let Some(hwnd) = app.hwnd else {
-        return;
-    };
-    let Some((x, y, right, bottom)) = win32_overlay::window_rect(hwnd) else {
-        return;
-    };
-    let w = (right - x).max(1) as u32;
-    let h = (bottom - y).max(1) as u32;
+fn hud_divider(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let rect = ui.available_rect_before_wrap();
+    ui.painter()
+        .hline(rect.x_range(), rect.min.y, egui::Stroke::new(1.0_f32, DIVIDER));
+    ui.add_space(5.0);
+}
 
+fn link_dot(ui: &mut egui::Ui, label: &str, status: &LinkStatus) {
+    let color = match status {
+        LinkStatus::Connected => OK,
+        LinkStatus::Connecting | LinkStatus::Unauthenticated => WARN,
+        LinkStatus::Disconnected => MUTED,
+        LinkStatus::Error(_) => DANGER,
+    };
+    let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 3.0, color);
+    ui.label(egui::RichText::new(label).monospace().size(10.0).color(TXT_SECONDARY));
+}
+
+fn pill_chip(ui: &mut egui::Ui, text: &str, fg: egui::Color32, bg: egui::Color32) {
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).monospace().size(10.0).strong().color(fg));
+        });
+}
+
+fn stat_pair(ui: &mut egui::Ui, label: &str, value: &str, color: egui::Color32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(egui::RichText::new(label).size(10.0).color(MUTED));
+        ui.label(egui::RichText::new(value).monospace().size(11.5).strong().color(color));
+    });
+}
+
+fn gauge_bar(ui: &mut egui::Ui, label: &str, fraction: f32) {
+    let col = gauge_color(fraction);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).size(10.0).color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:.0}%", fraction * 100.0))
+                        .monospace()
+                        .size(10.5)
+                        .color(col),
+                );
+            });
+        });
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 3.0, ELEVATED);
+        let fill_w = rect.width() * fraction.clamp(0.0, 1.0);
+        if fill_w > 0.5 {
+            let fill = egui::Rect::from_min_size(rect.min, egui::vec2(fill_w, rect.height()));
+            ui.painter().rect_filled(fill, 3.0, col);
+        }
+    });
+}
+
+fn hud_btn(ui: &mut egui::Ui, text: &str, accent: egui::Color32) -> bool {
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).monospace().size(10.5).color(accent))
+            .fill(SURFACE_WELL)
+            .stroke(egui::Stroke::new(1.0_f32, accent.gamma_multiply(0.45)))
+            .corner_radius(5.0),
+    )
+    .clicked()
+}
+
+fn hud_input(
+    ui: &mut egui::Ui,
+    val: &mut String,
+    width: f32,
+    hint: &str,
+    password: bool,
+) -> egui::Response {
+    egui::Frame::new()
+        .fill(SURFACE_WELL)
+        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.add_sized(
+                egui::vec2(width, 16.0),
+                egui::TextEdit::singleline(val)
+                    .frame(false)
+                    .font(egui::FontId::monospace(11.0))
+                    .text_color(TXT)
+                    .password(password)
+                    .hint_text(egui::RichText::new(hint).color(MUTED)),
+            )
+        })
+        .inner
+}
+
+fn persist_geometry(ctx: &egui::Context, app: &mut OrbHudApp, resized: bool) {
+    let ppp = ctx.pixels_per_point().max(1.0);
+    // Use egui logical points consistently so DPI scaling (>100%) never
+    // multiplies window dimensions on every drag/resize.
+    let (x, y, w, h) = if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
+        (
+            outer.min.x.round() as i32,
+            outer.min.y.round() as i32,
+            outer.width().round().max(1.0) as u32,
+            outer.height().round().max(1.0) as u32,
+        )
+    } else if let Some(hwnd) = app.overlay_hwnd
+        && let Some((px, py, pr, pb)) = win32_overlay::window_rect(hwnd)
+    {
+        (
+            (px as f32 / ppp).round() as i32,
+            (py as f32 / ppp).round() as i32,
+            ((pr - px) as f32 / ppp).round().max(1.0) as u32,
+            ((pb - py) as f32 / ppp).round().max(1.0) as u32,
+        )
+    } else {
+        return;
+    };
+
+    app.overlay.x = x;
+    app.overlay.y = y;
     app.ui.overlay_x = x;
     app.ui.overlay_y = y;
-    app.ui.overlay_w = w;
-    app.ui.overlay_h = h;
+
+    // Only update stored height when the user actually dragged the resize grip,
+    // keeping locked (`h`) and interactive (`interact_h`) heights independent.
+    if resized {
+        let interactive = app.hud_state.lock().unwrap().interactive;
+        app.overlay.w = w;
+        app.ui.overlay_w = w;
+        if interactive {
+            app.overlay.interact_h = h.max(240);
+        } else {
+            app.overlay.h = h;
+            app.ui.overlay_h = h;
+        }
+    }
 
     let guard = app.store.lock().unwrap();
     let mut o = settings::get_overlay(&guard).unwrap_or_default();
     o.x = x;
     o.y = y;
-    o.w = w;
-    o.h = h;
+    o.w = app.overlay.w;
+    o.h = app.overlay.h;
+    o.interact_h = app.overlay.interact_h;
     let _ = settings::set_overlay(&guard, &o);
-}
-
-fn status_pill(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {
-    let color = match status {
-        LinkStatus::Connected => theme::OK,
-        LinkStatus::Connecting => theme::WARN,
-        LinkStatus::Disconnected => theme::MUTED,
-        LinkStatus::Unauthenticated => theme::WARN,
-        LinkStatus::Error(_) => theme::DANGER,
-    };
-    ui.label(
-        egui::RichText::new(t_fmt("overlay.status_fmt", &[name, status.label()]))
-            .size(10.5)
-            .color(color),
-    );
 }

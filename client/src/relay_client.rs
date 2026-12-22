@@ -356,6 +356,8 @@ mod tests {
             token_tx,
             store,
             hotkeys::spawn_hotkey_listener(HotkeyConfig::default(), action_tx),
+            Arc::new(crate::tray::TrayCommands::default()),
+            false,
         );
         (app, hud_state, profile, relay_rx)
     }

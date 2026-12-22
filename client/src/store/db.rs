@@ -241,13 +241,37 @@ impl Store {
     }
 }
 
-/// `%APPDATA%\orb\orb.db`, falling back to the executable directory.
+/// Platform-appropriate data directory for `orb.db`, falling back to `exe_dir`.
+/// - Windows: `%APPDATA%\orb\orb.db`
+/// - Linux/Unix: `$XDG_DATA_HOME/orb/orb.db` or `$HOME/.local/share/orb/orb.db`
 pub fn default_db_path() -> PathBuf {
+    #[cfg(windows)]
     if let Ok(appdata) = std::env::var("APPDATA") {
         let mut p = PathBuf::from(appdata);
         p.push("orb");
         p.push("orb.db");
         return p;
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            let mut p = PathBuf::from(xdg);
+            p.push("orb");
+            p.push("orb.db");
+            return p;
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            let mut p = PathBuf::from(home);
+            p.push(".local");
+            p.push("share");
+            p.push("orb");
+            p.push("orb.db");
+            return p;
+        }
     }
     exe_dir().join("orb.db")
 }

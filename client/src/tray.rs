@@ -1,55 +1,116 @@
 //! Windows system-tray icon for the ORB client.
 //!
-//! Uses `Shell_NotifyIconW` from windows-sys (already a dependency) plus a
-//! window subclass on the eframe HWND to receive tray messages. Left-click
-//! toggles between the Overlay and ClientUi surfaces; the right-click menu
-//! offers "Show overlay" and "Exit".
+//! Uses `Shell_NotifyIconW` plus a window subclass on the Control Center HWND
+//! to receive tray messages. Left-click restores and focuses the Control Center;
+//! right-click opens a full control menu (Show/Hide Overlay, Unlock/Lock,
+//! Open Control Center, Reset Position, Quit).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 
-use crate::state::{AppSurface, SharedHudState};
+use crate::state::SharedHudState;
+use crate::win32_overlay::ORB_ICON_ICO;
 
 /// Custom window message used to deliver tray events to the window subclass.
 #[cfg(windows)]
 const WM_TRAYICON: u32 = 0x8001; // WM_APP + 1
 
 #[cfg(windows)]
-const MENU_SHOW_OVERLAY: usize = 1;
+const MENU_OPEN_CLIENT: usize = 1;
 #[cfg(windows)]
-const MENU_EXIT: usize = 2;
+const MENU_TOGGLE_OVERLAY: usize = 2;
+#[cfg(windows)]
+const MENU_TOGGLE_LOCK: usize = 3;
+#[cfg(windows)]
+const MENU_RESET_OVERLAY: usize = 4;
+#[cfg(windows)]
+const MENU_EXIT: usize = 5;
 
-/// ORB tray icon, embedded from the repo's brand asset (ICO with 16..256 px).
-#[cfg(windows)]
-const ORB_ICON_ICO: &[u8] = include_bytes!("../../assets/orb-icon.ico");
+/// Lock-free flags set by the tray window proc and drained on the egui thread.
+#[derive(Default)]
+pub struct TrayCommands {
+    pub show_client: AtomicBool,
+    pub toggle_overlay: AtomicBool,
+    pub toggle_lock: AtomicBool,
+    pub reset_overlay: AtomicBool,
+    pub exit: AtomicBool,
+}
 
 /// Shared state the tray message handler needs. Heap-allocated and passed to
 /// the subclass proc as `dwRefData`.
 #[cfg(windows)]
 struct TrayData {
     hud_state: SharedHudState,
-    exit_flag: Arc<AtomicBool>,
+    commands: Arc<TrayCommands>,
     ctx: egui::Context,
     hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    taskbar_created_msg: u32,
 }
 
 /// Opaque handle kept by the app so the tray is registered exactly once.
 pub struct TrayHandle {
-    _hwnd: isize,
+    hwnd: isize,
+}
+
+impl TrayHandle {
+    /// Explicitly remove the tray icon immediately (used right before exit).
+    pub fn remove(&self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+            unsafe {
+                let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                nid.hWnd = self.hwnd as windows_sys::Win32::Foundation::HWND;
+                nid.uID = 1;
+                Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+        }
+    }
+
+    /// Refresh the tray tooltip text after a locale change.
+    pub fn refresh_tooltip(&self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Shell::{NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+            unsafe {
+                let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                nid.hWnd = self.hwnd as windows_sys::Win32::Foundation::HWND;
+                nid.uID = 1;
+                nid.uFlags = NIF_TIP;
+                fill_tooltip(&mut nid.szTip);
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self.hwnd;
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn fill_tooltip(buf: &mut [u16]) {
+    for slot in buf.iter_mut() {
+        *slot = 0;
+    }
+    for (i, c) in crate::i18n::t("tray.tooltip")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .enumerate()
+    {
+        if i < buf.len() {
+            buf[i] = c;
+        }
+    }
 }
 
 /// Parse the first ICONDIRENTRY of an ICO directory and return its DIB bytes.
-///
-/// Build 26300's `CreateIconFromResourceEx` returns NULL for a whole ICO
-/// directory but succeeds on raw DIB bytes, so the tray falls back to this
-/// single-entry slice. Returns `None` if the directory is malformed.
 #[cfg(windows)]
 fn first_entry_dib(ico: &[u8]) -> Option<&[u8]> {
-    // ICONDIR: reserved(2) type(2) count(2); each ICONDIRENTRY is 16 bytes and
-    // the first one starts at offset 6. dwBytesInRes is at entry+8 (file 14),
-    // dwImageOffset at entry+12 (file 18).
     if ico.len() < 6 {
         return None;
     }
@@ -66,17 +127,13 @@ fn first_entry_dib(ico: &[u8]) -> Option<&[u8]> {
     Some(&ico[image_offset..end])
 }
 
-/// Resolve the ORB tray icon, in order:
-/// 1. whole ICO directory via `CreateIconFromResourceEx` (multi-size, healthy boxes);
-/// 2. first-entry DIB bytes via `CreateIconFromResourceEx` (build 26300);
-/// 3. `IDI_APPLICATION` fallback.
+/// Resolve the ORB tray icon, falling back safely across Windows builds.
 #[cfg(windows)]
-unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+pub(crate) unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, IDI_APPLICATION, LoadIconW,
     };
 
-    // (a) Whole directory — works on healthy boxes.
     let hicon = unsafe {
         CreateIconFromResourceEx(
             ORB_ICON_ICO.as_ptr(),
@@ -92,7 +149,6 @@ unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HIC
         return hicon;
     }
 
-    // (b) First-entry DIB — works on build 26300 where the directory is NULL.
     if let Some(dib) = first_entry_dib(ORB_ICON_ICO) {
         let hicon = unsafe {
             CreateIconFromResourceEx(
@@ -110,67 +166,71 @@ unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HIC
         }
     }
 
-    // (c) Fallback.
     unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
 }
 
+#[cfg(windows)]
+unsafe fn add_notify_icon(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAYICON;
+        nid.hIcon = hicon;
+        fill_tooltip(&mut nid.szTip);
+        Shell_NotifyIconW(NIM_ADD, &nid) != 0
+    }
+}
+
 /// Register the tray icon and subclass `hwnd` to receive tray messages.
-/// Returns `None` if registration fails (the app then runs without a tray).
 pub fn register(
     hwnd: isize,
     hud_state: SharedHudState,
-    exit_flag: Arc<AtomicBool>,
+    commands: Arc<TrayCommands>,
     ctx: egui::Context,
 ) -> Option<TrayHandle> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{
-            NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SetWindowSubclass,
-            Shell_NotifyIconW,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+        use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, SetWindowSubclass, Shell_NotifyIconW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, RegisterWindowMessageW};
 
         unsafe {
             let hicon = resolve_orb_icon();
-
-            let data = Box::into_raw(Box::new(TrayData {
-                hud_state,
-                exit_flag,
-                ctx,
-                hicon,
-            }));
-
-            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = hwnd as windows_sys::Win32::Foundation::HWND;
-            nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-            nid.uCallbackMessage = WM_TRAYICON;
-            nid.hIcon = hicon;
-            for (i, c) in crate::i18n::t("tray.tooltip")
+            let tc_name: Vec<u16> = "TaskbarCreated"
                 .encode_utf16()
                 .chain(std::iter::once(0))
-                .enumerate()
-            {
-                if i < nid.szTip.len() {
-                    nid.szTip[i] = c;
-                }
-            }
+                .collect();
+            let taskbar_created_msg = RegisterWindowMessageW(tc_name.as_ptr());
 
-            if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+            let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
+            let data = Box::into_raw(Box::new(TrayData {
+                hud_state,
+                commands,
+                ctx,
+                hicon,
+                taskbar_created_msg,
+            }));
+
+            if !add_notify_icon(hwnd_ptr, hicon) {
                 let data = Box::from_raw(data);
                 DestroyIcon(data.hicon);
                 drop(data);
                 return None;
             }
 
-            if SetWindowSubclass(
-                nid.hWnd,
-                Some(tray_proc),
-                0,
-                data as usize,
-            ) == 0
-            {
+            if SetWindowSubclass(hwnd_ptr, Some(tray_proc), 0, data as usize) == 0 {
+                let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                nid.hWnd = hwnd_ptr;
+                nid.uID = 1;
                 Shell_NotifyIconW(NIM_DELETE, &nid);
                 let data = Box::from_raw(data);
                 DestroyIcon(data.hicon);
@@ -178,12 +238,12 @@ pub fn register(
                 return None;
             }
 
-            Some(TrayHandle { _hwnd: hwnd })
+            Some(TrayHandle { hwnd })
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, hud_state, exit_flag, ctx);
+        let _ = (hwnd, hud_state, commands, ctx);
         None
     }
 }
@@ -203,22 +263,24 @@ unsafe extern "system" fn tray_proc(
     };
 
     unsafe {
+        let data = &*(dw_ref_data as *const TrayData);
+
+        // Re-register automatically if explorer.exe restarts.
+        if data.taskbar_created_msg != 0 && msg == data.taskbar_created_msg {
+            let _ = add_notify_icon(hwnd, data.hicon);
+            return 0;
+        }
+
         match msg {
             WM_TRAYICON => {
-                let data = &*(dw_ref_data as *const TrayData);
                 match lparam as u32 {
                     WM_LBUTTONUP => {
-                        // Left-click: toggle between Overlay and ClientUi.
-                        let mut guard = data.hud_state.lock().unwrap();
-                        guard.surface = match guard.surface {
-                            AppSurface::Overlay => AppSurface::ClientUi,
-                            AppSurface::ClientUi => AppSurface::Overlay,
-                        };
-                        drop(guard);
+                        // Always restore & focus the Control Center reliably.
+                        data.commands.show_client.store(true, Ordering::Relaxed);
                         data.ctx.request_repaint();
                     }
                     WM_RBUTTONUP => {
-                        show_menu(hwnd);
+                        show_menu(hwnd, &data.hud_state);
                     }
                     _ => {}
                 }
@@ -226,16 +288,25 @@ unsafe extern "system" fn tray_proc(
             }
             WM_COMMAND => {
                 let item = wparam & 0xFFFF;
-                let data = &*(dw_ref_data as *const TrayData);
                 match item {
-                    MENU_SHOW_OVERLAY => {
-                        let mut guard = data.hud_state.lock().unwrap();
-                        guard.surface = AppSurface::Overlay;
-                        drop(guard);
+                    MENU_OPEN_CLIENT => {
+                        data.commands.show_client.store(true, Ordering::Relaxed);
+                        data.ctx.request_repaint();
+                    }
+                    MENU_TOGGLE_OVERLAY => {
+                        data.commands.toggle_overlay.store(true, Ordering::Relaxed);
+                        data.ctx.request_repaint();
+                    }
+                    MENU_TOGGLE_LOCK => {
+                        data.commands.toggle_lock.store(true, Ordering::Relaxed);
+                        data.ctx.request_repaint();
+                    }
+                    MENU_RESET_OVERLAY => {
+                        data.commands.reset_overlay.store(true, Ordering::Relaxed);
                         data.ctx.request_repaint();
                     }
                     MENU_EXIT => {
-                        data.exit_flag.store(true, Ordering::Relaxed);
+                        data.commands.exit.store(true, Ordering::Relaxed);
                         data.ctx.request_repaint();
                     }
                     _ => {}
@@ -251,7 +322,6 @@ unsafe extern "system" fn tray_proc(
                 nid.uID = 1;
                 Shell_NotifyIconW(NIM_DELETE, &nid);
                 RemoveWindowSubclass(hwnd, Some(tray_proc), 0);
-                let data = &*(dw_ref_data as *const TrayData);
                 DestroyIcon(data.hicon);
                 drop(Box::from_raw(dw_ref_data as *mut TrayData));
                 DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -262,30 +332,53 @@ unsafe extern "system" fn tray_proc(
 }
 
 #[cfg(windows)]
-unsafe fn show_menu(hwnd: windows_sys::Win32::Foundation::HWND) {
+unsafe fn show_menu(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    hud_state: &SharedHudState,
+) {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_STRING, SetForegroundWindow,
-        TPM_RIGHTBUTTON, TrackPopupMenu,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
+        SetForegroundWindow, TPM_RIGHTBUTTON, TrackPopupMenu,
     };
+
+    let (visible, interactive) = {
+        let g = hud_state.lock().unwrap();
+        (g.visible, g.interactive)
+    };
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return;
         }
-        let show = crate::i18n::t("tray.show_overlay")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>();
-        let exit = crate::i18n::t("tray.exit")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>();
-        AppendMenuW(menu, MF_STRING, MENU_SHOW_OVERLAY, show.as_ptr());
+
+        let open_client = to_wide(crate::i18n::t("tray.open_client"));
+        let toggle_overlay = to_wide(if visible {
+            crate::i18n::t("tray.hide_overlay")
+        } else {
+            crate::i18n::t("tray.show_overlay")
+        });
+        let toggle_lock = to_wide(if interactive {
+            crate::i18n::t("tray.lock_overlay")
+        } else {
+            crate::i18n::t("tray.unlock_overlay")
+        });
+        let reset_overlay = to_wide(crate::i18n::t("tray.reset_overlay"));
+        let exit = to_wide(crate::i18n::t("tray.exit"));
+
+        AppendMenuW(menu, MF_STRING, MENU_OPEN_CLIENT, open_client.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, MENU_TOGGLE_OVERLAY, toggle_overlay.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_TOGGLE_LOCK, toggle_lock.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_RESET_OVERLAY, reset_overlay.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, MENU_EXIT, exit.as_ptr());
+
         let mut pos = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pos);
-        // Required so the menu dismisses when the user clicks elsewhere.
         SetForegroundWindow(hwnd);
         TrackPopupMenu(menu, TPM_RIGHTBUTTON, pos.x, pos.y, 0, hwnd, std::ptr::null());
         DestroyMenu(menu);
@@ -301,47 +394,24 @@ mod tests {
 
     #[test]
     fn orb_icon_ico_is_valid_and_loads() {
-        // ICO magic: reserved = 0, type = 1 (icon).
         assert!(ORB_ICON_ICO.starts_with(&[0, 0, 1, 0]));
-
-        // 7 entries covering 16..256 px, in ascending order.
         let count = u16::from_le_bytes([ORB_ICON_ICO[4], ORB_ICON_ICO[5]]) as usize;
         assert_eq!(count, 7);
         let sizes: Vec<u32> = (0..count)
             .map(|i| {
                 let w = ORB_ICON_ICO[6 + 16 * i];
-                if w == 0 {
-                    256
-                } else {
-                    w as u32
-                }
+                if w == 0 { 256 } else { w as u32 }
             })
             .collect();
         assert_eq!(sizes, vec![16, 24, 32, 48, 64, 128, 256]);
 
-        // Runtime path (b): the first-entry DIB bytes must load via
-        // CreateIconFromResourceEx on any box, including build 26300 where the
-        // whole ICO directory returns NULL. This is the hard assertion.
         let dib = first_entry_dib(ORB_ICON_ICO).expect("first ICO entry DIB");
         let hicon = unsafe {
-            CreateIconFromResourceEx(
-                dib.as_ptr(),
-                dib.len() as u32,
-                1,
-                0x030000,
-                0,
-                0,
-                0,
-            )
+            CreateIconFromResourceEx(dib.as_ptr(), dib.len() as u32, 1, 0x030000, 0, 0, 0)
         };
-        assert!(
-            !hicon.is_null(),
-            "CreateIconFromResourceEx failed on first-entry DIB"
-        );
+        assert!(!hicon.is_null(), "CreateIconFromResourceEx failed on first-entry DIB");
         unsafe { DestroyIcon(hicon) };
 
-        // Runtime path (a): the whole-directory call is best-effort — it works
-        // on healthy boxes and returns NULL on build 26300 — so no hard assert.
         let whole = unsafe {
             CreateIconFromResourceEx(
                 ORB_ICON_ICO.as_ptr(),
@@ -357,7 +427,6 @@ mod tests {
             unsafe { DestroyIcon(whole) };
         }
 
-        // Hard assertion: the embedded bytes load as a real icon via Win32.
         let path = std::env::temp_dir().join("orb-tray-icon-test.ico");
         std::fs::write(&path, ORB_ICON_ICO).unwrap();
         let wide: Vec<u16> = path

@@ -147,6 +147,13 @@ impl HotkeyHandle {
     pub fn set_muted(&self, muted: bool) {
         let _ = self.tx.send(HotkeyMsg::Mute(muted));
     }
+
+    /// Inert handle used by Windows `--settings`, which delegates hotkeys to the daemon.
+    #[cfg(windows)]
+    pub fn noop() -> Self {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Self { tx }
+    }
 }
 
 /// Spawn the Win32 hotkey thread. Returns a handle the UI uses to push new
