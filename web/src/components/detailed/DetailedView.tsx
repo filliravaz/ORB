@@ -339,13 +339,13 @@ export function DetailedView() {
 
       {/* TOP-LEFT POI HEADER */}
       <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[calc(100%-24px)] flex-col gap-2">
-        <div className="glass-panel pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-2">
+        <div className="hud-panel pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-2">
           <button
             type="button"
             onClick={() => setActiveView('simple')}
-            className="flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#232325] px-2.5 py-1.5 text-xs font-medium text-[#ededed] transition-colors hover:bg-white/[0.10]"
+            className="flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#171a22] px-2.5 py-1.5 text-xs font-medium text-[#f1f5f9] transition-colors hover:bg-white/[0.10]"
           >
-            <ArrowLeft className="h-3.5 w-3.5 text-[#a1a1a6]" />
+            <ArrowLeft className="h-3.5 w-3.5 text-[#94a3b8]" />
             <span>Back to starmap</span>
           </button>
 
@@ -353,12 +353,12 @@ export function DetailedView() {
 
           {/* Active POI Selector */}
           <div className="flex items-center gap-1.5">
-            <Radar className="h-3.5 w-3.5 text-[#85858b]" />
+            <Radar className="h-3.5 w-3.5 text-[#64748b]" />
             <select
               aria-label="Active POI"
               value={selectedOptionId}
               onChange={(e) => handlePoiSelect(e.target.value)}
-              className="rounded border border-white/[0.16] bg-[#141415] px-2 py-1 text-xs font-medium text-[#ededed] focus:border-white/30"
+              className="rounded border border-white/[0.16] bg-[#0e1015] px-2 py-1 text-xs font-medium text-[#f1f5f9] focus:border-white/30"
             >
               <option value={SYNTHETIC_POI_ID}>
                 Outpost Echo-7 (Synthetic Bunker)
@@ -376,12 +376,12 @@ export function DetailedView() {
             onClick={handleLoadSynthetic}
             className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               poiSource === 'synthetic'
-                ? 'border-white/[0.16] bg-[#232325] text-[#ededed]'
-                : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.16] hover:text-[#ededed]'
+                ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
             }`}
             title="Load procedural multi-floor tactical bunker for immediate testing"
           >
-            <Box className="h-3.5 w-3.5 text-[#85858b]" />
+            <Box className="h-3.5 w-3.5 text-[#64748b]" />
             <span>Synthetic bunker</span>
           </button>
 
@@ -391,11 +391,11 @@ export function DetailedView() {
             className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               localCatalog
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.16] hover:text-[#ededed]'
+                : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
             }`}
             title="Mount a local map-assets/ folder directly from disk (Zero-Host mode)"
           >
-            <FolderOpen className="h-3.5 w-3.5 text-[#85858b]" />
+            <FolderOpen className="h-3.5 w-3.5 text-[#64748b]" />
             <span>
               {localCatalog
                 ? `Local mounted (${localCatalog.pois.length})`
@@ -407,13 +407,13 @@ export function DetailedView() {
         {/* Status / Metadata Strip */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           {loadedManifest && (
-            <div className="glass-panel flex items-center gap-2 rounded-md px-2.5 py-1 text-[11px] text-[#a1a1a6]">
+            <div className="hud-panel flex items-center gap-2 rounded-md px-2.5 py-1 text-[11px] text-[#94a3b8]">
               <span
                 className={`rounded px-1.5 py-px text-[11px] font-medium ${
                   poiSource === 'local'
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : poiSource === 'http'
-                      ? 'bg-[#232325] text-[#ededed]'
+                      ? 'bg-[#171a22] text-[#f1f5f9]'
                       : 'bg-amber-500/15 text-amber-300'
                 }`}
               >
@@ -423,17 +423,17 @@ export function DetailedView() {
                     ? 'Self-hosted'
                     : 'Synthetic'}
               </span>
-              <span className="font-medium text-[#ededed]">
+              <span className="font-medium text-[#f1f5f9]">
                 {loadedManifest.name}
               </span>
-              <span className="mono-telemetry text-[#85858b]">
+              <span className="mono-telemetry text-[#64748b]">
                 R {Math.round(loadedManifest.boundingRadiusMeters)}m
               </span>
             </div>
           )}
 
           {loading && (
-            <div className="glass-panel flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] text-[#a1a1a6]">
+            <div className="hud-panel flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] text-[#94a3b8]">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>Loading POI geometry...</span>
             </div>
@@ -450,23 +450,23 @@ export function DetailedView() {
 
       {/* RIGHT FLOATING SQUAD & PLAYER INSPECTOR */}
       <div className="pointer-events-none absolute top-3 right-3 z-20 flex flex-col items-end">
-        <div className="glass-panel pointer-events-auto flex w-72 flex-col overflow-hidden rounded-lg">
+        <div className="hud-panel pointer-events-auto flex w-72 flex-col overflow-hidden rounded-lg">
           <button
             type="button"
             onClick={() => setInspectorOpen((v) => !v)}
-            className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2 text-left transition-colors hover:bg-[#232325]"
+            className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2 text-left transition-colors hover:bg-[#171a22]"
           >
             <div className="flex items-center gap-2">
-              <Users className="h-3.5 w-3.5 text-[#85858b]" />
-              <span className="text-xs font-medium text-[#ededed]">
+              <Users className="h-3.5 w-3.5 text-[#64748b]" />
+              <span className="text-xs font-medium text-[#f1f5f9]">
                 Squad inspector
               </span>
-              <span className="mono-telemetry rounded bg-[#232325] px-1.5 py-px text-[11px] font-medium text-[#a1a1a6]">
+              <span className="mono-telemetry rounded bg-[#171a22] px-1.5 py-px text-[11px] font-medium text-[#94a3b8]">
                 {sortedPilots.length}
               </span>
             </div>
             <ChevronRight
-              className={`h-3.5 w-3.5 text-[#85858b] transition-transform ${
+              className={`h-3.5 w-3.5 text-[#64748b] transition-transform ${
                 inspectorOpen ? 'rotate-90' : ''
               }`}
             />
@@ -475,7 +475,7 @@ export function DetailedView() {
           {inspectorOpen && (
             <div className="max-h-[52vh] overflow-y-auto p-2">
               {sortedPilots.length === 0 ? (
-                <div className="rounded border border-white/[0.08] bg-[#141415] px-3 py-4 text-center text-[11px] text-[#85858b]">
+                <div className="rounded border border-white/[0.08] bg-[#0e1015] px-3 py-4 text-center text-[11px] text-[#64748b]">
                   No active squad telemetry. Connect pilots or start replay to
                   track positions in 3D POI space.
                 </div>
@@ -520,8 +520,8 @@ export function DetailedView() {
                         onClick={() => handleFollowPilot(pilot.pilotId)}
                         className={`flex flex-col gap-1.5 rounded-md border p-2 text-left transition-colors ${
                           isSelected
-                            ? 'border-white/[0.16] bg-[#232325]'
-                            : 'border-white/[0.08] bg-[#141415] hover:border-white/[0.16] hover:bg-[#19191b]'
+                            ? 'border-white/[0.16] bg-[#171a22]'
+                            : 'border-white/[0.08] bg-[#0e1015] hover:border-white/[0.16] hover:bg-[#12141a]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -529,7 +529,7 @@ export function DetailedView() {
                             <span
                               className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
                             />
-                            <span className="truncate text-xs font-medium text-[#ededed]">
+                            <span className="truncate text-xs font-medium text-[#f1f5f9]">
                               {pilot.callsign}
                             </span>
                             {isSos && (
@@ -538,7 +538,7 @@ export function DetailedView() {
                               </span>
                             )}
                           </div>
-                          <span className="flex items-center gap-1 text-[11px] text-[#85858b]">
+                          <span className="flex items-center gap-1 text-[11px] text-[#64748b]">
                             <Crosshair className="h-3 w-3" />
                             <span>Follow</span>
                           </span>
@@ -552,24 +552,24 @@ export function DetailedView() {
                               style={{ width: `${hpPct ?? 0}%` }}
                             />
                           </div>
-                          <span className="mono-telemetry w-9 text-right text-[11px] text-[#a1a1a6]">
+                          <span className="mono-telemetry w-9 text-right text-[11px] text-[#94a3b8]">
                             {hpPct !== null ? `${hpPct}%` : '--%'}
                           </span>
                         </div>
 
                         {/* Elevation & Aim Heading */}
-                        <div className="mono-telemetry flex items-center justify-between text-[11px] text-[#85858b]">
+                        <div className="mono-telemetry flex items-center justify-between text-[11px] text-[#64748b]">
                           <span>
                             ELV{' '}
-                            <strong className="font-medium text-[#ededed]">
+                            <strong className="font-medium text-[#f1f5f9]">
                               {localElev !== null
                                 ? `${localElev >= 0 ? '+' : ''}${localElev.toFixed(1)}m`
                                 : '--'}
                             </strong>
                           </span>
                           <span className="flex items-center gap-1">
-                            <Compass className="h-3 w-3 text-[#85858b]" />
-                            <strong className="font-medium text-[#ededed]">
+                            <Compass className="h-3 w-3 text-[#64748b]" />
+                            <strong className="font-medium text-[#f1f5f9]">
                               {typeof heading === 'number'
                                 ? `${Math.round(((heading % 360) + 360) % 360)
                                     .toString()
@@ -604,13 +604,13 @@ export function DetailedView() {
 
       {/* BOTTOM CONTEXTUAL TACTICAL PLACE BAR */}
       <div className="pointer-events-none absolute right-3 bottom-3 left-3 z-20 flex justify-center">
-        <div className="glass-panel-elevated pointer-events-auto flex max-w-full flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5">
+        <div className="hud-panel pointer-events-auto flex max-w-full flex-wrap items-center gap-3 rounded-xl px-3.5 py-2.5">
           {/* LOOK SELECTOR */}
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-medium text-[#85858b]">
+            <span className="text-[11px] font-medium text-[#64748b]">
               Look
             </span>
-            <div className="flex rounded-md border border-white/[0.08] bg-[#141415] p-0.5">
+            <div className="flex rounded-md border border-white/[0.08] bg-[#0e1015] p-0.5">
               {(
                 [
                   { id: 'holo', label: 'Holo' },
@@ -624,8 +624,8 @@ export function DetailedView() {
                   onClick={() => handleLookChange(item.id)}
                   className={`rounded px-2.5 py-1 text-xs font-medium transition-colors border ${
                     look === item.id && !xray
-                      ? 'bg-[#232325] text-[#ededed] border-white/[0.16]'
-                      : 'border-transparent text-[#85858b] hover:text-[#ededed]'
+                      ? 'bg-[#171a22] text-[#f1f5f9] border-white/[0.16]'
+                      : 'border-transparent text-[#64748b] hover:text-[#f1f5f9]'
                   }`}
                 >
                   {item.label}
@@ -642,11 +642,11 @@ export function DetailedView() {
             onClick={handleToggleXray}
             className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               xray
-                ? 'border-white/[0.16] bg-[#232325] text-[#ededed]'
-                : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.16] hover:text-[#ededed]'
+                ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
             }`}
           >
-            <Scan className="h-3.5 w-3.5 text-[#85858b]" />
+            <Scan className="h-3.5 w-3.5 text-[#64748b]" />
             <span>X-Ray</span>
           </button>
 
@@ -657,31 +657,31 @@ export function DetailedView() {
               onClick={() => setRendererMenuOpen((v) => !v)}
               className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 rendererMenuOpen
-                  ? 'border-white/[0.16] bg-[#232325] text-[#ededed]'
-                  : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.16] hover:text-[#ededed]'
+                  ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                  : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
               }`}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[#85858b]" />
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#64748b]" />
               <span>Render</span>
             </button>
 
             {rendererMenuOpen && (
-              <div className="glass-panel-elevated absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-white/[0.08] p-3">
+              <div className="hud-panel absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-white/[0.08] p-3">
                 <div className="mb-2.5 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-[#ededed]">
+                  <span className="text-[11px] font-medium text-[#f1f5f9]">
                     Renderer settings
                   </span>
                   <button
                     type="button"
                     onClick={handleResetRenderer}
-                    className="text-[11px] font-medium text-[#85858b] hover:text-[#ededed]"
+                    className="text-[11px] font-medium text-[#64748b] hover:text-[#f1f5f9]"
                   >
                     Reset
                   </button>
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between text-[#a1a1a6]">
+                  <label className="flex cursor-pointer items-center justify-between text-[#94a3b8]">
                     <span>Atmospheric fog</span>
                     <input
                       type="checkbox"
@@ -694,9 +694,9 @@ export function DetailedView() {
                   </label>
 
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#85858b]">
+                    <div className="flex justify-between text-[11px] text-[#64748b]">
                       <span>Fog density</span>
-                      <span className="mono-telemetry text-[#ededed]">
+                      <span className="mono-telemetry text-[#f1f5f9]">
                         {rendererSettings.fogDensity.toFixed(4)}
                       </span>
                     </div>
@@ -717,9 +717,9 @@ export function DetailedView() {
                   </label>
 
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-[#85858b]">
+                    <div className="flex justify-between text-[11px] text-[#64748b]">
                       <span>Exposure</span>
-                      <span className="mono-telemetry text-[#ededed]">
+                      <span className="mono-telemetry text-[#f1f5f9]">
                         {rendererSettings.exposure.toFixed(2)}
                       </span>
                     </div>
@@ -738,7 +738,7 @@ export function DetailedView() {
                     />
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between text-[#a1a1a6]">
+                  <label className="flex cursor-pointer items-center justify-between text-[#94a3b8]">
                     <span>Floor grid</span>
                     <input
                       type="checkbox"
@@ -763,15 +763,15 @@ export function DetailedView() {
               onClick={handleToggleSlice}
               className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 sliceState.enabled
-                  ? 'border-white/[0.16] bg-[#232325] text-[#ededed]'
-                  : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.16] hover:text-[#ededed]'
+                  ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                  : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
               }`}
             >
-              <Layers className="h-3.5 w-3.5 text-[#85858b]" />
+              <Layers className="h-3.5 w-3.5 text-[#64748b]" />
               <span>Height slice</span>
             </button>
 
-            <div className="flex items-center gap-2 rounded-md border border-white/[0.08] bg-[#141415] px-2.5 py-1">
+            <div className="flex items-center gap-2 rounded-md border border-white/[0.08] bg-[#0e1015] px-2.5 py-1">
               <input
                 aria-label="Height slice elevation in meters"
                 type="range"
@@ -782,7 +782,7 @@ export function DetailedView() {
                 onChange={handleSliceSlider}
                 className="h-1.5 w-28 cursor-pointer accent-neutral-300"
               />
-              <span className="mono-telemetry w-14 text-right text-xs font-medium text-[#ededed]">
+              <span className="mono-telemetry w-14 text-right text-xs font-medium text-[#f1f5f9]">
                 {sliceState.enabled
                   ? `${sliceState.sliceHeight >= 0 ? '+' : ''}${sliceState.sliceHeight.toFixed(1)}m`
                   : 'All'}
@@ -800,8 +800,8 @@ export function DetailedView() {
                     onClick={() => handleFloorPreset(preset.id)}
                     className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                       isActive
-                        ? 'border-white/[0.16] bg-[#232325] text-[#ededed]'
-                        : 'border-white/[0.08] bg-[#141415] text-[#85858b] hover:border-white/[0.16] hover:text-[#ededed]'
+                        ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                        : 'border-white/[0.08] bg-[#0e1015] text-[#64748b] hover:border-white/[0.16] hover:text-[#f1f5f9]'
                     }`}
                   >
                     {preset.label}
@@ -815,8 +815,8 @@ export function DetailedView() {
 
           {/* CAMERA PRESETS */}
           <div className="flex items-center gap-1.5">
-            <Eye className="h-3.5 w-3.5 text-[#85858b]" />
-            <div className="flex rounded-md border border-white/[0.08] bg-[#141415] p-0.5">
+            <Eye className="h-3.5 w-3.5 text-[#64748b]" />
+            <div className="flex rounded-md border border-white/[0.08] bg-[#0e1015] p-0.5">
               {(
                 [
                   { id: '3d', label: '3D' },
@@ -830,8 +830,8 @@ export function DetailedView() {
                   onClick={() => handleCameraMode(cam.id)}
                   className={`rounded px-2.5 py-1 text-xs font-medium transition-colors border ${
                     cameraMode === cam.id
-                      ? 'bg-[#232325] text-[#ededed] border-white/[0.16]'
-                      : 'border-transparent text-[#85858b] hover:text-[#ededed]'
+                      ? 'bg-[#171a22] text-[#f1f5f9] border-white/[0.16]'
+                      : 'border-transparent text-[#64748b] hover:text-[#f1f5f9]'
                   }`}
                 >
                   {cam.label}

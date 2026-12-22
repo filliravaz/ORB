@@ -137,7 +137,7 @@ export function ReplayScrubberBar() {
     <div
       role="region"
       aria-label="Replay Timeline Controls"
-      className="shrink-0 z-30 border-t border-white/[0.08] bg-[#141415] px-4 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3"
+      className="shrink-0 z-30 border-t border-white/[0.08] bg-[#0e1015] px-4 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3"
     >
       {/* Left: REPLAY Badge + Session Name + WS Status Dot */}
       <div className="flex items-center gap-2 min-w-0 shrink-0 max-w-full lg:max-w-[240px]">
@@ -150,7 +150,7 @@ export function ReplayScrubberBar() {
           title={`Replay link: ${replayWsStatus}${error ? ` — ${error}` : ''}`}
         />
         <span
-          className="text-xs font-medium text-[#ededed] truncate"
+          className="text-xs font-medium text-[#f1f5f9] truncate"
           title={selectedSessionName ?? 'Recorded Session'}
         >
           {selectedSessionName ?? 'Recorded Session'}
@@ -174,7 +174,7 @@ export function ReplayScrubberBar() {
           )}
         </button>
 
-        <span className="mono-telemetry text-[11px] font-medium text-[#ededed] shrink-0 tabular-nums">
+        <span className="mono-telemetry text-[11px] font-medium text-[#f1f5f9] shrink-0 tabular-nums">
           {formatDurationMs(clampedOffset, forceHours)}
         </span>
 
@@ -222,7 +222,7 @@ export function ReplayScrubberBar() {
           className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer accent-amber-400 disabled:opacity-40 disabled:cursor-not-allowed"
         />
 
-        <span className="mono-telemetry text-[11px] text-[#85858b] shrink-0 tabular-nums">
+        <span className="mono-telemetry text-[11px] text-[#64748b] shrink-0 tabular-nums">
           {formatDurationMs(safeDuration, forceHours)}
         </span>
       </div>
@@ -230,7 +230,7 @@ export function ReplayScrubberBar() {
       {/* Right: Speed Pills + Exit to Live */}
       <div className="flex items-center gap-2 shrink-0 flex-wrap">
         <div
-          className="flex items-center p-0.5 rounded-md bg-[#19191b] border border-white/[0.08]"
+          className="flex items-center p-0.5 rounded-md bg-[#12141a] border border-white/[0.08]"
           role="group"
           aria-label="Playback speed"
         >
@@ -244,8 +244,8 @@ export function ReplayScrubberBar() {
                 disabled={controlsDisabled}
                 className={`px-2 py-1 rounded-md text-[11px] font-medium mono-telemetry transition-colors disabled:opacity-40 cursor-pointer ${
                   active
-                    ? 'bg-[#232325] text-[#ededed] border border-white/[0.16]'
-                    : 'text-[#85858b] hover:text-[#ededed] border border-transparent'
+                    ? 'bg-[#171a22] text-[#f1f5f9] border border-white/[0.16]'
+                    : 'text-[#64748b] hover:text-[#f1f5f9] border border-transparent'
                 }`}
               >
                 {opt}x

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -7,8 +7,10 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Terminal,
+  Trash2,
 } from 'lucide-react';
-import { createToken, rotateToken } from './api/tokens';
+import { createToken, listTokens, revokeToken, rotateToken } from './api/tokens';
 import { FleetWsClient } from './api/wsClient';
 import { UsersPage } from './components/admin/UsersPage';
 import { LoginGate } from './components/auth/LoginGate';
@@ -21,7 +23,7 @@ import { useAuthStore } from './store/authStore';
 import { useFleetStore } from './store/fleetStore';
 import { useReplayStore } from './store/replayStore';
 import { useViewStore } from './store/viewStore';
-import type { CreatedRelayTokenDto } from './types/telemetry';
+import type { CreatedRelayTokenDto, RelayTokenDto } from './types/telemetry';
 
 const SimpleView = lazy(() =>
   import('./components/simple/SimpleView').then((m) => ({
@@ -34,19 +36,82 @@ const DetailedView = lazy(() =>
   })),
 );
 
+function getPortalTokenStatus(
+  token: RelayTokenDto,
+): 'active' | 'revoked' | 'expired' {
+  if (token.revokedAt) return 'revoked';
+  if (token.expiresAt && new Date(token.expiresAt).getTime() <= Date.now()) {
+    return 'expired';
+  }
+  return 'active';
+}
+
+function formatShortDate(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
   const user = useAuthStore((s) => s.user);
   const [busy, setBusy] = useState<'create' | 'rotate' | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
   const [token, setToken] = useState<CreatedRelayTokenDto | null>(null);
+  const [tokens, setTokens] = useState<RelayTokenDto[]>([]);
+  const [loadingTokens, setLoadingTokens] = useState(true);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadTokens = useCallback(async () => {
+    setLoadingTokens(true);
+    try {
+      setTokens(await listTokens());
+    } catch {
+      // Keep portal usable even if list fetch fails
+    } finally {
+      setLoadingTokens(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    listTokens()
+      .then((data) => {
+        if (!cancelled) {
+          setTokens(data);
+        }
+      })
+      .catch(() => {
+        // Keep portal usable even if list fetch fails
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingTokens(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeTokens = tokens.filter(
+    (t) => getPortalTokenStatus(t) === 'active',
+  );
 
   const handleCreate = async () => {
     setBusy('create');
     setError(null);
     setCopied(false);
     try {
-      setToken(await createToken('Desktop Client'));
+      const created = await createToken('Desktop Client');
+      setToken(created);
+      await loadTokens();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create token');
     } finally {
@@ -59,11 +124,26 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
     setError(null);
     setCopied(false);
     try {
-      setToken(await rotateToken('Desktop Client'));
+      const rotated = await rotateToken('Desktop Client');
+      setToken(rotated);
+      await loadTokens();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to rotate token');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleRevoke = async (id: string) => {
+    setRevokingId(id);
+    setError(null);
+    try {
+      await revokeToken(id);
+      await loadTokens();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to revoke token');
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -79,93 +159,185 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
   };
 
   return (
-    <main className="flex-1 tactical-grid-bg flex items-center justify-center p-6">
-      <div className="w-full max-w-lg glass-panel-elevated rounded-lg p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-md bg-[#232325] border border-white/[0.08] text-[#a1a1a6]">
-            <ShieldCheck className="w-4 h-4" strokeWidth={1.5} />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-[#ededed]">
-              Relay token portal
-            </h1>
-            <p className="text-xs text-[#a1a1a6] mt-1">
-              Signed in as{' '}
-              <span className="text-[#ededed] font-medium">
-                {user?.callsign}
-              </span>
-              {' — create or rotate a relay token for your ORB desktop client'}
-            </p>
-          </div>
-        </div>
-
-        {error && (
-          <div className="rounded-md bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
-            {error}
-          </div>
-        )}
-
-        {token && (
-          <div className="rounded-md bg-[#141415] border border-emerald-500/25 p-4 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-emerald-400">
-                New token — copy now
-              </span>
-              <span className="text-[#85858b]">Shown once</span>
+    <main className="flex-1 overflow-y-auto tactical-grid-bg px-4 py-8 sm:py-12">
+      <div className="w-full max-w-xl mx-auto space-y-4">
+        {/* Hero Card: Quick Token Creation */}
+        <section className="glass-panel-elevated rounded-xl p-6 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium mono-telemetry text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Signed in as {user?.callsign}
+              </div>
+              <h1 className="text-xl font-semibold tracking-tight text-[#f1f5f9]">
+                Your relay token
+              </h1>
+              <p className="text-xs text-[#94a3b8] leading-relaxed">
+                Generate a personal token to link your ORB desktop client with
+                the fleet relay.
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <code className="flex-1 rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2 text-xs mono-telemetry text-[#ededed] break-all select-all">
-                {token.rawToken}
-              </code>
+            <span className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0e1015] border border-white/[0.08] text-[11px] mono-telemetry text-[#94a3b8]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  activeTokens.length > 0 ? 'bg-emerald-400' : 'bg-[#64748b]'
+                }`}
+              />
+              {activeTokens.length} active
+            </span>
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-lg bg-red-500/10 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-200"
+            >
+              {error}
+            </div>
+          )}
+
+          {/* Immediate copy-once reveal */}
+          {token && (
+            <div className="rounded-lg bg-emerald-500/[0.06] border border-emerald-500/30 p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-emerald-300">
+                  Ready — copy your token now
+                </span>
+                <span className="text-[11px] mono-telemetry text-[#64748b]">
+                  Shown once
+                </span>
+              </div>
+              <div className="flex items-stretch gap-2">
+                <code className="flex-1 rounded-lg bg-[#0e1015] border border-white/[0.1] px-3 py-2.5 text-xs mono-telemetry text-[#f1f5f9] break-all select-all">
+                  {token.rawToken}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 px-3.5 py-2 text-xs font-medium text-emerald-200 transition-colors cursor-pointer"
+                >
+                  {copied ? (
+                    <Check className="w-4 h-4" strokeWidth={2} />
+                  ) : (
+                    <Copy className="w-4 h-4" strokeWidth={1.75} />
+                  )}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Primary & Secondary Actions */}
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleCreate()}
+              className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 hover:bg-sky-400 active:bg-sky-600 py-2.5 px-4 text-sm font-medium text-[#0c0d10] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" strokeWidth={2} />
+              {busy === 'create' ? 'Creating token…' : 'Create relay token'}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleRotate()}
+              title="Revokes existing Desktop Client tokens and issues a fresh one"
+              className="sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.12] py-2.5 px-4 text-sm font-medium text-[#f1f5f9] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-4 h-4 text-[#94a3b8] ${
+                  busy === 'rotate' ? 'animate-spin' : ''
+                }`}
+                strokeWidth={1.75}
+              />
+              {busy === 'rotate' ? 'Rotating…' : 'Rotate'}
+            </button>
+          </div>
+
+          {/* Inline Active Tokens List */}
+          <div className="pt-4 border-t border-white/[0.075] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#94a3b8]">
+                Active tokens
+              </span>
               <button
                 type="button"
-                onClick={() => void handleCopy()}
-                className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-[#232325] hover:bg-white/[0.08] border border-white/[0.16] px-3 py-2 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+                onClick={onOpenTokens}
+                className="inline-flex items-center gap-1.5 text-xs text-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
               >
-                {copied ? (
-                  <Check className="w-4 h-4" strokeWidth={1.5} />
-                ) : (
-                  <Copy className="w-4 h-4" strokeWidth={1.5} />
-                )}
-                {copied ? 'Copied' : 'Copy'}
+                <KeyRound className="w-3.5 h-3.5" strokeWidth={1.6} />
+                Advanced manager
               </button>
             </div>
+
+            {loadingTokens ? (
+              <div className="rounded-lg bg-[#0e1015] border border-white/[0.06] py-5 text-center text-xs text-[#64748b]">
+                Loading tokens…
+              </div>
+            ) : activeTokens.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-white/[0.1] py-5 text-center text-xs text-[#64748b]">
+                No active relay tokens yet. Click{' '}
+                <span className="text-[#f1f5f9] font-medium">
+                  Create relay token
+                </span>{' '}
+                above to get started.
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-[#0e1015]">
+                {activeTokens.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[#f1f5f9] truncate">
+                          {t.label}
+                        </span>
+                        <code className="mono-telemetry text-[11px] text-[#94a3b8]">
+                          {t.tokenPrefix}…
+                        </code>
+                      </div>
+                      <div className="text-[11px] mono-telemetry text-[#64748b] mt-0.5">
+                        Last used: {formatShortDate(t.lastUsedAt)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={revokingId === t.id}
+                      onClick={() => void handleRevoke(t.id)}
+                      className="shrink-0 inline-flex items-center gap-1 rounded-md bg-[#171a22] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-500/30 px-2.5 py-1.5 text-[11px] font-medium text-[#94a3b8] hover:text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" strokeWidth={1.6} />
+                      {revokingId === t.id ? 'Revoking…' : 'Revoke'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        )}
+        </section>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => void handleCreate()}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-sky-400/15 hover:bg-sky-400/20 border border-sky-400/30 py-2 px-4 text-sm font-medium text-sky-300 transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" strokeWidth={1.5} />
-            {busy === 'create' ? 'Creating' : 'Create token'}
-          </button>
-
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => void handleRotate()}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-[#232325] hover:bg-white/[0.08] border border-white/[0.16] py-2 px-4 text-sm font-medium text-[#ededed] transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <RefreshCw
-              className={`w-4 h-4 ${busy === 'rotate' ? 'animate-spin' : ''}`}
-              strokeWidth={1.5}
-            />
-            {busy === 'rotate' ? 'Rotating' : 'Rotate token'}
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={onOpenTokens}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-[#141415] hover:bg-[#232325] border border-white/[0.08] py-2 px-4 text-xs font-medium text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
-        >
-          <KeyRound className="w-4 h-4" strokeWidth={1.5} />
-          Manage all tokens
-        </button>
+        {/* Compact Desktop App Setup Card */}
+        <section className="glass-panel rounded-xl px-5 py-4 flex items-start gap-3">
+          <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-[#94a3b8] shrink-0">
+            <Terminal className="w-4 h-4" strokeWidth={1.6} />
+          </div>
+          <div className="space-y-1 text-xs">
+            <h2 className="font-medium text-[#f1f5f9]">
+              Quick desktop client setup
+            </h2>
+            <p className="text-[#94a3b8] leading-relaxed">
+              Open the ORB Desktop Relay app, set the gRPC endpoint (default
+              port <code className="mono-telemetry text-[#f1f5f9]">:5001</code>
+              ), and paste your{' '}
+              <code className="mono-telemetry text-[#f1f5f9]">orb_live_…</code>{' '}
+              token into the Relay Token field.
+            </p>
+          </div>
+        </section>
       </div>
     </main>
   );
@@ -209,7 +381,14 @@ export function App() {
       return;
     }
     void fetchSessions();
-  }, [isAdmin, canViewTelemetry, fetchSessions, exitReplay, setDrawerOpen, clearFleet]);
+  }, [
+    isAdmin,
+    canViewTelemetry,
+    fetchSessions,
+    exitReplay,
+    setDrawerOpen,
+    clearFleet,
+  ]);
 
   // Connect live /ws/fleet for telemetry viewers (Admins or explicitly granted users) in 'live' mode.
   // Do NOT clear fleet in this effect's cleanup so entering replay cannot race and wipe an incoming replay snapshot;
@@ -233,9 +412,9 @@ export function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen w-full tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#a1a1a6]">
-        <Loader2 className="w-5 h-5 animate-spin" strokeWidth={1.5} />
-        <span className="text-xs mono-telemetry text-[#85858b]">
+      <div className="min-h-screen w-full tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#94a3b8]">
+        <Loader2 className="w-5 h-5 animate-spin text-sky-400" strokeWidth={1.75} />
+        <span className="text-xs mono-telemetry text-[#64748b]">
           Verifying session
         </span>
       </div>
@@ -247,7 +426,7 @@ export function App() {
   }
 
   return (
-    <div className="h-screen w-full flex flex-col overflow-hidden bg-[#141415] text-[#ededed]">
+    <div className="h-screen w-full flex flex-col overflow-hidden bg-[#0c0d10] text-[#f1f5f9]">
       <TopBar onOpenTokens={() => setTokensOpen(true)} />
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -260,10 +439,10 @@ export function App() {
         ) : activeView === 'simple' ? (
           <Suspense
             fallback={
-              <div className="flex-1 tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#a1a1a6]">
-                <Loader2 className="w-5 h-5 animate-spin" strokeWidth={1.5} />
-                <span className="text-xs mono-telemetry text-[#85858b]">
-                  Loading view
+              <div className="flex-1 tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#94a3b8]">
+                <Loader2 className="w-5 h-5 animate-spin text-sky-400" strokeWidth={1.75} />
+                <span className="text-xs mono-telemetry text-[#64748b]">
+                  Loading starmap view
                 </span>
               </div>
             }
@@ -273,10 +452,10 @@ export function App() {
         ) : activeView === 'detailed' ? (
           <Suspense
             fallback={
-              <div className="flex-1 tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#a1a1a6]">
-                <Loader2 className="w-5 h-5 animate-spin" strokeWidth={1.5} />
-                <span className="text-xs mono-telemetry text-[#85858b]">
-                  Loading view
+              <div className="flex-1 tactical-grid-bg flex flex-col items-center justify-center gap-3 text-[#94a3b8]">
+                <Loader2 className="w-5 h-5 animate-spin text-sky-400" strokeWidth={1.75} />
+                <span className="text-xs mono-telemetry text-[#64748b]">
+                  Loading detailed view
                 </span>
               </div>
             }

@@ -44,47 +44,67 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
   const isReplay = replayMode === 'replay';
   const effectiveWsStatus = isReplay ? replayWsStatus : wsStatus;
 
+  const statusTone =
+    effectiveWsStatus === 'connected'
+      ? isReplay
+        ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
+        : 'bg-emerald-500/12 text-emerald-300 border-emerald-500/25'
+      : effectiveWsStatus === 'connecting'
+        ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
+        : 'bg-red-500/12 text-red-300 border-red-500/25';
+
+  const statusDot =
+    effectiveWsStatus === 'connected'
+      ? isReplay
+        ? 'bg-amber-400'
+        : 'bg-emerald-400'
+      : effectiveWsStatus === 'connecting'
+        ? 'bg-amber-400 animate-pulse'
+        : 'bg-red-400';
+
   return (
-    <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/[0.08] bg-[#141415] flex items-center justify-between gap-2 sm:gap-3">
+    <header className="h-14 shrink-0 px-3 sm:px-4 border-b border-white/[0.075] bg-[#0e1015]/95 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 z-30">
       {/* Left: Branding + Live Link Status */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <img
             src="/orb-logo.png"
             alt="ORB"
             className="w-7 h-7 object-contain"
           />
-          <span className="text-sm font-semibold text-[#ededed]">ORB</span>
+          <span className="text-sm font-semibold tracking-tight text-[#f1f5f9]">
+            ORB
+          </span>
         </div>
 
         {canViewTelemetry && (
           <div className="hidden sm:flex items-center gap-2 pl-3 border-l border-white/[0.08]">
             {isReplay && (
-              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium mono-telemetry bg-amber-500/10 text-amber-400 border border-amber-500/25">
-                <History className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>Replay</span>
+              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium mono-telemetry bg-amber-500/12 text-amber-300 border border-amber-500/30">
+                <History className="w-3 h-3" strokeWidth={1.75} />
+                <span>REPLAY</span>
               </div>
             )}
 
             <div
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium mono-telemetry border ${
-                effectiveWsStatus === 'connected'
-                  ? isReplay
-                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
-                    : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
-                  : effectiveWsStatus === 'connecting'
-                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
-                    : 'bg-red-500/10 text-red-400 border-red-500/25'
-              }`}
-              title={isReplay ? `Replay stream: ${replayWsStatus}` : `Live fleet link: ${wsStatus}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium mono-telemetry border ${statusTone}`}
+              title={
+                isReplay
+                  ? `Replay stream: ${replayWsStatus}`
+                  : `Live fleet link: ${wsStatus}`
+              }
             >
-              <Radio className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>{effectiveWsStatus}</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${statusDot}`} />
+              <Radio className="w-3 h-3 opacity-80" strokeWidth={1.75} />
+              <span className="capitalize">{effectiveWsStatus}</span>
             </div>
 
-            <div className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium mono-telemetry text-[#a1a1a6]">
-              <Users className="w-3.5 h-3.5" strokeWidth={1.5} />
-              <span>{pilotCount} {isReplay ? 'tracked' : 'online'}</span>
+            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium mono-telemetry text-[#94a3b8]">
+              <Users className="w-3.5 h-3.5 text-[#64748b]" strokeWidth={1.6} />
+              <span className="text-[#f1f5f9]">{pilotCount}</span>
+              <span className="text-[#64748b]">
+                {isReplay ? 'tracked' : 'online'}
+              </span>
             </div>
           </div>
         )}
@@ -94,7 +114,7 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
       {canViewTelemetry && (
         <nav
           aria-label="Fleetview Mode"
-          className="flex items-center gap-1 p-1 rounded-md bg-[#19191b] border border-white/[0.08]"
+          className="flex items-center gap-0.5 p-1 rounded-lg bg-[#12141a] border border-white/[0.08]"
         >
           {VIEW_OPTIONS.map((opt) => {
             const Icon = opt.icon;
@@ -106,32 +126,35 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
                 aria-label={opt.label}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveView(opt.id)}
-                className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#232325] text-sky-300 border border-white/[0.16]'
-                    : 'text-[#a1a1a6] hover:text-[#ededed] border border-transparent'
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30 shadow-[inset_0_1px_0_rgba(56,189,248,0.12)]'
+                    : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.04] border border-transparent'
                 }`}
               >
-                <Icon className="w-4 h-4" strokeWidth={1.5} />
+                <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span className="hidden sm:inline">{opt.label}</span>
               </button>
             );
           })}
           {isAdmin && (
-            <button
-              type="button"
-              aria-label="Users"
-              aria-current={activeView === 'users' ? 'page' : undefined}
-              onClick={() => setActiveView('users')}
-              className={`inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                activeView === 'users'
-                  ? 'bg-[#232325] text-sky-300 border border-white/[0.16]'
-                  : 'text-[#a1a1a6] hover:text-[#ededed] border border-transparent'
-              }`}
-            >
-              <Users className="w-4 h-4" strokeWidth={1.5} />
-              <span className="hidden sm:inline">Users</span>
-            </button>
+            <>
+              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+              <button
+                type="button"
+                aria-label="Users"
+                aria-current={activeView === 'users' ? 'page' : undefined}
+                onClick={() => setActiveView('users')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  activeView === 'users'
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30 shadow-[inset_0_1px_0_rgba(56,189,248,0.12)]'
+                    : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.04] border border-transparent'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span className="hidden sm:inline">Users</span>
+              </button>
+            </>
           )}
         </nav>
       )}
@@ -147,19 +170,19 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
                 ? `Recording active: ${activeRecording.name}`
                 : 'Open Recordings & Replay'
             }
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
               activeRecording
-                ? 'bg-red-500/10 hover:bg-red-500/15 border-red-500/25 text-red-400'
-                : 'bg-[#19191b] hover:bg-[#232325] border-white/[0.08] hover:border-white/[0.16] text-[#ededed]'
+                ? 'bg-red-500/15 hover:bg-red-500/20 border-red-500/35 text-red-300'
+                : 'bg-[#12141a] hover:bg-[#171a22] border-white/[0.08] hover:border-white/[0.15] text-[#f1f5f9]'
             }`}
           >
             {activeRecording ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-red-400 mono-telemetry">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-red-300 mono-telemetry">
                 <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
                 REC
               </span>
             ) : (
-              <Disc className="w-4 h-4 text-[#a1a1a6]" strokeWidth={1.5} />
+              <Disc className="w-3.5 h-3.5 text-[#94a3b8]" strokeWidth={1.75} />
             )}
             <span className="hidden md:inline">Recordings</span>
           </button>
@@ -168,9 +191,9 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
         <button
           type="button"
           onClick={onOpenTokens}
-          className="inline-flex items-center gap-1.5 rounded-md bg-[#19191b] hover:bg-[#232325] border border-white/[0.08] hover:border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#12141a] hover:bg-[#171a22] border border-white/[0.08] hover:border-white/[0.15] px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#f1f5f9] transition-colors cursor-pointer"
         >
-          <KeyRound className="w-4 h-4 text-[#a1a1a6]" strokeWidth={1.5} />
+          <KeyRound className="w-3.5 h-3.5 text-[#94a3b8]" strokeWidth={1.75} />
           <span className="hidden md:inline">Tokens</span>
         </button>
 
@@ -180,20 +203,20 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
               <img
                 src={user.avatarUrl}
                 alt={user.callsign}
-                className="w-7 h-7 rounded-full border border-white/[0.16] object-cover"
+                className="w-7 h-7 rounded-full border border-white/[0.14] object-cover"
               />
             ) : (
-              <div className="w-7 h-7 rounded-full bg-[#232325] border border-white/[0.16] flex items-center justify-center text-xs font-medium text-[#ededed]">
+              <div className="w-7 h-7 rounded-full bg-[#171a22] border border-white/[0.14] flex items-center justify-center text-xs font-semibold text-[#f1f5f9]">
                 {user.callsign.slice(0, 1).toUpperCase()}
               </div>
             )}
 
             <div className="hidden sm:flex flex-col leading-tight">
-              <span className="text-xs font-medium text-[#ededed]">
+              <span className="text-xs font-medium text-[#f1f5f9]">
                 {user.callsign}
               </span>
-              <span className="text-[11px] font-normal inline-flex items-center gap-1 text-[#85858b]">
-                <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span className="text-[10.5px] font-normal inline-flex items-center gap-1 text-[#64748b]">
+                <ShieldCheck className="w-3 h-3" strokeWidth={1.6} />
                 {user.role}
               </span>
             </div>
@@ -202,9 +225,10 @@ export function TopBar({ onOpenTokens }: TopBarProps) {
               type="button"
               onClick={() => void signOut()}
               title="Sign out"
-              className="p-2 rounded-md text-[#a1a1a6] hover:text-[#ededed] hover:bg-[#232325] border border-transparent transition-colors cursor-pointer"
+              aria-label="Sign out"
+              className="p-2 rounded-lg text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.06] border border-transparent transition-colors cursor-pointer"
             >
-              <LogOut className="w-4 h-4" strokeWidth={1.5} />
+              <LogOut className="w-4 h-4" strokeWidth={1.75} />
             </button>
           </div>
         )}

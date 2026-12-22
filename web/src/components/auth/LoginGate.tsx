@@ -1,7 +1,19 @@
 import { useState, type FormEvent } from 'react';
-import { Terminal, LogIn, AlertTriangle } from 'lucide-react';
+import {
+  AlertTriangle,
+  KeyRound,
+  LogIn,
+  MonitorCheck,
+  Terminal,
+} from 'lucide-react';
 import { getDiscordLoginUrl } from '../../api/auth';
 import { useAuthStore } from '../../store/authStore';
+
+const SETUP_STEPS = [
+  { icon: LogIn, label: 'Sign in', desc: 'Verify via Discord' },
+  { icon: KeyRound, label: 'Create token', desc: 'One-click key issue' },
+  { icon: MonitorCheck, label: 'Connect app', desc: 'Paste in desktop relay' },
+] as const;
 
 export function LoginGate() {
   const { loading, error, devSignIn } = useAuthStore();
@@ -14,101 +26,149 @@ export function LoginGate() {
   };
 
   return (
-    <div className="min-h-screen w-full tactical-grid-bg flex items-center justify-center p-4">
-      <div className="w-full max-w-md glass-panel-elevated rounded-lg p-6 space-y-6">
-        <div className="flex flex-col items-center text-center space-y-3">
-          <div className="flex items-center justify-center w-16 h-16 rounded-lg bg-[#141415] border border-white/[0.08]">
-            <img
-              src="/orb-logo.png"
-              alt="ORB — Operational Relay Board"
-              className="w-12 h-12 object-contain"
-            />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold text-[#ededed]">
-              Fleetview Command Link
-            </h1>
-            <p className="text-xs text-[#a1a1a6] mt-2 leading-relaxed">
-              Verified Discord guild authentication required to issue relay
-              tokens or monitor live fleet telemetry
-            </p>
-          </div>
-        </div>
+    <div className="relative min-h-screen w-full tactical-grid-bg flex items-center justify-center p-4 overflow-hidden">
+      {/* Subtle orbital range rings (purely architectural backdrop) */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 800 800"
+        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[920px] h-[920px] opacity-[0.07]"
+      >
+        <circle cx="400" cy="400" r="140" fill="none" stroke="#94a3b8" strokeWidth="1" />
+        <circle
+          cx="400"
+          cy="400"
+          r="250"
+          fill="none"
+          stroke="#94a3b8"
+          strokeWidth="1"
+          strokeDasharray="6 8"
+        />
+        <circle cx="400" cy="400" r="360" fill="none" stroke="#38bdf8" strokeWidth="1" />
+        <line x1="40" y1="400" x2="760" y2="400" stroke="#94a3b8" strokeWidth="0.75" />
+        <line x1="400" y1="40" x2="400" y2="760" stroke="#94a3b8" strokeWidth="0.75" />
+      </svg>
 
-        {error && (
-          <div className="flex items-start gap-2 rounded-md bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" strokeWidth={1.5} />
-            <span>{error}</span>
+      <div className="relative z-10 w-full max-w-md space-y-4">
+        <div className="glass-panel-elevated rounded-xl p-7 space-y-6">
+          {/* Brand Header */}
+          <div className="flex flex-col items-center text-center space-y-3">
+            <div className="flex items-center justify-center w-14 h-14 rounded-xl bg-[#0e1015] border border-white/[0.1] shadow-inner">
+              <img
+                src="/orb-logo.png"
+                alt="ORB — Operational Relay Board"
+                className="w-10 h-10 object-contain"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium mono-telemetry text-[#64748b] uppercase tracking-widest">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Operational Relay Board
+              </div>
+              <h1 className="text-2xl font-semibold tracking-tight text-[#f1f5f9]">
+                Sign in to ORB
+              </h1>
+              <p className="text-sm text-[#94a3b8] leading-relaxed max-w-xs mx-auto">
+                Authenticate with Discord to generate your desktop relay token or
+                open fleet telemetry.
+              </p>
+            </div>
           </div>
-        )}
 
-        <div className="space-y-3">
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg bg-red-500/10 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-200"
+            >
+              <AlertTriangle
+                className="w-4 h-4 shrink-0 text-red-400 mt-0.5"
+                strokeWidth={1.75}
+              />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Primary Action */}
           <a
             href={getDiscordLoginUrl()}
-            className="w-full flex items-center justify-center gap-2 rounded-md bg-[#5865F2] hover:bg-[#4752C4] active:bg-[#3c45a5] text-white font-medium text-sm py-2.5 px-4 transition-colors"
+            className="w-full flex items-center justify-center gap-2.5 rounded-lg bg-[#5865F2] hover:bg-[#4c58db] active:bg-[#414cc2] text-white font-medium text-sm py-3 px-4 transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
           >
-            <LogIn className="w-4 h-4" strokeWidth={1.5} />
-            Sign in with Discord
+            <LogIn className="w-4 h-4" strokeWidth={2} />
+            Continue with Discord
           </a>
+
+          {/* 3-Step Flow Expectation */}
+          <div className="grid grid-cols-3 gap-2 pt-5 border-t border-white/[0.075]">
+            {SETUP_STEPS.map((step, i) => {
+              const Icon = step.icon;
+              return (
+                <div key={step.label} className="text-center space-y-1">
+                  <div className="mx-auto w-7 h-7 rounded-md bg-[#0e1015] border border-white/[0.08] flex items-center justify-center text-[#94a3b8]">
+                    <Icon className="w-3.5 h-3.5" strokeWidth={1.6} />
+                  </div>
+                  <div className="text-[11px] font-medium text-[#f1f5f9]">
+                    <span className="mono-telemetry text-[#64748b] mr-1">
+                      {i + 1}.
+                    </span>
+                    {step.label}
+                  </div>
+                  <div className="text-[10.5px] text-[#64748b] leading-tight">
+                    {step.desc}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
+        {/* Dev-Only Login Panel */}
         {import.meta.env.DEV && (
           <form
             onSubmit={handleDevSubmit}
-            className="pt-4 border-t border-white/[0.08] space-y-3"
+            className="glass-panel rounded-xl p-4 border-dashed border-amber-500/25 space-y-3"
           >
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400">
-                <Terminal className="w-3.5 h-3.5" strokeWidth={1.5} />
-                Dev admin login
+                <Terminal className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Local dev login
               </span>
-              <span className="text-[11px] mono-telemetry text-[#85858b]">
+              <span className="text-[10.5px] mono-telemetry text-[#64748b]">
                 POST /api/dev/login
               </span>
             </div>
 
-            <div className="space-y-2">
-              <label className="block">
-                <span className="text-xs text-[#a1a1a6] block mb-1">
-                  Callsign
-                </span>
-                <input
-                  type="text"
-                  value={devCallsign}
-                  onChange={(e) => setDevCallsign(e.target.value)}
-                  placeholder="CommandOne"
-                  className="w-full rounded-md bg-[#141415] border border-white/[0.08] focus:border-sky-400/50 px-3 py-2 text-sm text-[#ededed] mono-telemetry"
-                />
-              </label>
-
-              <label className="flex items-center gap-2 text-xs text-[#a1a1a6] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={asAdmin}
-                  onChange={(e) => setAsAdmin(e.target.checked)}
-                  className="rounded border-white/[0.16] bg-[#141415] text-sky-400 focus:ring-sky-400"
-                />
-                Sign in with Admin privileges
-              </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={devCallsign}
+                onChange={(e) => setDevCallsign(e.target.value)}
+                placeholder="CommandOne"
+                aria-label="Dev callsign"
+                className="flex-1 min-w-0 rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/50 px-3 py-2 text-xs text-[#f1f5f9] mono-telemetry placeholder:text-[#64748b]"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="shrink-0 rounded-lg bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.14] text-[#f1f5f9] font-medium text-xs py-2 px-3.5 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {loading ? 'Signing in…' : asAdmin ? 'Enter Admin' : 'Enter Member'}
+              </button>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-md bg-[#232325] hover:bg-white/[0.08] border border-white/[0.16] text-[#ededed] font-medium text-xs py-2 px-4 transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              {loading
-                ? 'Authenticating'
-                : asAdmin
-                  ? 'Sign in as dev admin'
-                  : 'Sign in as dev member'}
-            </button>
+            <label className="flex items-center gap-2 text-xs text-[#94a3b8] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={asAdmin}
+                onChange={(e) => setAsAdmin(e.target.checked)}
+                className="rounded border-white/[0.16] bg-[#0e1015] accent-sky-400"
+              />
+              Sign in with Admin privileges
+            </label>
           </form>
         )}
 
-        <div className="text-center text-[11px] text-[#85858b]">
-          ORB telemetry system · Authorized personnel only
-        </div>
+        <p className="text-center text-[11px] text-[#64748b]">
+          Authorized Discord guild members only
+        </p>
       </div>
     </div>
   );

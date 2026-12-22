@@ -129,7 +129,7 @@ function RecordingsDrawerContent() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0f0f10]/70"
+      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs"
       onClick={() => setDrawerOpen(false)}
       role="dialog"
       aria-modal="true"
@@ -137,23 +137,23 @@ function RecordingsDrawerContent() {
     >
       <aside
         ref={drawerRef}
-        className="w-full max-w-md h-full bg-[#141415] border-l border-white/[0.08] flex flex-col overflow-hidden"
+        className="w-full max-w-md h-full bg-[#0e1015] border-l border-white/[0.08] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-white/[0.08] bg-[#141415]">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-white/[0.08] bg-[#0e1015]">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="p-2 rounded-md bg-[#19191b] border border-white/[0.08] text-[#a1a1a6]">
+            <div className="p-2 rounded-md bg-[#12141a] border border-white/[0.08] text-[#94a3b8]">
               <Disc className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2
                 id="recordings-drawer-title"
-                className="text-sm font-medium text-[#ededed] truncate"
+                className="text-sm font-medium text-[#f1f5f9] truncate"
               >
                 Recordings &amp; replay
               </h2>
-              <p className="text-[11px] text-[#85858b]">
+              <p className="text-[11px] text-[#64748b]">
                 Capture fleet telemetry and scrub past operations
               </p>
             </div>
@@ -165,7 +165,7 @@ function RecordingsDrawerContent() {
               onClick={() => void fetchSessions()}
               disabled={loadingSessions}
               title="Refresh recordings"
-              className="p-2 rounded-md text-[#85858b] hover:text-[#ededed] hover:bg-[#232325] transition-colors disabled:opacity-50 cursor-pointer"
+              className="p-2 rounded-md text-[#64748b] hover:text-[#f1f5f9] hover:bg-[#171a22] transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
                 className={`w-4 h-4 ${loadingSessions ? 'animate-spin' : ''}`}
@@ -176,7 +176,7 @@ function RecordingsDrawerContent() {
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label="Close recordings drawer"
-              className="p-2 rounded-md text-[#85858b] hover:text-[#ededed] hover:bg-[#232325] transition-colors cursor-pointer"
+              className="p-2 rounded-md text-[#64748b] hover:text-[#f1f5f9] hover:bg-[#171a22] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -204,7 +204,7 @@ function RecordingsDrawerContent() {
 
           {/* Live Recording Control */}
           <section className="space-y-2">
-            <div className="text-xs font-medium text-[#a1a1a6]">
+            <div className="text-xs font-medium text-[#94a3b8]">
               Live recording
             </div>
 
@@ -216,7 +216,7 @@ function RecordingsDrawerContent() {
                       <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                       REC
                     </div>
-                    <div className="text-sm font-medium text-[#ededed] truncate">
+                    <div className="text-sm font-medium text-[#f1f5f9] truncate">
                       {activeRecording.name || 'Active Operation'}
                     </div>
                   </div>
@@ -225,17 +225,17 @@ function RecordingsDrawerContent() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry text-[#ededed]">
-                  <div className="rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2">
-                    <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry text-[#f1f5f9]">
+                  <div className="rounded-md bg-[#0c0d10] border border-white/[0.08] px-3 py-2">
+                    <div className="text-[11px] text-[#64748b] font-sans">
                       Started
                     </div>
                     <div className="truncate">
                       {formatSessionTimestamp(activeRecording.startedAt)}
                     </div>
                   </div>
-                  <div className="rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2">
-                    <div className="text-[11px] text-[#85858b] font-sans">
+                  <div className="rounded-md bg-[#0c0d10] border border-white/[0.08] px-3 py-2">
+                    <div className="text-[11px] text-[#64748b] font-sans">
                       Telemetry
                     </div>
                     <div>
@@ -265,10 +265,10 @@ function RecordingsDrawerContent() {
             ) : (
               <form
                 onSubmit={handleStart}
-                className="rounded-md bg-[#19191b] border border-white/[0.08] p-4 space-y-3"
+                className="rounded-md bg-[#12141a] border border-white/[0.08] p-4 space-y-3"
               >
                 <label className="block space-y-1">
-                  <span className="text-[11px] font-medium text-[#a1a1a6]">
+                  <span className="text-[11px] font-medium text-[#94a3b8]">
                     Session name (optional)
                   </span>
                   <input
@@ -277,7 +277,7 @@ function RecordingsDrawerContent() {
                     onChange={(e) => setNameInput(e.target.value)}
                     maxLength={120}
                     placeholder="e.g. Jumptown Op — Bravo Wing"
-                    className="w-full rounded-md bg-[#0f0f10] border border-white/[0.08] focus:border-white/[0.16] focus:outline-none px-3 py-2 text-xs text-[#ededed] placeholder:text-[#85858b]"
+                    className="w-full rounded-md bg-[#0c0d10] border border-white/[0.08] focus:border-white/[0.16] focus:outline-none px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
                   />
                 </label>
 
@@ -296,7 +296,7 @@ function RecordingsDrawerContent() {
           {/* Recorded Sessions List */}
           <section className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#a1a1a6]">
+              <span className="text-xs font-medium text-[#94a3b8]">
                 Recorded sessions ({sessions.length})
               </span>
               {mode === 'replay' && (
@@ -307,7 +307,7 @@ function RecordingsDrawerContent() {
             </div>
 
             {sessions.length === 0 ? (
-              <div className="rounded-md border border-dashed border-white/[0.16] py-8 px-4 text-center text-xs text-[#85858b]">
+              <div className="rounded-md border border-dashed border-white/[0.16] py-8 px-4 text-center text-xs text-[#64748b]">
                 {loadingSessions
                   ? 'Loading archive'
                   : 'No recordings yet — start a live capture above to archive fleet telemetry'}
@@ -338,13 +338,13 @@ function RecordingsDrawerContent() {
                           ? 'bg-amber-500/10 border-amber-400/35'
                           : isActive
                             ? 'bg-red-500/10 border-red-500/30'
-                            : 'bg-[#19191b] border-white/[0.08] hover:border-white/[0.16]'
+                            : 'bg-[#12141a] border-white/[0.08] hover:border-white/[0.16]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-medium text-[#ededed] truncate">
+                            <span className="text-xs font-medium text-[#f1f5f9] truncate">
                               {session.name || 'Untitled Operation'}
                             </span>
                             {isReplaying && (
@@ -374,18 +374,18 @@ function RecordingsDrawerContent() {
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-[#85858b] mono-telemetry mt-1">
+                          <div className="text-[11px] text-[#64748b] mono-telemetry mt-1">
                             {formatSessionTimestamp(session.startedAt)}
                           </div>
                         </div>
 
-                        <span className="mono-telemetry text-[11px] font-medium text-[#a1a1a6] shrink-0 inline-flex items-center gap-1">
+                        <span className="mono-telemetry text-[11px] font-medium text-[#94a3b8] shrink-0 inline-flex items-center gap-1">
                           <Clock className="w-3 h-3" />
                           {formatDurationMs(session.durationMs)}
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] mono-telemetry text-[#85858b]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] mono-telemetry text-[#64748b]">
                         <span className="inline-flex items-center gap-1">
                           <Layers className="w-3 h-3" />
                           {session.frameCount.toLocaleString()} events
@@ -414,7 +414,7 @@ function RecordingsDrawerContent() {
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 rounded-md text-[11px] text-[#85858b] hover:text-[#ededed] cursor-pointer"
+                              className="px-2 py-1 rounded-md text-[11px] text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -443,7 +443,7 @@ function RecordingsDrawerContent() {
                                     : 'Delete recording'
                               }
                               onClick={() => setConfirmDeleteId(session.id)}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#232325] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-500/35 px-2.5 py-1 text-[11px] font-medium text-[#a1a1a6] hover:text-red-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-[#171a22] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-500/35 px-2.5 py-1 text-[11px] font-medium text-[#94a3b8] hover:text-red-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
                               Delete

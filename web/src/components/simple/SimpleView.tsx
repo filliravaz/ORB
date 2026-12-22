@@ -182,7 +182,7 @@ export function SimpleView() {
       el.style.willChange = 'transform';
       el.style.pointerEvents = 'none';
       el.className =
-        'px-1.5 py-0.5 rounded bg-slate-950/88 border border-slate-700/60 whitespace-nowrap leading-tight shadow-sm';
+        'px-2 py-0.5 rounded-md bg-[#0e1015]/88 backdrop-blur-xs border border-white/[0.12] whitespace-nowrap leading-tight shadow-md';
 
       const titleRow = document.createElement('div');
       titleRow.style.fontSize = '10px';
@@ -489,9 +489,9 @@ export function SimpleView() {
       {/* System Loading Indicator */}
       {(assetStatus === 'loading' || systemLoading) && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-          <div className="glass-panel-elevated rounded-xl px-5 py-3.5 flex items-center gap-3 text-[#ededed]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#a1a1a6]" />
-            <span className="text-xs mono-telemetry text-[#a1a1a6]">
+          <div className="hud-panel rounded-xl px-5 py-3.5 flex items-center gap-3 text-[#f1f5f9]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#94a3b8]" />
+            <span className="text-xs mono-telemetry text-[#94a3b8]">
               Loading starmap telemetry…
             </span>
           </div>
@@ -500,8 +500,8 @@ export function SimpleView() {
 
       {/* Missing Map-Assets Overlay with Synthetic Demo Option */}
       {showMissingCatalogOverlay && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-[#0f0f10]/70 backdrop-blur-xs">
-          <div className="w-full max-w-lg glass-panel-elevated rounded-xl p-6 space-y-5">
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-[#0c0d10]/70 backdrop-blur-xs">
+          <div className="w-full max-w-lg hud-panel rounded-xl p-6 space-y-5">
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-400">
                 <FileWarning className="w-5 h-5" />
@@ -510,16 +510,16 @@ export function SimpleView() {
                 <div className="text-[11px] font-medium text-amber-400">
                   Map assets not mounted
                 </div>
-                <h2 className="text-base font-semibold text-[#ededed] mt-0.5">
+                <h2 className="text-base font-semibold text-[#f1f5f9] mt-0.5">
                   No external universe catalog detected
                 </h2>
-                <p className="text-xs text-[#a1a1a6] mt-1 leading-relaxed">
+                <p className="text-xs text-[#94a3b8] mt-1 leading-relaxed">
                   ORB looked for{' '}
-                  <code className="mono-telemetry text-[#ededed]">
+                  <code className="mono-telemetry text-[#f1f5f9]">
                     {assetBaseUrl}/catalog.json
                   </code>{' '}
                   and received 404. Mount your locally generated{' '}
-                  <code className="mono-telemetry text-[#ededed]">
+                  <code className="mono-telemetry text-[#f1f5f9]">
                     map-assets/
                   </code>{' '}
                   volume to load real star systems and planet textures.
@@ -527,16 +527,16 @@ export function SimpleView() {
               </div>
             </div>
 
-            <div className="rounded-lg bg-[#141415] border border-white/[0.08] p-3.5 text-[11px] mono-telemetry text-[#a1a1a6] space-y-1">
-              <div className="text-[#85858b]">Expected volume layout:</div>
-              <div className="text-[#ededed]">{assetBaseUrl}/catalog.json</div>
-              <div className="text-[#85858b]">
+            <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3.5 text-[11px] mono-telemetry text-[#94a3b8] space-y-1">
+              <div className="text-[#64748b]">Expected volume layout:</div>
+              <div className="text-[#f1f5f9]">{assetBaseUrl}/catalog.json</div>
+              <div className="text-[#64748b]">
                 {assetBaseUrl}/universe/&lt;systemId&gt;.json
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-[11px] text-[#85858b]">
+              <span className="text-[11px] text-[#64748b]">
                 Want to test the 3D engine &amp; fleet markers right now?
               </span>
               <button
@@ -545,9 +545,9 @@ export function SimpleView() {
                   setSelection(null);
                   setUsingSynthetic(true);
                 }}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#232325] hover:bg-white/[0.10] border border-white/[0.16] px-4 py-2 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#171a22] hover:bg-white/[0.10] border border-white/[0.16] px-4 py-2 text-xs font-medium text-[#f1f5f9] transition-colors cursor-pointer"
               >
-                <Orbit className="w-4 h-4 text-[#a1a1a6]" />
+                <Orbit className="w-4 h-4 text-[#94a3b8]" />
                 Load synthetic demo system
               </button>
             </div>
@@ -557,13 +557,13 @@ export function SimpleView() {
 
       {/* System Load Error Banner */}
       {systemError && !showMissingCatalogOverlay && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 glass-panel-elevated border-red-500/35 rounded-lg px-4 py-2.5 flex items-center gap-3 text-xs text-red-200">
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 hud-panel border-red-500/35 rounded-lg px-4 py-2.5 flex items-center gap-3 text-xs text-red-200">
           <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
           <span>{systemError}</span>
           <button
             type="button"
             onClick={() => setUsingSynthetic(true)}
-            className="ml-2 px-2.5 py-1 rounded bg-[#232325] hover:bg-white/[0.10] border border-white/[0.16] text-[#ededed] font-medium cursor-pointer"
+            className="ml-2 px-2.5 py-1 rounded bg-[#171a22] hover:bg-white/[0.10] border border-white/[0.16] text-[#f1f5f9] font-medium cursor-pointer"
           >
             Load synthetic demo
           </button>
@@ -581,17 +581,17 @@ export function SimpleView() {
             type="button"
             onClick={() => setSidebarOpen(true)}
             title="Expand Starmap Controls"
-            className="h-10 w-10 glass-panel rounded-lg flex items-center justify-center text-[#a1a1a6] hover:bg-[#232325] hover:text-[#ededed] transition-colors cursor-pointer"
+            className="h-10 w-10 hud-panel rounded-lg flex items-center justify-center text-[#94a3b8] hover:bg-[#171a22] hover:text-[#f1f5f9] transition-colors cursor-pointer"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
         ) : (
-          <div className="w-full glass-panel rounded-xl flex flex-col overflow-hidden">
+          <div className="w-full hud-panel rounded-xl flex flex-col overflow-hidden">
             {/* Sidebar Header */}
             <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/[0.08]">
               <div className="flex items-center gap-2 min-w-0">
-                <Compass className="w-4 h-4 text-[#a1a1a6] shrink-0" />
-                <span className="text-xs font-medium text-[#ededed] truncate">
+                <Compass className="w-4 h-4 text-[#94a3b8] shrink-0" />
+                <span className="text-xs font-medium text-[#f1f5f9] truncate">
                   Starmap nav
                 </span>
               </div>
@@ -599,7 +599,7 @@ export function SimpleView() {
                 type="button"
                 onClick={() => setSidebarOpen(false)}
                 title="Collapse Sidebar"
-                className="p-1 rounded hover:bg-[#232325] text-[#85858b] hover:text-[#ededed] cursor-pointer"
+                className="p-1 rounded hover:bg-[#171a22] text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -608,9 +608,9 @@ export function SimpleView() {
             <div className="flex-1 overflow-y-auto p-3 space-y-4">
               {/* System Selector */}
               <section className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#85858b]">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#64748b]">
                   <span className="inline-flex items-center gap-1.5">
-                    <Globe className="w-3 h-3 text-[#85858b]" />
+                    <Globe className="w-3 h-3 text-[#64748b]" />
                     System
                   </span>
                   {usingSynthetic && (
@@ -632,7 +632,7 @@ export function SimpleView() {
                         setActiveSystemId(e.target.value);
                       }
                     }}
-                    className="w-full rounded-lg bg-[#141415] border border-white/[0.16] px-2.5 py-1.5 text-xs text-[#ededed] focus:border-white/30"
+                    className="w-full rounded-lg bg-[#0e1015] border border-white/[0.16] px-2.5 py-1.5 text-xs text-[#f1f5f9] focus:border-white/30"
                   >
                     {assetCatalog.systems.map((sys) => (
                       <option key={sys.id} value={sys.id}>
@@ -644,8 +644,8 @@ export function SimpleView() {
                     </option>
                   </select>
                 ) : (
-                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#141415] border border-white/[0.08] px-2.5 py-1.5 text-xs">
-                    <span className="text-[#ededed] truncate">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0e1015] border border-white/[0.08] px-2.5 py-1.5 text-xs">
+                    <span className="text-[#f1f5f9] truncate">
                       {systemData?.name ?? 'No System Loaded'}
                     </span>
                     {!usingSynthetic && (
@@ -655,7 +655,7 @@ export function SimpleView() {
                   setSelection(null);
                   setUsingSynthetic(true);
                 }}
-                        className="text-[11px] text-[#ededed] hover:text-white font-medium shrink-0 cursor-pointer"
+                        className="text-[11px] text-[#f1f5f9] hover:text-white font-medium shrink-0 cursor-pointer"
                       >
                         Load demo
                       </button>
@@ -666,8 +666,8 @@ export function SimpleView() {
 
               {/* Layer Toggles */}
               <section className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#85858b]">
-                  <Layers className="w-3 h-3 text-[#85858b]" />
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#64748b]">
+                  <Layers className="w-3 h-3 text-[#64748b]" />
                   Layers
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -680,8 +680,8 @@ export function SimpleView() {
                         onClick={() => toggleLayer(key)}
                         className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#232325] border-white/[0.16] text-[#ededed]'
-                            : 'bg-[#141415] border-white/[0.08] text-[#85858b] hover:text-[#ededed]'
+                            ? 'bg-[#171a22] border-white/[0.16] text-[#f1f5f9]'
+                            : 'bg-[#0e1015] border-white/[0.08] text-[#64748b] hover:text-[#f1f5f9]'
                         }`}
                       >
                         {label}
@@ -693,18 +693,18 @@ export function SimpleView() {
 
               {/* Locations Tree */}
               <section className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#85858b]">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#64748b]">
                   <span className="inline-flex items-center gap-1.5">
-                    <Orbit className="w-3 h-3 text-[#85858b]" />
+                    <Orbit className="w-3 h-3 text-[#64748b]" />
                     Locations
                   </span>
-                  <span className="text-[11px] text-[#85858b] font-normal">
+                  <span className="text-[11px] text-[#64748b] font-normal">
                     2× click to fly
                   </span>
                 </div>
 
                 {!systemData ? (
-                  <div className="text-[11px] text-[#85858b] italic py-1">
+                  <div className="text-[11px] text-[#64748b] italic py-1">
                     No celestial data loaded.
                   </div>
                 ) : (
@@ -721,15 +721,15 @@ export function SimpleView() {
                         className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors cursor-pointer border ${
                           effectiveSelection?.kind === 'body' &&
                           effectiveSelection.id === locationTree.star.id
-                            ? 'bg-[#232325] text-[#ededed] border-white/[0.16]'
-                            : 'border-transparent hover:bg-white/[0.05] text-[#ededed]'
+                            ? 'bg-[#171a22] text-[#f1f5f9] border-white/[0.16]'
+                            : 'border-transparent hover:bg-white/[0.05] text-[#f1f5f9]'
                         }`}
                       >
                         <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
                         <span className="truncate font-medium">
                           {locationTree.star.name}
                         </span>
-                        <span className="ml-auto text-[11px] text-[#85858b]">
+                        <span className="ml-auto text-[11px] text-[#64748b]">
                           Star
                         </span>
                       </button>
@@ -752,8 +752,8 @@ export function SimpleView() {
                             onDoubleClick={() => handleSelectBody(body.id, true)}
                             className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors cursor-pointer border ${
                               isSel
-                                ? 'bg-[#232325] text-[#ededed] border-white/[0.16]'
-                                : 'border-transparent hover:bg-white/[0.05] text-[#ededed]'
+                                ? 'bg-[#171a22] text-[#f1f5f9] border-white/[0.16]'
+                                : 'border-transparent hover:bg-white/[0.05] text-[#f1f5f9]'
                             }`}
                           >
                             <span
@@ -761,7 +761,7 @@ export function SimpleView() {
                               style={{ backgroundColor: body.color || '#38bdf8' }}
                             />
                             <span className="truncate">{body.name}</span>
-                            <span className="ml-auto text-[11px] text-[#85858b]">
+                            <span className="ml-auto text-[11px] text-[#64748b]">
                               {body.kind === 'asteroidBelt' ? 'Belt' : body.kind}
                             </span>
                           </button>
@@ -785,8 +785,8 @@ export function SimpleView() {
                                   }
                                   className={`w-full flex items-center gap-2 px-2 py-1 rounded text-left transition-colors cursor-pointer border ${
                                     isMoonSel
-                                      ? 'bg-[#232325] text-[#ededed] border-white/[0.16]'
-                                      : 'border-transparent hover:bg-white/[0.05] text-[#a1a1a6] hover:text-[#ededed]'
+                                      ? 'bg-[#171a22] text-[#f1f5f9] border-white/[0.16]'
+                                      : 'border-transparent hover:bg-white/[0.05] text-[#94a3b8] hover:text-[#f1f5f9]'
                                   }`}
                                 >
                                   <span
@@ -796,7 +796,7 @@ export function SimpleView() {
                                     }}
                                   />
                                   <span className="truncate">{moon.name}</span>
-                                  <span className="ml-auto text-[11px] text-[#85858b]">
+                                  <span className="ml-auto text-[11px] text-[#64748b]">
                                     Moon
                                   </span>
                                 </button>
@@ -874,18 +874,18 @@ export function SimpleView() {
 
               {/* Compact Online Pilots List */}
               <section className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#85858b]">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#64748b]">
                   <span className="inline-flex items-center gap-1.5">
-                    <Users className="w-3 h-3 text-[#85858b]" />
+                    <Users className="w-3 h-3 text-[#64748b]" />
                     Online pilots
                   </span>
-                  <span className="mono-telemetry text-[#a1a1a6]">
+                  <span className="mono-telemetry text-[#94a3b8]">
                     {pilotList.length}
                   </span>
                 </div>
 
                 {pilotList.length === 0 ? (
-                  <div className="text-[11px] text-[#85858b] italic py-1">
+                  <div className="text-[11px] text-[#64748b] italic py-1">
                     No active pilot telemetry.
                   </div>
                 ) : (
@@ -905,8 +905,8 @@ export function SimpleView() {
                           key={pilot.pilotId}
                           className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 border transition-colors ${
                             isSel
-                              ? 'bg-[#232325] border-white/[0.16]'
-                              : 'bg-[#141415] border-white/[0.08] hover:border-white/[0.16]'
+                              ? 'bg-[#171a22] border-white/[0.16]'
+                              : 'bg-[#0e1015] border-white/[0.08] hover:border-white/[0.16]'
                           }`}
                         >
                           <button
@@ -927,7 +927,7 @@ export function SimpleView() {
                                     : 'bg-sky-400'
                                 }`}
                               />
-                              <span className="text-xs font-medium text-[#ededed] truncate">
+                              <span className="text-xs font-medium text-[#f1f5f9] truncate">
                                 {pilot.callsign}
                               </span>
                               {hasSos && (
@@ -941,7 +941,7 @@ export function SimpleView() {
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#85858b] mono-telemetry truncate pl-3">
+                            <div className="text-[11px] text-[#64748b] mono-telemetry truncate pl-3">
                               {pilot.status?.shipName || 'EVA'} ·{' '}
                               {Math.round(pilot.position?.speed ?? 0)} m/s
                             </div>
@@ -960,7 +960,7 @@ export function SimpleView() {
                             className={`p-1 rounded border transition-colors cursor-pointer ${
                               isFollowing
                                 ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                                : 'bg-[#19191b] border-white/[0.08] text-[#85858b] hover:text-[#ededed]'
+                                : 'bg-[#12141a] border-white/[0.08] text-[#64748b] hover:text-[#f1f5f9]'
                             }`}
                           >
                             <Navigation className="w-3 h-3" />
@@ -978,19 +978,19 @@ export function SimpleView() {
 
       {/* Right Floating Selected Pilot / POI / Body Telemetry Card */}
       {(selectedPilot || selectedPoi || selectedBody) && (
-        <div className="absolute top-3 right-3 z-20 w-76 glass-panel-elevated rounded-xl p-3.5 space-y-3">
+        <div className="absolute top-3 right-3 z-20 w-76 hud-panel rounded-xl p-3.5 space-y-3">
           {selectedPilot && (
             <>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-[#a1a1a6] flex items-center gap-1.5">
-                    <Radio className="w-3 h-3 text-[#85858b]" />
+                  <div className="text-[11px] font-medium text-[#94a3b8] flex items-center gap-1.5">
+                    <Radio className="w-3 h-3 text-[#64748b]" />
                     Selected pilot
                   </div>
-                  <h3 className="text-sm font-semibold text-[#ededed] truncate mt-0.5">
+                  <h3 className="text-sm font-semibold text-[#f1f5f9] truncate mt-0.5">
                     {selectedPilot.callsign}
                   </h3>
-                  <div className="text-[11px] text-[#85858b] truncate">
+                  <div className="text-[11px] text-[#64748b] truncate">
                     {selectedPilot.status?.shipName || 'On Foot / EVA'}
                     {selectedPilot.status?.shipClass
                       ? ` · ${selectedPilot.status.shipClass}`
@@ -1003,7 +1003,7 @@ export function SimpleView() {
                     setSelection(null);
                     selectPilot(null);
                   }}
-                  className="p-1 rounded hover:bg-[#232325] text-[#85858b] hover:text-[#ededed] cursor-pointer"
+                  className="p-1 rounded hover:bg-[#171a22] text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1022,37 +1022,37 @@ export function SimpleView() {
               )}
 
               <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry">
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Speed
                   </div>
-                  <div className="text-[#ededed] font-medium">
+                  <div className="text-[#f1f5f9] font-medium">
                     {Math.round(selectedPilot.position?.speed ?? 0)} m/s
                   </div>
                 </div>
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Altitude
                   </div>
-                  <div className="text-[#ededed] font-medium">
+                  <div className="text-[#f1f5f9] font-medium">
                     {formatDistanceMeters(selectedPilot.position?.altitude ?? 0)}
                   </div>
                 </div>
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Hull / shield
                   </div>
-                  <div className="text-[#ededed] font-medium">
+                  <div className="text-[#f1f5f9] font-medium">
                     {selectedPilot.status?.shipHealth
                       ? `${Math.round(selectedPilot.status.shipHealth.hull)}% / ${Math.round(selectedPilot.status.shipHealth.shieldLevel)}%`
                       : '—'}
                   </div>
                 </div>
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Ref frame
                   </div>
-                  <div className="text-[#ededed] truncate">
+                  <div className="text-[#f1f5f9] truncate">
                     {selectedPilot.position?.referenceFrame || 'System'}
                   </div>
                 </div>
@@ -1071,7 +1071,7 @@ export function SimpleView() {
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
                     followingPilotId === selectedPilot.pilotId
                       ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                      : 'bg-[#232325] hover:bg-white/[0.10] border-white/[0.16] text-[#ededed]'
+                      : 'bg-[#171a22] hover:bg-white/[0.10] border-white/[0.16] text-[#f1f5f9]'
                   }`}
                 >
                   <Navigation className="w-3.5 h-3.5" />
@@ -1084,10 +1084,10 @@ export function SimpleView() {
                   <button
                     type="button"
                     onClick={() => openPoiInDetailedView(defaultDetailedPoiId)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#19191b] hover:bg-[#232325] border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#12141a] hover:bg-[#171a22] border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
                     title="Open Detailed 3D View"
                   >
-                    <Box className="w-3.5 h-3.5 text-[#85858b]" />
+                    <Box className="w-3.5 h-3.5 text-[#64748b]" />
                     Detailed
                   </button>
                 )}
@@ -1099,17 +1099,17 @@ export function SimpleView() {
             <>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-[#a1a1a6] flex items-center gap-1.5">
-                    <MapPin className="w-3 h-3 text-[#85858b]" />
+                  <div className="text-[11px] font-medium text-[#94a3b8] flex items-center gap-1.5">
+                    <MapPin className="w-3 h-3 text-[#64748b]" />
                     Point of interest
                   </div>
-                  <h3 className="text-sm font-semibold text-[#ededed] truncate mt-0.5">
+                  <h3 className="text-sm font-semibold text-[#f1f5f9] truncate mt-0.5">
                     {selectedPoi.name}
                   </h3>
-                  <div className="text-[11px] text-[#85858b] flex items-center gap-1.5">
+                  <div className="text-[11px] text-[#64748b] flex items-center gap-1.5">
                     <span>{selectedPoi.category}</span>
                     {matchCatalogPoi(selectedPoi, assetCatalog?.pois) && (
-                      <span className="px-1 py-0.5 rounded bg-[#232325] border border-white/[0.16] text-[#a1a1a6] text-[11px] font-medium">
+                      <span className="px-1 py-0.5 rounded bg-[#171a22] border border-white/[0.16] text-[#94a3b8] text-[11px] font-medium">
                         3D
                       </span>
                     )}
@@ -1118,13 +1118,13 @@ export function SimpleView() {
                 <button
                   type="button"
                   onClick={() => setSelection(null)}
-                  className="p-1 rounded hover:bg-[#232325] text-[#85858b] hover:text-[#ededed] cursor-pointer"
+                  className="p-1 rounded hover:bg-[#171a22] text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              <div className="rounded bg-[#141415] border border-white/[0.08] p-2 text-[11px] mono-telemetry text-[#a1a1a6] space-y-0.5">
+              <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2 text-[11px] mono-telemetry text-[#94a3b8] space-y-0.5">
                 <div>X: {formatCoordKm(selectedPoi.position.x)}</div>
                 <div>Y: {formatCoordKm(selectedPoi.position.y)}</div>
                 <div>Z: {formatCoordKm(selectedPoi.position.z)}</div>
@@ -1134,17 +1134,17 @@ export function SimpleView() {
                 <button
                   type="button"
                   onClick={() => engineRef.current?.flyToPoi(selectedPoi.id)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#19191b] hover:bg-[#232325] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#12141a] hover:bg-[#171a22] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
                 >
-                  <Crosshair className="w-3.5 h-3.5 text-[#85858b]" />
+                  <Crosshair className="w-3.5 h-3.5 text-[#64748b]" />
                   Fly to
                 </button>
                 <button
                   type="button"
                   onClick={() => openPoiInDetailedView(selectedPoi.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#232325] hover:bg-white/[0.10] border border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#171a22] hover:bg-white/[0.10] border border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#f1f5f9] transition-colors cursor-pointer"
                 >
-                  <Box className="w-3.5 h-3.5 text-[#a1a1a6]" />
+                  <Box className="w-3.5 h-3.5 text-[#94a3b8]" />
                   Open in detailed view
                 </button>
               </div>
@@ -1155,40 +1155,40 @@ export function SimpleView() {
             <>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-[#a1a1a6] flex items-center gap-1.5">
-                    <Globe className="w-3 h-3 text-[#85858b]" />
+                  <div className="text-[11px] font-medium text-[#94a3b8] flex items-center gap-1.5">
+                    <Globe className="w-3 h-3 text-[#64748b]" />
                     Celestial body
                   </div>
-                  <h3 className="text-sm font-semibold text-[#ededed] truncate mt-0.5">
+                  <h3 className="text-sm font-semibold text-[#f1f5f9] truncate mt-0.5">
                     {selectedBody.name}
                   </h3>
-                  <div className="text-[11px] text-[#85858b]">
+                  <div className="text-[11px] text-[#64748b]">
                     {selectedBody.kind}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelection(null)}
-                  className="p-1 rounded hover:bg-[#232325] text-[#85858b] hover:text-[#ededed] cursor-pointer"
+                  className="p-1 rounded hover:bg-[#171a22] text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-[11px] mono-telemetry">
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Radius
                   </div>
-                  <div className="text-[#ededed] font-medium">
+                  <div className="text-[#f1f5f9] font-medium">
                     {formatDistanceMeters(selectedBody.radiusMeters)}
                   </div>
                 </div>
-                <div className="rounded bg-[#141415] border border-white/[0.08] p-2">
-                  <div className="text-[11px] text-[#85858b] font-sans">
+                <div className="rounded bg-[#0e1015] border border-white/[0.08] p-2">
+                  <div className="text-[11px] text-[#64748b] font-sans">
                     Orbit
                   </div>
-                  <div className="text-[#ededed] font-medium">
+                  <div className="text-[#f1f5f9] font-medium">
                     {selectedBody.orbitRadiusMeters
                       ? formatDistanceMeters(selectedBody.orbitRadiusMeters)
                       : 'Origin'}
@@ -1199,9 +1199,9 @@ export function SimpleView() {
               <button
                 type="button"
                 onClick={() => engineRef.current?.flyToBody(selectedBody.id)}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#232325] hover:bg-white/[0.10] border border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#171a22] hover:bg-white/[0.10] border border-white/[0.16] px-3 py-1.5 text-xs font-medium text-[#f1f5f9] transition-colors cursor-pointer"
               >
-                <Crosshair className="w-3.5 h-3.5 text-[#a1a1a6]" />
+                <Crosshair className="w-3.5 h-3.5 text-[#94a3b8]" />
                 Fly to {selectedBody.name}
               </button>
             </>
@@ -1212,13 +1212,13 @@ export function SimpleView() {
       {/* Bottom Camera & Graphics Control Bar */}
       <footer className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
         {/* Hotkey Camera Buttons */}
-        <div className="pointer-events-auto glass-panel rounded-lg px-2 py-1.5 flex items-center gap-1.5">
+        <div className="pointer-events-auto hud-panel rounded-lg px-2 py-1.5 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => engineRef.current?.focusOverview()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#232325] text-[11px] text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#171a22] text-[11px] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
           >
-            <kbd className="px-1 py-0.5 rounded bg-[#141415] border border-white/[0.16] text-[11px] mono-telemetry text-[#ededed]">
+            <kbd className="px-1 py-0.5 rounded bg-[#0e1015] border border-white/[0.16] text-[11px] mono-telemetry text-[#f1f5f9]">
               1
             </kbd>
             System
@@ -1226,9 +1226,9 @@ export function SimpleView() {
           <button
             type="button"
             onClick={() => engineRef.current?.focusSelection()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#232325] text-[11px] text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#171a22] text-[11px] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
           >
-            <kbd className="px-1 py-0.5 rounded bg-[#141415] border border-white/[0.16] text-[11px] mono-telemetry text-[#ededed]">
+            <kbd className="px-1 py-0.5 rounded bg-[#0e1015] border border-white/[0.16] text-[11px] mono-telemetry text-[#f1f5f9]">
               3
             </kbd>
             Selection
@@ -1236,29 +1236,29 @@ export function SimpleView() {
           <button
             type="button"
             onClick={() => engineRef.current?.focusPrevious()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#232325] text-[11px] text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#171a22] text-[11px] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
           >
-            <kbd className="px-1 py-0.5 rounded bg-[#141415] border border-white/[0.16] text-[11px] mono-telemetry text-[#ededed]">
+            <kbd className="px-1 py-0.5 rounded bg-[#0e1015] border border-white/[0.16] text-[11px] mono-telemetry text-[#f1f5f9]">
               4
             </kbd>
-            <Undo2 className="w-3 h-3 text-[#85858b]" />
+            <Undo2 className="w-3 h-3 text-[#64748b]" />
             Back
           </button>
           <button
             type="button"
             onClick={() => engineRef.current?.resetCamera()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#232325] text-[11px] text-[#a1a1a6] hover:text-[#ededed] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-[#171a22] text-[11px] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
           >
-            <kbd className="px-1 py-0.5 rounded bg-[#141415] border border-white/[0.16] text-[11px] mono-telemetry text-[#ededed]">
+            <kbd className="px-1 py-0.5 rounded bg-[#0e1015] border border-white/[0.16] text-[11px] mono-telemetry text-[#f1f5f9]">
               5
             </kbd>
-            <RotateCcw className="w-3 h-3 text-[#85858b]" />
+            <RotateCcw className="w-3 h-3 text-[#64748b]" />
             Reset
           </button>
         </div>
 
         {/* Graphics Mode Switcher */}
-        <div className="pointer-events-auto glass-panel rounded-lg p-1 flex items-center gap-1">
+        <div className="pointer-events-auto hud-panel rounded-lg p-1 flex items-center gap-1">
           {GRAPHICS_MODES.map((m) => {
             const active = graphicsMode === m.id;
             return (
@@ -1268,8 +1268,8 @@ export function SimpleView() {
                 onClick={() => setGraphicsMode(m.id)}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#232325] text-[#ededed] border border-white/[0.16]'
-                    : 'text-[#85858b] hover:text-[#ededed] border border-transparent'
+                    ? 'bg-[#171a22] text-[#f1f5f9] border border-white/[0.16]'
+                    : 'text-[#64748b] hover:text-[#f1f5f9] border border-transparent'
                 }`}
               >
                 {m.label}
@@ -1279,17 +1279,17 @@ export function SimpleView() {
         </div>
 
         {/* Live FPS & Camera Target Readout */}
-        <div className="pointer-events-auto glass-panel rounded-lg px-3 py-1.5 flex items-center gap-3 text-[11px] mono-telemetry">
-          <div className="flex items-center gap-1.5 text-[#a1a1a6]">
-            <span className="text-[#85858b] text-[11px] font-sans">
+        <div className="pointer-events-auto hud-panel rounded-lg px-3 py-1.5 flex items-center gap-3 text-[11px] mono-telemetry">
+          <div className="flex items-center gap-1.5 text-[#94a3b8]">
+            <span className="text-[#64748b] text-[11px] font-sans">
               Target
             </span>
-            <span className="text-[#ededed] max-w-40 truncate">
+            <span className="text-[#f1f5f9] max-w-40 truncate">
               {hudStats.targetLabel}
             </span>
           </div>
           <span className="text-white/[0.16]">|</span>
-          <div className="text-[#a1a1a6]">
+          <div className="text-[#94a3b8]">
             {formatDistanceMeters(hudStats.cameraDistanceMeters)}
           </div>
           <span className="text-white/[0.16]">|</span>
@@ -1331,8 +1331,8 @@ function PoiTreeRow({
     <div
       className={`group flex items-center gap-1 rounded px-1.5 py-1 transition-colors border ${
         selected
-          ? 'bg-[#232325] border-white/[0.16] text-[#ededed]'
-          : 'border-transparent hover:bg-white/[0.05] text-[#a1a1a6] hover:text-[#ededed]'
+          ? 'bg-[#171a22] border-white/[0.16] text-[#f1f5f9]'
+          : 'border-transparent hover:bg-white/[0.05] text-[#94a3b8] hover:text-[#f1f5f9]'
       }`}
     >
       <button
@@ -1341,10 +1341,10 @@ function PoiTreeRow({
         onDoubleClick={onFlyTo}
         className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
       >
-        <MapPin className="w-3 h-3 text-[#85858b] shrink-0" />
+        <MapPin className="w-3 h-3 text-[#64748b] shrink-0" />
         <span className="truncate text-[11px]">{poi.name}</span>
         {hasDetailedModel && (
-          <span className="ml-auto px-1 rounded bg-[#232325] border border-white/[0.16] text-[#a1a1a6] text-[11px] font-medium shrink-0">
+          <span className="ml-auto px-1 rounded bg-[#171a22] border border-white/[0.16] text-[#94a3b8] text-[11px] font-medium shrink-0">
             3D
           </span>
         )}
@@ -1353,7 +1353,7 @@ function PoiTreeRow({
         type="button"
         onClick={onOpenDetailed}
         title="Open in Detailed View"
-        className="opacity-75 group-hover:opacity-100 p-1 rounded hover:bg-[#232325] text-[#85858b] hover:text-[#ededed] transition-opacity cursor-pointer"
+        className="opacity-75 group-hover:opacity-100 p-1 rounded hover:bg-[#171a22] text-[#64748b] hover:text-[#f1f5f9] transition-opacity cursor-pointer"
       >
         <Box className="w-3 h-3" />
       </button>

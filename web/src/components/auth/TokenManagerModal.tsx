@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   KeyRound,
   Plus,
   RefreshCw,
+  Terminal,
   Trash2,
   X,
-  AlertCircle,
-  Terminal,
 } from 'lucide-react';
 import { createToken, listTokens, revokeToken } from '../../api/tokens';
 import type { CreatedRelayTokenDto, RelayTokenDto } from '../../types/telemetry';
@@ -30,7 +30,9 @@ function formatDate(iso: string | null): string {
   });
 }
 
-function getTokenStatus(token: RelayTokenDto): 'active' | 'revoked' | 'expired' {
+function getTokenStatus(
+  token: RelayTokenDto,
+): 'active' | 'revoked' | 'expired' {
   if (token.revokedAt) return 'revoked';
   if (token.expiresAt && new Date(token.expiresAt).getTime() <= Date.now()) {
     return 'expired';
@@ -184,9 +186,11 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const activeCount = tokens.filter((t) => getTokenStatus(t) === 'active').length;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -194,21 +198,24 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
     >
       <div
         ref={dialogRef}
-        className="w-full max-w-2xl glass-panel-elevated rounded-lg overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-2xl glass-panel-elevated rounded-xl overflow-hidden flex flex-col max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-4 py-4 border-b border-white/[0.08] bg-[#19191b]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.075] bg-[#12141a]">
           <div className="flex items-center gap-3">
-            <KeyRound className="w-4 h-4 text-[#a1a1a6]" strokeWidth={1.5} />
+            <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-sky-400">
+              <KeyRound className="w-4 h-4" strokeWidth={1.75} />
+            </div>
             <div>
               <h2
                 id="token-manager-title"
-                className="text-sm font-semibold text-[#ededed]"
+                className="text-sm font-semibold text-[#f1f5f9]"
               >
-                Desktop relay tokens
+                Relay tokens
               </h2>
-              <p className="text-xs text-[#a1a1a6]">
-                Manage bearer credentials for your local ORB Rust desktop client
+              <p className="text-xs text-[#94a3b8]">
+                {activeCount} active · Bearer credentials for your ORB desktop
+                client
               </p>
             </div>
           </div>
@@ -216,66 +223,69 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            className="p-2 rounded-md text-[#a1a1a6] hover:text-[#ededed] hover:bg-[#232325] transition-colors cursor-pointer"
+            className="p-2 rounded-lg text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.06] transition-colors cursor-pointer"
             aria-label="Close token manager"
           >
-            <X className="w-4 h-4" strokeWidth={1.5} />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
 
-        <div className="p-4 overflow-y-auto space-y-4">
+        <div className="p-5 overflow-y-auto space-y-4">
           {error && (
-            <div className="flex items-center gap-2 rounded-md bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" strokeWidth={1.5} />
+            <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-200">
+              <AlertCircle
+                className="w-4 h-4 text-red-400 shrink-0"
+                strokeWidth={1.75}
+              />
               <span>{error}</span>
             </div>
           )}
 
           {newlyCreated && (
-            <div className="rounded-md bg-[#141415] border border-emerald-500/25 p-4 space-y-2">
+            <div className="rounded-lg bg-emerald-500/[0.06] border border-emerald-500/30 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-emerald-400">
-                  New token issued — copy now
+                <span className="text-xs font-medium text-emerald-300">
+                  New token ready — copy now
                 </span>
-                <span className="text-[11px] text-[#85858b]">
+                <span className="text-[11px] mono-telemetry text-[#64748b]">
                   Shown once
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 rounded-md bg-[#0f0f10] border border-white/[0.08] px-3 py-2 text-xs mono-telemetry text-[#ededed] break-all select-all">
+              <div className="flex items-stretch gap-2">
+                <code className="flex-1 rounded-lg bg-[#0e1015] border border-white/[0.1] px-3 py-2 text-xs mono-telemetry text-[#f1f5f9] break-all select-all">
                   {newlyCreated.rawToken}
                 </code>
                 <button
                   type="button"
                   onClick={() => void handleCopy(newlyCreated.rawToken)}
-                  className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-[#232325] hover:bg-white/[0.08] border border-white/[0.16] px-3 py-2 text-xs font-medium text-[#ededed] transition-colors cursor-pointer"
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 px-3.5 py-2 text-xs font-medium text-emerald-200 transition-colors cursor-pointer"
                 >
                   {copied ? (
                     <>
-                      <Check className="w-4 h-4" strokeWidth={1.5} />
+                      <Check className="w-4 h-4" strokeWidth={2} />
                       Copied
                     </>
                   ) : (
                     <>
-                      <Copy className="w-4 h-4" strokeWidth={1.5} />
+                      <Copy className="w-4 h-4" strokeWidth={1.75} />
                       Copy
                     </>
                   )}
                 </button>
               </div>
-              <p className="text-[11px] text-[#a1a1a6]">
-                Store this secret safely; revoking it disconnects any active
-                gRPC stream using this token
+              <p className="text-[11px] text-[#94a3b8]">
+                Revoking this token immediately disconnects any active gRPC
+                stream using it.
               </p>
             </div>
           )}
 
           <form
             onSubmit={handleCreate}
-            className="rounded-md bg-[#141415] border border-white/[0.08] p-4 flex flex-wrap items-end gap-3"
+            className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-4 flex flex-wrap items-end gap-3"
           >
             <label className="flex-1 min-w-[180px]">
-              <span className="text-xs text-[#a1a1a6] block mb-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block mb-1.5">
                 Token label
               </span>
               <input
@@ -284,18 +294,18 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
                 onChange={(e) => setLabel(e.target.value)}
                 maxLength={128}
                 placeholder="Desktop Client"
-                className="w-full rounded-md bg-[#19191b] border border-white/[0.08] focus:border-sky-400/50 px-3 py-1.5 text-sm text-[#ededed]"
+                className="w-full rounded-lg bg-[#12141a] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
               />
             </label>
 
             <label className="w-36">
-              <span className="text-xs text-[#a1a1a6] block mb-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block mb-1.5">
                 Expiration
               </span>
               <select
                 value={expiryDays}
                 onChange={(e) => setExpiryDays(e.target.value)}
-                className="w-full rounded-md bg-[#19191b] border border-white/[0.08] focus:border-sky-400/50 px-3 py-1.5 text-sm text-[#ededed]"
+                className="w-full rounded-lg bg-[#12141a] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9]"
               >
                 <option value="never">Never</option>
                 <option value="7">7 Days</option>
@@ -307,40 +317,43 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
             <button
               type="submit"
               disabled={creating}
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/20 border border-sky-400/30 px-3 py-1.5 text-sm font-medium text-sky-300 transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-medium text-[#0c0d10] transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Plus className="w-4 h-4" strokeWidth={1.5} />
-              {creating ? 'Issuing' : 'Create token'}
+              <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+              {creating ? 'Issuing…' : 'Create token'}
             </button>
           </form>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium text-[#ededed]">
-                Issued tokens ({tokens.length})
+              <h3 className="text-xs font-medium text-[#f1f5f9]">
+                Issued tokens{' '}
+                <span className="mono-telemetry text-[#64748b] ml-1">
+                  ({tokens.length})
+                </span>
               </h3>
               <button
                 type="button"
                 onClick={() => void refreshTokens()}
                 disabled={loading}
-                className="inline-flex items-center gap-1.5 text-xs text-[#a1a1a6] hover:text-[#ededed] cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 text-xs text-[#94a3b8] hover:text-[#f1f5f9] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
-                  strokeWidth={1.5}
+                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                  strokeWidth={1.75}
                 />
                 Refresh
               </button>
             </div>
 
             {tokens.length === 0 ? (
-              <div className="rounded-md border border-dashed border-white/[0.12] py-8 text-center text-xs text-[#85858b]">
+              <div className="rounded-lg border border-dashed border-white/[0.1] py-8 text-center text-xs text-[#64748b]">
                 {loading
-                  ? 'Loading relay tokens'
-                  : 'No relay tokens created yet'}
+                  ? 'Loading relay tokens…'
+                  : 'No relay tokens created yet.'}
               </div>
             ) : (
-              <div className="divide-y divide-white/[0.08] rounded-md border border-white/[0.08] bg-[#141415]">
+              <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-[#0e1015]">
                 {tokens.map((token) => {
                   const status = getTokenStatus(token);
                   return (
@@ -349,32 +362,32 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
                       className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
                     >
                       <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-[#ededed] truncate">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-[#f1f5f9] truncate">
                             {token.label}
                           </span>
-                          <span className="mono-telemetry text-[11px] px-2 py-0.5 rounded-md bg-[#19191b] border border-white/[0.08] text-[#a1a1a6]">
+                          <span className="mono-telemetry text-[11px] px-1.5 py-0.5 rounded bg-[#171a22] border border-white/[0.08] text-[#94a3b8]">
                             {token.tokenPrefix}…
                           </span>
                           {status === 'active' && (
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 text-[11px] font-medium">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 text-[10.5px] font-medium">
                               Active
                             </span>
                           )}
                           {status === 'revoked' && (
-                            <span className="px-2 py-0.5 rounded-md bg-red-500/10 text-red-400 border border-red-500/25 text-[11px] font-medium">
+                            <span className="px-2 py-0.5 rounded-full bg-red-500/12 text-red-300 border border-red-500/25 text-[10.5px] font-medium">
                               Revoked
                             </span>
                           )}
                           {status === 'expired' && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/25 text-[11px] font-medium">
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-300 border border-amber-500/25 text-[10.5px] font-medium">
                               Expired
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#85858b] mono-telemetry">
+                        <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#64748b] mono-telemetry">
                           <span>Created: {formatDate(token.createdAt)}</span>
-                          <span>Last Used: {formatDate(token.lastUsedAt)}</span>
+                          <span>Last used: {formatDate(token.lastUsedAt)}</span>
                           {token.expiresAt && (
                             <span>Expires: {formatDate(token.expiresAt)}</span>
                           )}
@@ -386,10 +399,10 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
                           type="button"
                           onClick={() => void handleRevoke(token.id)}
                           disabled={revokingId === token.id}
-                          className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-[#19191b] hover:bg-red-500/10 border border-white/[0.08] hover:border-red-500/25 px-3 py-1.5 text-[11px] font-medium text-[#a1a1a6] hover:text-red-400 transition-colors disabled:opacity-50 cursor-pointer"
+                          className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-[#171a22] hover:bg-red-500/15 border border-white/[0.08] hover:border-red-500/30 px-3 py-1.5 text-[11px] font-medium text-[#94a3b8] hover:text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          {revokingId === token.id ? 'Revoking' : 'Revoke'}
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.6} />
+                          {revokingId === token.id ? 'Revoking…' : 'Revoke'}
                         </button>
                       )}
                     </div>
@@ -399,19 +412,27 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
             )}
           </div>
 
-          <div className="rounded-md bg-[#141415] border border-white/[0.08] p-4 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-[#ededed]">
-              <Terminal className="w-4 h-4 text-[#a1a1a6]" strokeWidth={1.5} />
-              Desktop client setup
+          <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-4 flex items-start gap-3">
+            <Terminal
+              className="w-4 h-4 text-[#94a3b8] shrink-0 mt-0.5"
+              strokeWidth={1.6}
+            />
+            <div className="space-y-1">
+              <div className="text-xs font-medium text-[#f1f5f9]">
+                Desktop client setup
+              </div>
+              <p className="text-xs text-[#94a3b8] leading-relaxed">
+                In the ORB Desktop Relay app, set the gRPC relay URL (default
+                port{' '}
+                <code className="mono-telemetry text-[#f1f5f9]">:5001</code>)
+                and paste your{' '}
+                <code className="mono-telemetry text-[#f1f5f9]">
+                  orb_live_…
+                </code>{' '}
+                token into the Relay Token field. Ensure Star Citizen is running
+                in Borderless Windowed mode with local telemetry enabled.
+              </p>
             </div>
-            <p className="text-xs text-[#a1a1a6] leading-relaxed">
-              In the ORB Desktop Relay app, set the gRPC relay URL (default port{' '}
-              <code className="mono-telemetry text-[#ededed]">:5001</code>) and
-              paste your{' '}
-              <code className="mono-telemetry text-[#ededed]">orb_live_…</code>{' '}
-              token into the Relay Token field; ensure Star Citizen is running
-              in Borderless Windowed mode with local telemetry enabled
-            </p>
           </div>
         </div>
       </div>

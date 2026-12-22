@@ -3,9 +3,13 @@
 @theme {
   --color-orb-bg: var(--orb-bg);
   --color-orb-surface: var(--orb-surface);
+  --color-orb-surface-well: var(--orb-surface-well);
   --color-orb-surface-elevated: var(--orb-surface-elevated);
   --color-orb-border: var(--orb-border);
   --color-orb-border-strong: var(--orb-border-strong);
+  --color-orb-text: var(--orb-text);
+  --color-orb-text-secondary: var(--orb-text-secondary);
+  --color-orb-text-muted: var(--orb-text-muted);
   --color-orb-cyan: var(--orb-cyan);
   --color-orb-amber: var(--orb-amber);
   --color-orb-crimson: var(--orb-crimson);
@@ -15,15 +19,19 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --orb-bg: #141415;
-    --orb-surface: #19191b;
-    --orb-surface-elevated: #1f1f22;
-    --orb-border: rgba(237, 237, 237, 0.08);
-    --orb-border-strong: rgba(237, 237, 237, 0.16);
+    --orb-bg: #0c0d10;
+    --orb-surface: #12141a;
+    --orb-surface-well: #0e1015;
+    --orb-surface-elevated: #171a22;
+    --orb-border: rgba(255, 255, 255, 0.075);
+    --orb-border-strong: rgba(255, 255, 255, 0.14);
+    --orb-text: #f1f5f9;
+    --orb-text-secondary: #94a3b8;
+    --orb-text-muted: #64748b;
     --orb-cyan: #38bdf8;
-    --orb-amber: #d49a3a;
-    --orb-crimson: #e5484d;
-    --orb-emerald: #4cc38a;
+    --orb-amber: #f59e0b;
+    --orb-crimson: #ef4444;
+    --orb-emerald: #34d399;
   }
 
   html,
@@ -36,7 +44,7 @@
 
   body {
     background-color: var(--orb-bg);
-    color: #ededed;
+    color: var(--orb-text);
     font-family:
       'Inter',
       system-ui,
@@ -54,18 +62,46 @@
   }
 }
 
+/* Primary surface panel */
 .glass-panel {
   background: var(--orb-surface);
   border: 1px solid var(--orb-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
 }
 
+/* Elevated modal / floating control surface */
 .glass-panel-elevated {
-  background: var(--orb-surface-elevated);
+  background: rgba(18, 20, 26, 0.9);
   border: 1px solid var(--orb-border-strong);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
+/* Floating HUD overlay over 3D canvases */
+.hud-panel {
+  background: rgba(14, 16, 21, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Subtle architectural grid canvas for non-3D views */
 .tactical-grid-bg {
   background-color: var(--orb-bg);
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.045) 0%, transparent 55%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    48px 48px,
+    48px 48px;
 }
 
 .mono-telemetry {
@@ -81,10 +117,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Neutral scrollbars */
+/* Neutral precision scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(237, 237, 237, 0.18) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -97,12 +133,12 @@
 }
 
 *::-webkit-scrollbar-thumb {
-  background: rgba(237, 237, 237, 0.18);
+  background: rgba(148, 163, 184, 0.22);
   border-radius: 3px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(237, 237, 237, 0.3);
+  background: rgba(148, 163, 184, 0.36);
 }
 
 @media (prefers-reduced-motion: reduce) {
