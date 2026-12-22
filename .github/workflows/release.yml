@@ -210,6 +210,7 @@ jobs:
       - name: Download client artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: orb-client-*
           path: release-assets
           merge-multiple: true
 
