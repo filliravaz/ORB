@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { createToken, listTokens, revokeToken } from '../../api/tokens';
 import type { CreatedRelayTokenDto, RelayTokenDto } from '../../types/telemetry';
+import { GrpcEndpointDisplay } from './GrpcEndpointDisplay';
 
 interface TokenManagerModalProps {
   open: boolean;
@@ -422,16 +423,15 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
                 Desktop client setup
               </div>
               <p className="text-xs text-[#94a3b8] leading-relaxed">
-                In the ORB Desktop Relay app, set the gRPC relay URL (default
-                port{' '}
-                <code className="mono-telemetry text-[#f1f5f9]">:5001</code>)
-                and paste your{' '}
+                In the ORB Desktop Relay app, set the gRPC relay URL below and
+                paste your{' '}
                 <code className="mono-telemetry text-[#f1f5f9]">
                   orb_live_…
                 </code>{' '}
                 token into the Relay Token field. Ensure Star Citizen is running
                 in Borderless Windowed mode with local telemetry enabled.
               </p>
+              <GrpcEndpointDisplay />
             </div>
           </div>
         </div>
