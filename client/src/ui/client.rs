@@ -621,20 +621,6 @@ fn overlay_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             mode_segment(ui, app, t("client.mode_compact"), true);
         });
         row_divider(ui);
-        form_row(ui, t("client.resizable"), |ui| {
-            let next = toggle_switch(ui, "ov_resizable", app.ui.overlay_resizable);
-            if next != app.ui.overlay_resizable {
-                app.ui.overlay_resizable = next;
-                app.overlay.resizable = next;
-                persist_overlay(app);
-            }
-            ui.label(
-                egui::RichText::new(t("client.geometry_hint"))
-                    .size(11.5)
-                    .color(MUTED),
-            );
-        });
-        row_divider(ui);
         form_row(ui, t("client.sub_debug"), |ui| {
             let next = toggle_switch(ui, "ov_debug", app.ui.overlay_debug);
             if next != app.ui.overlay_debug {

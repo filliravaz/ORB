@@ -160,7 +160,7 @@ static EN: [(&str, &str); 151] = [
     ("client.debug_hint", "Show geometry and alert counters on the overlay"),
     ("client.notice_token_empty", "Paste a relay token before saving."),
     ("client.notice_saved", "Account saved — relay reconnecting."),
-    ("client.notice_endpoints_saved", "Endpoints saved (restart if SC address or Mock mode changed)."),
+    ("client.notice_endpoints_saved", "Endpoints saved (restart to apply relay, SC address, or Mock mode changes)."),
     ("client.notice_sc_pass_sent", "SC passphrase saved and sent."),
     ("client.notice_logged_out", "Logged out — token cleared."),
     // overlay.*
@@ -325,7 +325,7 @@ static IT: [(&str, &str); 151] = [
     ("client.debug_hint", "Mostra geometria e contatori allarmi sull'overlay"),
     ("client.notice_token_empty", "Incolla un token relay prima di salvare."),
     ("client.notice_saved", "Account salvato — il relay si riconnette."),
-    ("client.notice_endpoints_saved", "Endpoint salvati (riavvia se indirizzo SC o mock sono cambiati)."),
+    ("client.notice_endpoints_saved", "Endpoint salvati (riavvia per applicare modifiche a relay, indirizzo SC o mock)."),
     ("client.notice_sc_pass_sent", "Passphrase SC salvata e inviata."),
     ("client.notice_logged_out", "Disconnesso — token eliminato."),
     // overlay.*

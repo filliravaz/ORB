@@ -206,7 +206,9 @@ fn main() -> eframe::Result<()> {
     };
 
     // On Windows `--settings`, run a single opaque Control Center window that
-    // exits cleanly when closed. On Linux/non-Windows, run the full egui app.
+    // exits cleanly when closed. On Linux/non-Windows, keep the root host tiny
+    // and hidden since `update()` spawns the Control Center as its own viewport.
+    #[cfg(windows)]
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(i18n::t("window.title_settings"))
         .with_inner_size([900.0, 620.0])
@@ -214,6 +216,16 @@ fn main() -> eframe::Result<()> {
         .with_decorations(true)
         .with_transparent(false)
         .with_taskbar(true);
+
+    #[cfg(not(windows))]
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ORB")
+        .with_inner_size([1.0, 1.0])
+        .with_position([-10000.0, -10000.0])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_taskbar(false)
+        .with_visible(false);
 
     if let Some(icon) = win32_overlay::load_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));

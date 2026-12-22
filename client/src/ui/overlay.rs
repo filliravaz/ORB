@@ -415,11 +415,6 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         .color(MUTED),
                     );
                 }
-
-                // Small breathing room for the resize grip in interactive mode.
-                if interactive && app.overlay.resizable {
-                    ui.add_space(4.0);
-                }
             });
 
             // Auto-fit window height tightly to the rendered HUD card when not
