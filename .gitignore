@@ -6,6 +6,7 @@
 /web/dist/
 .env
 .env.*
+!.env.example
 
 # .NET / Server
 /server/bin/
@@ -26,3 +27,4 @@ web/public/map-assets/
 
 # Agent workspace / documentation (local only)
 .agents/
+.AGENTS/
