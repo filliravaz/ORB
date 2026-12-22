@@ -95,7 +95,7 @@ fn main() -> eframe::Result<()> {
 
     // Minimal single-worker Tokio runtime for the two lightweight gRPC streams.
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
+        .worker_threads(2)
         .enable_all()
         .build()
         .expect("failed to build Tokio runtime");

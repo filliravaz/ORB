@@ -31,7 +31,7 @@ services:
         aliases:
           - orb-server
     environment:
-      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:-orb_dev_password}"
       Server__HttpPort: "${Server__HttpPort:-8080}"
       Server__GrpcPort: "${Server__GrpcPort:-5001}"
@@ -57,6 +57,8 @@ services:
       - server
     environment:
       MAP_ASSETS_URL: ${MAP_ASSETS_URL:-/map-assets}
+      ORB_HTTP_PORT: "${Server__HttpPort:-8080}"
+      ORB_GRPC_PORT: "${Server__GrpcPort:-5001}"
     ports:
       - "80:80"
 

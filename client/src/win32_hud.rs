@@ -53,6 +53,7 @@ mod imp {
     use crate::win32_overlay;
 
     const WM_TRAYICON: u32 = 0x8001;
+    const WM_DPICHANGED: u32 = 0x02E0;
     const TIMER_TICK: usize = 1;
 
     const MENU_OPEN_CLIENT: usize = 1;
@@ -92,6 +93,7 @@ mod imp {
         overlay: OverlayGroup,
         hwnd: HWND,
         hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+        hicon_owned: bool,
         taskbar_created_msg: u32,
         dpi_scale: f32,
         last_interactive: bool,
@@ -473,7 +475,13 @@ mod imp {
                 SetTextColor(hdc_mem, col);
                 let wide = to_wide(text);
                 let mut rc = RECT { left: x, top: y, right: x + rw, bottom: y + rh };
-                DrawTextW(hdc_mem, wide.as_ptr(), -1, &mut rc, 0x0000_0020 | 0x0000_0004); // SINGLELINE | VCENTER
+                DrawTextW(
+                    hdc_mem,
+                    wide.as_ptr(),
+                    -1,
+                    &mut rc,
+                    0x0000_0020 | 0x0000_0004 | 0x0000_0800, // SINGLELINE | VCENTER | NOPREFIX
+                );
             };
 
             let fill_rect_solid = |x: i32, y: i32, rw: i32, rh: i32, col: COLORREF| {
@@ -1103,6 +1111,33 @@ mod imp {
                 }
                 0
             }
+            WM_DPICHANGED => {
+                let new_dpi = ((wparam >> 16) & 0xFFFF) as u32;
+                if new_dpi > 0 {
+                    st.dpi_scale = new_dpi as f32 / 96.0;
+                    let sf = |px: i32| -> i32 { (px as f32 * st.dpi_scale).round() as i32 };
+                    unsafe {
+                        DeleteObject(st.font_ui as HGDIOBJ);
+                        DeleteObject(st.font_ui_sm as HGDIOBJ);
+                        DeleteObject(st.font_ui_bold as HGDIOBJ);
+                        DeleteObject(st.font_mono as HGDIOBJ);
+                        DeleteObject(st.font_mono_sm as HGDIOBJ);
+                        st.font_ui = make_font("Segoe UI", sf(13), FW_NORMAL as i32);
+                        st.font_ui_sm = make_font("Segoe UI", sf(11), FW_NORMAL as i32);
+                        st.font_ui_bold = make_font("Segoe UI", sf(13), FW_SEMIBOLD as i32);
+                        st.font_mono = make_font("Consolas", sf(12), FW_BOLD as i32);
+                        st.font_mono_sm = make_font("Consolas", sf(11), FW_NORMAL as i32);
+                    }
+                }
+                if lparam != 0 {
+                    let suggested = unsafe { &*(lparam as *const RECT) };
+                    st.overlay.x = suggested.left;
+                    st.overlay.y = suggested.top;
+                }
+                st.last_render_hash = None;
+                unsafe { render_overlay(st) };
+                0
+            }
             WM_SETCURSOR => {
                 unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
                 1
@@ -1198,7 +1233,7 @@ mod imp {
             let dpi_scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
             let sf = |px: i32| -> i32 { (px as f32 * dpi_scale).round() as i32 };
 
-            let hicon = tray::resolve_orb_icon();
+            let (hicon, hicon_owned) = tray::resolve_orb_icon();
             add_tray_icon(hwnd, hicon);
             let tc_msg = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
 
@@ -1214,6 +1249,7 @@ mod imp {
                 overlay,
                 hwnd,
                 hicon,
+                hicon_owned,
                 taskbar_created_msg: tc_msg,
                 dpi_scale,
                 last_interactive: false,
@@ -1259,7 +1295,9 @@ mod imp {
                 DeleteObject(boxed.font_ui_bold as HGDIOBJ);
                 DeleteObject(boxed.font_mono as HGDIOBJ);
                 DeleteObject(boxed.font_mono_sm as HGDIOBJ);
-                DestroyIcon(boxed.hicon);
+                if boxed.hicon_owned {
+                    DestroyIcon(boxed.hicon);
+                }
             }
         }
     }

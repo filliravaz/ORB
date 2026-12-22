@@ -128,8 +128,9 @@ fn first_entry_dib(ico: &[u8]) -> Option<&[u8]> {
 }
 
 /// Resolve the ORB tray icon, falling back safely across Windows builds.
+/// Returns `(hicon, owned)` where `owned` is `false` for the shared system fallback.
 #[cfg(windows)]
-pub(crate) unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+pub(crate) unsafe fn resolve_orb_icon() -> (windows_sys::Win32::UI::WindowsAndMessaging::HICON, bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, IDI_APPLICATION, LoadIconW,
     };
@@ -146,7 +147,7 @@ pub(crate) unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMes
         )
     };
     if !hicon.is_null() {
-        return hicon;
+        return (hicon, true);
     }
 
     if let Some(dib) = first_entry_dib(ORB_ICON_ICO) {
@@ -162,11 +163,11 @@ pub(crate) unsafe fn resolve_orb_icon() -> windows_sys::Win32::UI::WindowsAndMes
             )
         };
         if !hicon.is_null() {
-            return hicon;
+            return (hicon, true);
         }
     }
 
-    unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+    (unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }, false)
 }
 
 #[cfg(windows)]
@@ -203,7 +204,7 @@ pub fn register(
         use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, RegisterWindowMessageW};
 
         unsafe {
-            let hicon = resolve_orb_icon();
+            let (hicon, _hicon_owned) = resolve_orb_icon();
             let tc_name: Vec<u16> = "TaskbarCreated"
                 .encode_utf16()
                 .chain(std::iter::once(0))
