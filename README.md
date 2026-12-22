@@ -6,7 +6,7 @@
 
 A lightweight, self-hosted Star Citizen telemetry system split into a Rust desktop client, a .NET 10 relay server, and a web-based Fleetview dashboard.
 
-> **Pre-release status:** Core telemetry relay, auth, desktop overlay/client, and the **Flat fleet view** are functional. The **3D Map / Starmap view** and **Detailed POI view** (along with the `sc-map-builder` asset pipeline) are currently a **work in progress**.
+> **Pre-release status:** Core telemetry relay, auth, desktop overlay/client, and the **Flat fleet view** are functional. The **3D Map / Starmap view** and **Detailed POI view** (along with the `sc-map-builder` asset pipeline) are currently a **work in progress**, pending full 3D position data to be available in the Star Citizen Telemetry.
 
 ---
 
