@@ -11,6 +11,7 @@ public sealed class ServerOptions
     public string? TlsCertificatePassword { get; set; }
     public bool UseDevCertificateForGrpc { get; set; } = false;
     public bool AllowPlaintextGrpcBehindProxy { get; set; } = false;
+    public string TrustedProxies { get; set; } = string.Empty;
     public string[] AllowedOrigins { get; set; } = ["http://localhost:5173"];
 
     /// <summary>

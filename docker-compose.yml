@@ -38,17 +38,38 @@ services:
       Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
       # Set to true when web/nginx.conf proxies plaintext h2c gRPC to this container.
       Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-false}"
+      Server__TrustedProxies: "${Server__TrustedProxies:-}"
       Recording__StoragePath: "/app/recordings"
       Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost}"
       Auth__Discord__Enabled: "${Auth__Discord__Enabled:-true}"
       Auth__Discord__ClientId: "${Auth__Discord__ClientId:-}"
       Auth__Discord__ClientSecret: "${Auth__Discord__ClientSecret:-}"
       Auth__Discord__RedirectUri: "${Auth__Discord__RedirectUri:-http://localhost:8080/api/auth/callback/discord}"
+      # Optional External OAuth2 / OIDC provider (Keycloak, Authentik, GitHub, Google, etc.)
+      Auth__External__Enabled: "${Auth__External__Enabled:-false}"
+      Auth__External__Name: "${Auth__External__Name:-SSO}"
+      Auth__External__ProviderKey: "${Auth__External__ProviderKey:-External}"
+      Auth__External__AuthorizeUrl: "${Auth__External__AuthorizeUrl:-}"
+      Auth__External__TokenUrl: "${Auth__External__TokenUrl:-}"
+      Auth__External__UserInfoUrl: "${Auth__External__UserInfoUrl:-}"
+      Auth__External__ClientId: "${Auth__External__ClientId:-}"
+      Auth__External__ClientSecret: "${Auth__External__ClientSecret:-}"
+      Auth__External__RedirectUri: "${Auth__External__RedirectUri:-http://localhost:8080/api/auth/callback/external}"
+      Auth__External__Scopes: "${Auth__External__Scopes:-openid profile email}"
+      Auth__External__SubjectClaim: "${Auth__External__SubjectClaim:-sub}"
+      Auth__External__CallsignClaim: "${Auth__External__CallsignClaim:-preferred_username}"
+      Auth__External__UsernameClaim: "${Auth__External__UsernameClaim:-preferred_username}"
+      Auth__External__AvatarClaim: "${Auth__External__AvatarClaim:-picture}"
+      Auth__External__RolesClaim: "${Auth__External__RolesClaim:-roles}"
+      Auth__External__VerifiedRoleValue: "${Auth__External__VerifiedRoleValue:-}"
+      Auth__External__AdminRoleValue: "${Auth__External__AdminRoleValue:-}"
     ports:
       - "8080:8080"
       - "5001:5001"
     volumes:
       - orb_recordings:/app/recordings
+      # Persist DataProtection keys so sessions survive container recreation.
+      - orb_dataprotection:/root/.aspnet/DataProtection-Keys
 
   web:
     image: ghcr.io/filliravaz/orb-web:${ORB_TAG:-latest}
@@ -65,3 +86,4 @@ services:
 volumes:
   orb_pgdata:
   orb_recordings:
+  orb_dataprotection:

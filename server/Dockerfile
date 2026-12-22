@@ -14,6 +14,11 @@ RUN dotnet publish server/src/Orb.Server/Orb.Server.csproj -c Release -o /app/pu
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
+# Npgsql probes for GSSAPI; without this it logs "Cannot load library libgssapi_krb5.so.2".
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /app/publish .
 RUN mkdir -p /app/recordings
 

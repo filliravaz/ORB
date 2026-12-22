@@ -177,4 +177,40 @@ public sealed class FleetAndRecordingTests
             }
         }
     }
+
+    [Fact]
+    public async Task PilotProfile_TracksInPlaceJsonListMutations_AndHandlesNullItems()
+    {
+        var dbName = $"orb_profile_{Guid.NewGuid():N}";
+        var services = new ServiceCollection();
+        services.AddDbContext<OrbDbContext>(opt => opt.UseInMemoryDatabase(dbName));
+        using var sp = services.BuildServiceProvider();
+
+        var userId = Guid.NewGuid();
+        using (var scope = sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            db.Users.Add(new User { Id = userId, Callsign = "Apex-1", Role = UserRole.Member, IsVerified = true });
+            db.PilotProfiles.Add(new PilotProfile { UserId = userId });
+            await db.SaveChangesAsync();
+        }
+
+        using (var scope = sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            var profile = await db.PilotProfiles.FirstAsync(p => p.UserId == userId);
+            profile.DisabledFields.Add("fuel");
+            profile.DisabledFields.Add(null!);
+            profile.DisabledCategories.Add("ammo");
+            await db.SaveChangesAsync();
+        }
+
+        using (var scope = sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            var reloaded = await db.PilotProfiles.AsNoTracking().FirstAsync(p => p.UserId == userId);
+            Assert.Equal(new string?[] { "fuel", null }, reloaded.DisabledFields);
+            Assert.Equal(["ammo"], reloaded.DisabledCategories);
+        }
+    }
 }

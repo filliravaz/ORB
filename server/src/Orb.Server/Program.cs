@@ -1,5 +1,7 @@
+using System.Net;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Orb.Server.Auth;
@@ -57,6 +59,31 @@ builder.Services.AddDbContext<OrbDbContext>(options =>
 });
 
 // Caching, Auth & CORS
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders =
+        ForwardedHeaders.XForwardedFor |
+        ForwardedHeaders.XForwardedProto |
+        ForwardedHeaders.XForwardedHost;
+
+    foreach (var entry in (serverOptions.TrustedProxies ?? string.Empty)
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    {
+        if (System.Net.IPNetwork.TryParse(entry, out var network))
+        {
+            options.KnownIPNetworks.Add(network);
+        }
+        else if (IPAddress.TryParse(entry, out var ip))
+        {
+            options.KnownProxies.Add(ip);
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                $"Invalid IP or CIDR in Server:TrustedProxies: '{entry}'.");
+        }
+    }
+});
 builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient<DiscordAuthProvider>();
 builder.Services.AddHttpClient<ExternalOAuthProvider>();
@@ -164,6 +191,7 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseForwardedHeaders();
 app.UseCors();
 app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions

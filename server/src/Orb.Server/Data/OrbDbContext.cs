@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Orb.Server.Data.Entities;
 using System.Text.Json;
@@ -69,6 +70,13 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
             list => JsonSerializer.Serialize(list, (JsonSerializerOptions?)null),
             json => JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>());
 
+        // Mutating a List<string> in place does not change its reference, so EF needs a
+        // value comparer to detect changes to the converted jsonb columns.
+        var jsonListComparer = new ValueComparer<List<string>>(
+            (a, b) => (a == null && b == null) || (a != null && b != null && a.SequenceEqual(b)),
+            v => v == null ? 0 : v.Aggregate(0, (hash, item) => HashCode.Combine(hash, item == null ? 0 : item.GetHashCode())),
+            v => v == null ? new List<string>() : v.ToList());
+
         modelBuilder.Entity<PilotProfile>(entity =>
         {
             entity.ToTable("pilot_profiles");
@@ -79,10 +87,12 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
                 .OnDelete(DeleteBehavior.Cascade);
             entity.Property(p => p.DisabledFields)
                 .HasConversion(jsonListConverter)
-                .HasColumnType("jsonb");
+                .HasColumnType("jsonb")
+                .Metadata.SetValueComparer(jsonListComparer);
             entity.Property(p => p.DisabledCategories)
                 .HasConversion(jsonListConverter)
-                .HasColumnType("jsonb");
+                .HasColumnType("jsonb")
+                .Metadata.SetValueComparer(jsonListComparer);
         });
     }
 }
