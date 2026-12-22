@@ -29,6 +29,7 @@ services:
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:-orb_dev_password}"
       Server__HttpPort: "${Server__HttpPort:-8080}"
       Server__GrpcPort: "${Server__GrpcPort:-5001}"
+      Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
       Recording__StoragePath: "/app/recordings"
       Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost:5173}"
       # Discord OAuth (set Auth__Discord__Enabled=false to disable)

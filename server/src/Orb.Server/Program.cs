@@ -173,6 +173,17 @@ app.UseWebSockets(new WebSocketOptions
 app.UseAuthentication();
 app.UseAuthorization();
 
+// Public runtime config (non-sensitive)
+app.MapGet("/api/config", (Microsoft.Extensions.Options.IOptions<ServerOptions> options) =>
+{
+    var server = options.Value;
+    return Results.Ok(new
+    {
+        publicGrpcAddress = ServerOptions.NormalizePublicGrpcAddress(server.PublicGrpcAddress),
+        grpcPort = server.GrpcPort
+    });
+});
+
 // Health check
 app.MapGet("/health", (FleetStateStore state, TelemetryRecorderService recorder) => Results.Ok(new
 {

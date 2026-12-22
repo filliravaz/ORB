@@ -104,4 +104,25 @@ public sealed class TokenServiceTests
         var nonBrowserCtx = new DefaultHttpContext();
         Assert.True(AdminWebSocketHandler.IsAllowedOrigin(nonBrowserCtx, opts));
     }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("   ", "")]
+    [InlineData("https://orb.example.com:8443", "https://orb.example.com:8443")]
+    [InlineData("https://orb.example.com:8443/", "https://orb.example.com:8443")]
+    [InlineData("https://orb.example.com/grpc/", "https://orb.example.com/grpc")]
+    [InlineData("http://localhost:5001", "http://localhost:5001")]
+    [InlineData("/grpc", "/grpc")]
+    [InlineData("/orb/grpc/", "/orb/grpc")]
+    [InlineData("/", "")]
+    [InlineData("//evil.example/grpc", "")]
+    [InlineData(":8443", ":8443")]
+    [InlineData("8443", ":8443")]
+    [InlineData("orb.example.com:8443/", "orb.example.com:8443")]
+    [InlineData("orb.example.com/grpc/", "orb.example.com/grpc")]
+    public void NormalizePublicGrpcAddress_HandlesPortsPathsAndFullUrls(string? input, string expected)
+    {
+        Assert.Equal(expected, ServerOptions.NormalizePublicGrpcAddress(input));
+    }
 }

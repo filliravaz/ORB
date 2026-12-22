@@ -6,11 +6,53 @@ public sealed class ServerOptions
 
     public int HttpPort { get; set; } = 8080;
     public int GrpcPort { get; set; } = 5001;
+    public string? PublicGrpcAddress { get; set; }
     public string? TlsCertificatePath { get; set; }
     public string? TlsCertificatePassword { get; set; }
     public bool UseDevCertificateForGrpc { get; set; } = false;
     public bool AllowPlaintextGrpcBehindProxy { get; set; } = false;
     public string[] AllowedOrigins { get; set; } = ["http://localhost:5173"];
+
+    /// <summary>
+    /// Normalizes <see cref="PublicGrpcAddress"/> for exposure to the frontend.
+    /// Accepts a full URL (with port or path), a bare port (e.g. ":8443" or "8443"),
+    /// or a bare path for Nginx-proxied setups (e.g. "/grpc").
+    /// </summary>
+    public static string NormalizePublicGrpcAddress(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = raw.Trim();
+
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return Uri.TryCreate(trimmed, UriKind.Absolute, out _)
+                ? trimmed.TrimEnd('/')
+                : string.Empty;
+        }
+
+        if (trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            return string.Empty;
+        }
+
+        if (trimmed.StartsWith('/'))
+        {
+            return trimmed.TrimEnd('/');
+        }
+
+        var portCandidate = trimmed.StartsWith(':') ? trimmed[1..] : trimmed;
+        if (int.TryParse(portCandidate, out var port) && port is >= 1 and <= 65535)
+        {
+            return $":{port}";
+        }
+
+        return trimmed.TrimEnd('/');
+    }
 }
 
 public sealed class AuthOptions
