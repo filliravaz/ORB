@@ -5,7 +5,7 @@ edition = "2024"
 description = "ORB lightweight Star Citizen telemetry relay and tactical HUD overlay"
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 prost = "0.14"
 raw-window-handle = "0.6"
 ring = "0.17"
