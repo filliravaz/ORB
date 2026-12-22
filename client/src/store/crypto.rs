@@ -95,8 +95,9 @@ pub fn decrypt(key: &[u8; KEY_LEN], ciphertext: &[u8], nonce: &[u8]) -> Result<V
 
 /// Machine-bound input material for the HKDF.
 ///
-/// Reads `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`; falls back to a
-/// SHA-256 of hostname + username when the registry is unreadable.
+/// - Windows: reads `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`.
+/// - Linux: reads `/etc/machine-id` (or `/var/lib/dbus/machine-id`).
+/// - Fallback: SHA-256 of hostname + username.
 pub fn machine_ikm() -> Vec<u8> {
     #[cfg(windows)]
     {
@@ -104,8 +105,23 @@ pub fn machine_ikm() -> Vec<u8> {
             return guid.into_bytes();
         }
     }
-    let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown-host".to_string());
-    let user = std::env::var("USERNAME").unwrap_or_else(|_| "unknown-user".to_string());
+    #[cfg(target_os = "linux")]
+    {
+        for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+            if let Ok(id) = std::fs::read_to_string(path) {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.as_bytes().to_vec();
+                }
+            }
+        }
+    }
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "unknown-host".to_string());
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "unknown-user".to_string());
     let digest = ring::digest::digest(&ring::digest::SHA256, format!("{host}:{user}").as_bytes());
     digest.as_ref().to_vec()
 }

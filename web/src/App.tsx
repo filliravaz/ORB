@@ -13,6 +13,7 @@ import {
 import { createToken, listTokens, revokeToken, rotateToken } from './api/tokens';
 import { FleetWsClient } from './api/wsClient';
 import { UsersPage } from './components/admin/UsersPage';
+import { GrpcEndpointDisplay } from './components/auth/GrpcEndpointDisplay';
 import { LoginGate } from './components/auth/LoginGate';
 import { TokenManagerModal } from './components/auth/TokenManagerModal';
 import { FlatView } from './components/flat/FlatView';
@@ -331,12 +332,12 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
               Quick desktop client setup
             </h2>
             <p className="text-[#94a3b8] leading-relaxed">
-              Open the ORB Desktop Relay app, set the gRPC endpoint (default
-              port <code className="mono-telemetry text-[#f1f5f9]">:5001</code>
-              ), and paste your{' '}
+              Open the ORB Desktop Relay app, set the gRPC endpoint below, and
+              paste your{' '}
               <code className="mono-telemetry text-[#f1f5f9]">orb_live_…</code>{' '}
               token into the Relay Token field.
             </p>
+            <GrpcEndpointDisplay />
           </div>
         </section>
 

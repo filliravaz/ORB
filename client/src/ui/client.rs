@@ -4,21 +4,18 @@ use crate::config::HotkeyConfig;
 use crate::hotkeys::{self, HotkeyAction};
 use crate::i18n::{self, t, t_fmt};
 use crate::state::LinkStatus;
-use crate::store::db::SECRET_RELAY_TOKEN;
+use crate::store::db::{SECRET_RELAY_TOKEN, SECRET_SC_PASSPHRASE};
 use crate::store::settings::{
-    self, GeneralGroup, HotkeyGroup, OverlayGroup, TelemetryGroup,
+    self, GeneralGroup, HotkeyGroup, OVERLAY_MIN_H, OVERLAY_MIN_W, OverlayGroup, TelemetryGroup,
 };
 
-use super::theme::{
-    ACCENT_DIM, BG, BORDER, BORDER_SOFT, CARD, DIM, DANGER, INPUT_BG, KNOB_ON, MUTED, OK,
-    PRIMARY, TOGGLE_OFF, TXT, WARN,
-};
 use super::OrbHudApp;
+use super::theme::{
+    BG, BORDER, BORDER_STRONG, DANGER, DANGER_SOFT, DIVIDER, ELEVATED, KNOB_OFF, KNOB_ON, MUTED,
+    OK, OK_SOFT, PRIMARY, PRIMARY_BORDER, PRIMARY_SOFT, SURFACE, SURFACE_WELL, TOGGLE_OFF, TXT,
+    TXT_SECONDARY, WARN, WARN_SOFT, draw_orb_icon,
+};
 
-/// Blacklist catalogue shown in the Telemetry panel.
-///
-/// Toggled-off entries are *not sent* to the server; local HUD rendering is
-/// unaffected (S8 applies them on the send path only).
 const BLACKLIST_FIELDS: &[&str] = &[
     "fuel",
     "annunciators",
@@ -30,26 +27,31 @@ const BLACKLIST_FIELDS: &[&str] = &[
 ];
 const BLACKLIST_CATEGORIES: &[&str] = &["position", "status", "events", "comms"];
 
-/// Which tab of the Client UI is showing. UI-only; not persisted.
+/// Sidebar navigation section of the Client Control Center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UiTab {
+pub enum NavSection {
     #[default]
-    Status,
-    Settings,
+    Overview,
+    Connection,
+    Overlay,
+    Hotkeys,
+    Telemetry,
 }
 
-/// Editable draft state for the Client UI. Lives across frames so typing and
-/// validation survive repaints.
+/// Editable draft state persisted across frames.
 #[derive(Debug, Default)]
 pub struct ClientUiState {
-    pub callsign: String,
-    /// Draft relay token pasted by the user; saved (encrypted) on Save.
+    pub section: NavSection,
     pub token: String,
+    pub show_token: bool,
+    pub sc_passphrase: String,
+    pub sc_grpc_addr: String,
+    pub server_grpc_addr: String,
+    pub mock_sc: bool,
+    pub connection_notice: Option<(String, bool)>,
     pub hotkeys: [String; 5],
     pub hotkey_error: Option<String>,
     pub hotkey_saved: bool,
-    /// Index of the binding currently awaiting a key press (None = not capturing).
-    /// Only one row can be capturing at a time.
     pub capture: Option<usize>,
     pub overlay_x: i32,
     pub overlay_y: i32,
@@ -57,14 +59,11 @@ pub struct ClientUiState {
     pub overlay_h: u32,
     pub overlay_resizable: bool,
     pub overlay_debug: bool,
+    pub overlay_opacity: f32,
+    pub overlay_compact: bool,
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
-    pub account_notice: Option<String>,
     pub initialized: bool,
-    /// Active tab (STATUS / SETTINGS).
-    pub tab: UiTab,
-    /// Simple/Advanced segmented pill in the header (false = Advanced).
-    pub simple: bool,
 }
 
 impl ClientUiState {
@@ -75,8 +74,14 @@ impl ClientUiState {
         telemetry: &TelemetryGroup,
     ) -> Self {
         Self {
-            callsign: general.callsign.clone(),
+            section: NavSection::Overview,
             token: String::new(),
+            show_token: false,
+            sc_passphrase: String::new(),
+            sc_grpc_addr: general.sc_grpc_addr.clone(),
+            server_grpc_addr: general.server_grpc_addr.clone(),
+            mock_sc: general.mock_sc,
+            connection_notice: None,
             hotkeys: [
                 hotkeys.toggle_hud.clone(),
                 hotkeys.toggle_interact.clone(),
@@ -93,23 +98,17 @@ impl ClientUiState {
             overlay_h: overlay.h,
             overlay_resizable: overlay.resizable,
             overlay_debug: overlay.debug_line,
+            overlay_opacity: overlay.opacity,
+            overlay_compact: overlay.compact,
             disabled_fields: telemetry.disabled_fields.clone(),
             disabled_categories: telemetry.disabled_categories.clone(),
-            account_notice: None,
             initialized: true,
-            tab: UiTab::Status,
-            simple: false,
         }
     }
 }
 
-/// Client UI surface: account, hotkeys, telemetry profile and overlay options.
-///
-/// The native window is always created transparent (so the Overlay surface can
-/// be see-through), which means this surface must paint its own opaque
-/// background or the OS window would show through as black.
+/// Main Control Center surface rendered in the opaque root window.
 pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
-    // Seed the drafts from the store once.
     if !app.ui.initialized {
         let guard = app.store.lock().unwrap();
         let general = settings::get_general(&guard).unwrap_or_default();
@@ -120,741 +119,1043 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         app.ui = ClientUiState::from_store(&general, &hotkeys, &overlay, &telemetry);
     }
 
-    // Footer pinned to the bottom of the window.
-    egui::TopBottomPanel::bottom("orb_client_footer")
+    // Left sidebar navigation rail.
+    egui::SidePanel::left("orb_sidebar")
+        .resizable(false)
+        .exact_width(196.0)
         .frame(
             egui::Frame::new()
-                .fill(BG)
-                .stroke(egui::Stroke::new(1.0_f32, BORDER))
-                .inner_margin(egui::Margin::symmetric(8, 8)),
+                .fill(SURFACE)
+                .inner_margin(egui::Margin::symmetric(12, 14)),
         )
         .show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                kbd_hint(ui, &app.config.hotkeys.toggle_settings, t("client.hint_settings"));
-                ui.add_space(24.0);
-                kbd_hint(ui, &app.config.hotkeys.toggle_hud, t("client.hint_hud"));
-                ui.add_space(24.0);
-                kbd_hint(ui, &app.config.hotkeys.call_for_help, t("client.hint_help"));
+            // Paint crisp right hairline border.
+            let max_x = ui.max_rect().max.x + 12.0;
+            let y_range = ui.max_rect().y_range();
+            ui.painter().vline(
+                max_x,
+                (y_range.min - 14.0)..=(y_range.max + 14.0),
+                egui::Stroke::new(1.0_f32, BORDER),
+            );
+
+            // Brand mark + wordmark.
+            ui.horizontal(|ui| {
+                draw_orb_icon(ui, app.icon_texture.as_ref(), 28.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(
+                        egui::RichText::new("ORB")
+                            .color(TXT)
+                            .size(15.0)
+                            .strong(),
+                    );
+                    ui.label(
+                        egui::RichText::new(t("client.brand_sub"))
+                            .color(MUTED)
+                            .size(10.5),
+                    );
+                });
+            });
+
+            ui.add_space(18.0);
+
+            // Nav entries.
+            let items = [
+                (NavSection::Overview, t("client.nav_overview")),
+                (NavSection::Connection, t("client.nav_connection")),
+                (NavSection::Overlay, t("client.nav_overlay")),
+                (NavSection::Hotkeys, t("client.nav_hotkeys")),
+                (NavSection::Telemetry, t("client.nav_telemetry")),
+            ];
+            for (sec, label) in items {
+                nav_item(ui, &mut app.ui.section, sec, label);
+                ui.add_space(2.0);
+            }
+
+            // Bottom pinned live link summary + quick controls.
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                // Subtle action row: Quit ORB.
+                if ui
+                    .add_sized(
+                        egui::vec2(ui.available_width(), 28.0),
+                        egui::Button::new(
+                            egui::RichText::new(t("tray.exit")).size(12.0).color(MUTED),
+                        )
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(6.0),
+                    )
+                    .clicked()
+                {
+                    app.request_quit(ctx);
+                }
+
+                // Quick Show/Hide HUD toggle button.
+                let (visible, sc_status, relay_status, online_pilots) = {
+                    let g = app.hud_state.lock().unwrap();
+                    (g.visible, g.sc_status.clone(), g.relay_status.clone(), g.online_pilots)
+                };
+                let hud_label = if visible {
+                    t("tray.hide_overlay")
+                } else {
+                    t("tray.show_overlay")
+                };
+                if ui
+                    .add_sized(
+                        egui::vec2(ui.available_width(), 30.0),
+                        egui::Button::new(
+                            egui::RichText::new(hud_label)
+                                .size(12.0)
+                                .color(if visible { PRIMARY } else { TXT }),
+                        )
+                        .fill(if visible { PRIMARY_SOFT } else { ELEVATED })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if visible { PRIMARY_BORDER } else { BORDER },
+                        ))
+                        .corner_radius(6.0),
+                    )
+                    .clicked()
+                {
+                    app.hud_state.lock().unwrap().visible = !visible;
+                }
+
+                // Live status summary well.
+                egui::Frame::new()
+                    .fill(SURFACE_WELL)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(10, 9))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        status_dot_row(ui, "Star Citizen", &sc_status);
+                        ui.add_space(4.0);
+                        status_dot_row(ui, "ORB Relay", &relay_status);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(t("client.nav_fleet")).size(11.0).color(MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(online_pilots.to_string())
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TXT),
+                                );
+                            });
+                        });
+                    });
             });
         });
 
-    // Opaque backdrop for the whole client surface.
+    // Main content pane.
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG))
+        .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 20)))
         .show(ctx, |ui| {
-            // Header bar: ORB + Simple/Advanced pill + window glyphs.
-            let hdr = egui::Frame::new()
-                .fill(BG)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("ORB")
-                                .color(PRIMARY)
-                                .size(14.0)
-                                .strong(),
-                        );
-                        segmented(ui, app);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    egui::RichText::new("? — ▢ ✕")
-                                        .color(MUTED)
-                                        .size(11.0),
-                                );
-                            },
-                        );
-                    });
-                })
-                .response;
-            ui.painter()
-                .hline(hdr.rect.x_range(), hdr.rect.max.y, egui::Stroke::new(1.0_f32, BORDER));
-
-            // Tab bar: STATUS | SETTINGS with a teal underline on the active tab.
-            let tabs = egui::Frame::new()
-                .fill(BG)
-                .inner_margin(egui::Margin::ZERO)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() / 2.0;
-                        tab_button(ui, app, t("client.tab_status"), UiTab::Status, w);
-                        tab_button(ui, app, t("client.tab_settings"), UiTab::Settings, w);
-                    });
-                })
-                .response;
-            ui.painter()
-                .hline(tabs.rect.x_range(), tabs.rect.max.y, egui::Stroke::new(1.0_f32, BORDER));
-
-            // Tab body.
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(10.0);
-                    match app.ui.tab {
-                        UiTab::Status => status_tab(ui, app),
-                        UiTab::Settings => settings_tab(ui, app),
+                    ui.set_max_width(700.0);
+                    match app.ui.section {
+                        NavSection::Overview => overview_section(ui, app),
+                        NavSection::Connection => connection_section(ui, app),
+                        NavSection::Overlay => overlay_section(ui, app),
+                        NavSection::Hotkeys => hotkeys_section(ui, app),
+                        NavSection::Telemetry => telemetry_section(ui, app),
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(16.0);
                 });
         });
 }
 
 // ---------------------------------------------------------------------------
-// Header / tabs / footer chrome
+// Sections
 // ---------------------------------------------------------------------------
 
-/// Simple/Advanced segmented pill. Clicking a segment selects it.
-fn segmented(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let outer = egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::ZERO);
-    outer.show(ui, |ui| {
+fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let (sc_status, relay_status, online_pilots, visible, interactive, pending) = {
+        let g = app.hud_state.lock().unwrap();
+        (
+            g.sc_status.clone(),
+            g.relay_status.clone(),
+            g.online_pilots,
+            g.visible,
+            g.interactive,
+            g.pending_profile.clone(),
+        )
+    };
+    let (pos_hz, status_hz, callsign, rev) = {
+        let p = app.profile.read().unwrap();
+        (p.position_hz, p.status_hz, p.callsign.clone(), p.revision)
+    };
+
+    page_header(ui, t("client.nav_overview"), t("client.overview_desc"));
+
+    // Pending telemetry profile consent banner (always surfaced on Overview).
+    if let Some(pending) = pending {
+        section_card_tinted(ui, WARN_SOFT, WARN, t("client.card_consent"), |ui| {
+            ui.label(
+                egui::RichText::new(t_fmt("consent.title", &[&pending.revision.to_string()]))
+                    .size(13.0)
+                    .color(TXT),
+            );
+            let active = app.profile.read().unwrap().clone();
+            let diff = crate::state::profile_diff(&active, &pending);
+            if !diff.is_empty() {
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(diff)
+                        .monospace()
+                        .size(11.5)
+                        .color(TXT_SECONDARY),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if action_btn(ui, t("consent.approve"), true) {
+                    app.send_profile_decision(true);
+                }
+                if action_btn(ui, t("consent.deny"), false) {
+                    app.send_profile_decision(false);
+                }
+            });
+        });
+        ui.add_space(12.0);
+    }
+
+    // Connection status summary card.
+    section_card(ui, t("client.card_connection"), |ui| {
+        info_row(ui, t("client.kv_sc_grpc"), |ui| status_pill(ui, &sc_status));
+        row_divider(ui);
+        info_row(ui, t("client.kv_relay_tls"), |ui| status_pill(ui, &relay_status));
+        row_divider(ui);
+        info_row(ui, t("client.nav_fleet"), |ui| {
+            ui.label(
+                egui::RichText::new(t_fmt("client.pilots_online", &[&online_pilots.to_string()]))
+                    .monospace()
+                    .size(12.5)
+                    .color(TXT),
+            );
+        });
+        row_divider(ui);
+        info_row(ui, t("client.kv_callsign"), |ui| {
+            let text = if callsign.is_empty() { "—" } else { &callsign };
+            ui.label(egui::RichText::new(text).monospace().size(12.5).color(TXT));
+        });
+        row_divider(ui);
+        info_row(ui, t("client.kv_rates"), |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} Hz / {} Hz  ·  rev {}",
+                    pos_hz, status_hz, rev
+                ))
+                .monospace()
+                .size(12.0)
+                .color(TXT_SECONDARY),
+            );
+        });
+    });
+
+    ui.add_space(12.0);
+
+    // Quick actions card.
+    section_card(ui, t("client.card_quick_actions"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let hud_text = if visible {
+                t("tray.hide_overlay")
+            } else {
+                t("tray.show_overlay")
+            };
+            if action_btn(ui, hud_text, !visible) {
+                app.hud_state.lock().unwrap().visible = !visible;
+            }
+            let lock_text = if interactive {
+                t("tray.lock_overlay")
+            } else {
+                t("tray.unlock_overlay")
+            };
+            if action_btn(ui, lock_text, false) {
+                let mut g = app.hud_state.lock().unwrap();
+                g.interactive = !g.interactive;
+                if g.interactive {
+                    g.visible = true;
+                }
+            }
+            if action_btn(ui, t("tray.reset_overlay"), false) {
+                app.reset_overlay_position();
+            }
+            if action_btn(ui, t("client.btn_configure_conn"), false) {
+                app.ui.section = NavSection::Connection;
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            keycap_hint(ui, &app.config.hotkeys.toggle_hud, t("client.hint_hud"));
+            ui.add_space(12.0);
+            keycap_hint(ui, &app.config.hotkeys.toggle_interact, t("hotkey.toggle_interact"));
+            ui.add_space(12.0);
+            keycap_hint(ui, &app.config.hotkeys.toggle_settings, t("client.hint_settings"));
+        });
+    });
+
+    if app.debug_mode {
+        ui.add_space(12.0);
+        section_card(ui, "Debug", |ui| {
+            ui.label(
+                egui::RichText::new("Running with --debug console attached.")
+                    .monospace()
+                    .size(11.5)
+                    .color(WARN),
+            );
+        });
+    }
+}
+
+fn connection_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let logged_in = app.store.lock().unwrap().has_secret(SECRET_RELAY_TOKEN);
+    let has_sc_pass = app.store.lock().unwrap().has_secret(SECRET_SC_PASSPHRASE);
+
+    page_header(ui, t("client.nav_connection"), t("client.connection_desc"));
+
+    // Relay account & token card.
+    section_card(ui, t("client.card_account"), |ui| {
+        form_row(ui, t("client.kv_relay_token"), |ui| {
+            ui.horizontal(|ui| {
+                input_box(ui, &mut app.ui.token, 290.0, t("client.hint_token"), !app.ui.show_token);
+                let eye = if app.ui.show_token {
+                    t("client.hide")
+                } else {
+                    t("client.show")
+                };
+                if action_btn(ui, eye, false) {
+                    app.ui.show_token = !app.ui.show_token;
+                }
+            });
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_server_addr"), |ui| {
+            ui.vertical(|ui| {
+                input_box(ui, &mut app.ui.server_grpc_addr, 340.0, "https://127.0.0.1:5001", false);
+                if !app.ui.server_grpc_addr.trim().is_empty()
+                    && !app.ui.server_grpc_addr.trim().starts_with("https://")
+                {
+                    ui.label(
+                        egui::RichText::new("⚠ Non-TLS relay URL — use https:// for gRPC over TLS.")
+                            .size(11.0)
+                            .color(WARN),
+                    );
+                }
+            });
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_callsign"), |ui| {
+            let callsign = app.profile.read().unwrap().callsign.clone();
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(if callsign.is_empty() { "—" } else { &callsign })
+                        .monospace()
+                        .size(12.5)
+                        .color(TXT),
+                );
+                ui.label(
+                    egui::RichText::new(t("client.read_only"))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+        });
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            segment(ui, app, t("client.simple"), app.ui.simple, true);
-            segment(ui, app, t("client.advanced"), !app.ui.simple, false);
+            if action_btn(ui, t("client.save"), true) {
+                save_connection(app);
+            }
+            if action_btn(ui, t("client.log_out"), false) {
+                log_out(app);
+            }
+            ui.add_space(6.0);
+            if logged_in {
+                badge(ui, t("client.pill_token_stored"), OK, OK_SOFT);
+            } else {
+                badge(ui, t("client.pill_no_token"), MUTED, ELEVATED);
+            }
+        });
+
+        let relay_status = app.hud_state.lock().unwrap().relay_status.clone();
+        match relay_status {
+            LinkStatus::Unauthenticated => {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(t("client.relay_rejected")).size(12.0).color(DANGER));
+            }
+            LinkStatus::Error(msg) => {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(t_fmt("client.relay_error", &[&msg]))
+                        .size(12.0)
+                        .color(DANGER),
+                );
+            }
+            _ => {}
+        }
+    });
+
+    ui.add_space(12.0);
+
+    // Star Citizen local telemetry link.
+    section_card(ui, t("client.card_sc_link"), |ui| {
+        form_row(ui, t("client.kv_sc_addr"), |ui| {
+            input_box(ui, &mut app.ui.sc_grpc_addr, 260.0, "127.0.0.1:2942", false);
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_sc_passphrase"), |ui| {
+            ui.horizontal(|ui| {
+                input_box(ui, &mut app.ui.sc_passphrase, 240.0, t("overlay.hint_passphrase"), true);
+                if action_btn(ui, t("overlay.btn_link"), false)
+                    && !app.ui.sc_passphrase.trim().is_empty()
+                {
+                    let pass = app.ui.sc_passphrase.trim().to_string();
+                    {
+                        let g = app.store.lock().unwrap();
+                        let _ = g.secret_set(SECRET_SC_PASSPHRASE, pass.as_bytes());
+                    }
+                    let _ = app.passphrase_tx.send(pass);
+                    app.ui.sc_passphrase.clear();
+                    app.ui.connection_notice = Some((t("client.notice_sc_pass_sent").into(), true));
+                }
+                if has_sc_pass {
+                    badge(ui, t("client.pill_stored"), OK, OK_SOFT);
+                }
+            });
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_mock_sc"), |ui| {
+            let cur = app.ui.mock_sc;
+            let next = toggle_switch(ui, "mock_sc", cur);
+            if next != cur {
+                app.ui.mock_sc = next;
+            }
+            ui.label(
+                egui::RichText::new(t("client.mock_sc_hint"))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        });
+        ui.add_space(6.0);
+        if action_btn(ui, t("client.save_endpoints"), false) {
+            save_endpoints(app);
+        }
+    });
+
+    if let Some((msg, ok)) = app.ui.connection_notice.clone() {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(msg)
+                .size(12.0)
+                .color(if ok { OK } else { WARN }),
+        );
+    }
+
+    ui.add_space(12.0);
+
+    // Language card.
+    section_card(ui, t("client.kv_language"), |ui| {
+        ui.horizontal(|ui| {
+            lang_segment(ui, app, "English", i18n::Locale::En);
+            lang_segment(ui, app, "Italiano", i18n::Locale::It);
         });
     });
 }
 
-fn segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, active: bool, selects_simple: bool) {
-    let color = if active { KNOB_ON } else { MUTED };
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(label.to_string(), egui::FontId::proportional(10.0), color)
+fn overlay_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let (visible, interactive) = {
+        let g = app.hud_state.lock().unwrap();
+        (g.visible, g.interactive)
+    };
+
+    page_header(ui, t("client.nav_overlay"), t("client.overlay_desc"));
+
+    section_card(ui, t("client.card_overlay"), |ui| {
+        form_row(ui, t("client.kv_overlay_visible"), |ui| {
+            let next = toggle_switch(ui, "ov_visible", visible);
+            if next != visible {
+                app.hud_state.lock().unwrap().visible = next;
+            }
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_overlay_interact"), |ui| {
+            let next = toggle_switch(ui, "ov_interact", interactive);
+            if next != interactive {
+                let mut g = app.hud_state.lock().unwrap();
+                g.interactive = next;
+                if next {
+                    g.visible = true;
+                }
+            }
+            ui.label(
+                egui::RichText::new(t("client.interact_hint"))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_opacity"), |ui| {
+            let mut op = app.ui.overlay_opacity;
+            let slider = egui::Slider::new(&mut op, 0.35..=1.0)
+                .show_value(false)
+                .fixed_decimals(2);
+            if ui.add_sized(egui::vec2(200.0, 20.0), slider).changed() {
+                app.ui.overlay_opacity = op;
+                app.overlay.opacity = op;
+                persist_overlay(app);
+            }
+            ui.label(
+                egui::RichText::new(format!("{:.0}%", app.ui.overlay_opacity * 100.0))
+                    .monospace()
+                    .size(12.0)
+                    .color(TXT),
+            );
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_layout_mode"), |ui| {
+            mode_segment(ui, app, t("client.mode_standard"), false);
+            mode_segment(ui, app, t("client.mode_compact"), true);
+        });
+        row_divider(ui);
+        form_row(ui, t("client.sub_debug"), |ui| {
+            let next = toggle_switch(ui, "ov_debug", app.ui.overlay_debug);
+            if next != app.ui.overlay_debug {
+                app.ui.overlay_debug = next;
+                app.overlay.debug_line = next;
+                persist_overlay(app);
+            }
+            ui.label(
+                egui::RichText::new(t("client.debug_hint"))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        });
     });
-    let size = egui::vec2(galley.rect.width() + 20.0, 18.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+
+    ui.add_space(12.0);
+
+    section_card(ui, t("client.sub_geometry"), |ui| {
+        form_row(ui, t("client.kv_position"), |ui| {
+            ui.label(
+                egui::RichText::new(format!("X {}  ·  Y {}", app.overlay.x, app.overlay.y))
+                    .monospace()
+                    .size(12.0)
+                    .color(TXT),
+            );
+        });
+        row_divider(ui);
+        form_row(ui, t("client.kv_size"), |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} × {} px  (min {} × {})",
+                    app.overlay.w, app.overlay.h, OVERLAY_MIN_W, OVERLAY_MIN_H
+                ))
+                .monospace()
+                .size(12.0)
+                .color(TXT_SECONDARY),
+            );
+        });
+        ui.add_space(8.0);
+        if action_btn(ui, t("tray.reset_overlay"), false) {
+            app.reset_overlay_position();
+        }
+    });
+}
+
+fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    page_header(ui, t("client.nav_hotkeys"), t("client.hotkeys_desc"));
+
+    section_card(ui, t("client.sub_bindings"), |ui| {
+        poll_hotkey_capture(ui, app);
+        let labels = [
+            (t("hotkey.toggle_hud"), 0),
+            (t("hotkey.toggle_interact"), 1),
+            (t("hotkey.call_for_help"), 2),
+            (t("hotkey.ack_alert"), 3),
+            (t("hotkey.settings"), 4),
+        ];
+
+        for (i, (label, idx)) in labels.iter().enumerate() {
+            if i > 0 {
+                row_divider(ui);
+            }
+            let capturing = app.ui.capture == Some(*idx);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    egui::vec2(210.0, 28.0),
+                    egui::Label::new(egui::RichText::new(*label).size(13.0).color(TXT)),
+                );
+                let text = if capturing {
+                    t("client.press_key")
+                } else {
+                    &app.ui.hotkeys[*idx]
+                };
+                egui::Frame::new()
+                    .fill(SURFACE_WELL)
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if capturing { PRIMARY } else { BORDER },
+                    ))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.set_min_width(150.0);
+                        ui.label(
+                            egui::RichText::new(text)
+                                .monospace()
+                                .size(12.0)
+                                .color(if capturing { PRIMARY } else { TXT }),
+                        );
+                    });
+                ui.add_space(6.0);
+                let btn_label = if capturing {
+                    t("client.cancel")
+                } else {
+                    t("client.record")
+                };
+                if action_btn(ui, btn_label, capturing) {
+                    set_capture(app, if capturing { None } else { Some(*idx) });
+                }
+            });
+        }
+
+        if let Some(err) = app.ui.hotkey_error.clone() {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(err).size(12.0).color(DANGER));
+        } else if app.ui.hotkey_saved {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(t("client.saved")).size(12.0).color(OK));
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if action_btn(ui, t("client.save"), true) {
+                save_hotkeys(app);
+            }
+            if action_btn(ui, t("client.reset_defaults"), false) {
+                let d = HotkeyGroup::defaults();
+                app.ui.hotkeys = [
+                    d.toggle_hud,
+                    d.toggle_interact,
+                    d.call_for_help,
+                    d.ack_alert,
+                    d.toggle_settings,
+                ];
+                app.ui.hotkey_error = None;
+                app.ui.hotkey_saved = false;
+                let _ = save_hotkeys(app);
+            }
+        });
+    });
+}
+
+fn telemetry_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let (rev, pos_hz, status_hz) = {
+        let p = app.profile.read().unwrap();
+        (p.revision, p.position_hz, p.status_hz)
+    };
+
+    page_header(ui, t("client.nav_telemetry"), t("client.telemetry_desc"));
+
+    section_card(ui, t("client.sub_profile"), |ui| {
+        info_row(ui, t("client.kv_source"), |ui| {
+            ui.label(
+                egui::RichText::new(t_fmt("client.source_rev", &[&rev.to_string()]))
+                    .monospace()
+                    .size(12.0)
+                    .color(TXT),
+            );
+        });
+        row_divider(ui);
+        info_row(ui, t("client.kv_rates"), |ui| {
+            ui.label(
+                egui::RichText::new(t_fmt(
+                    "client.rates",
+                    &[&pos_hz.to_string(), &status_hz.to_string()],
+                ))
+                .monospace()
+                .size(12.0)
+                .color(TXT),
+            );
+            ui.label(
+                egui::RichText::new(t("client.read_only"))
+                    .size(11.0)
+                    .color(MUTED),
+            );
+        });
+    });
+
+    ui.add_space(12.0);
+
+    section_card(ui, t("client.sub_blacklist"), |ui| {
+        ui.label(
+            egui::RichText::new(t("client.blacklist_hint"))
+                .size(12.0)
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+        let mut changed = false;
+
+        ui.label(egui::RichText::new(t("client.group_fields")).size(11.5).strong().color(TXT_SECONDARY));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for field in BLACKLIST_FIELDS {
+                let on = !app.ui.disabled_fields.iter().any(|f| f == field);
+                let next = toggle_chip(ui, field, on);
+                if next != on {
+                    set_flag(&mut app.ui.disabled_fields, field, !next);
+                    changed = true;
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(t("client.group_categories"))
+                .size(11.5)
+                .strong()
+                .color(TXT_SECONDARY),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for cat in BLACKLIST_CATEGORIES {
+                let on = !app.ui.disabled_categories.iter().any(|c| c == cat);
+                let next = toggle_chip(ui, cat, on);
+                if next != on {
+                    set_flag(&mut app.ui.disabled_categories, cat, !next);
+                    changed = true;
+                }
+            }
+        });
+
+        if changed {
+            {
+                let g = app.store.lock().unwrap();
+                let mut tel = settings::get_telemetry(&g).unwrap_or_default();
+                tel.disabled_fields = app.ui.disabled_fields.clone();
+                tel.disabled_categories = app.ui.disabled_categories.clone();
+                let _ = settings::set_telemetry(&g, &tel);
+            }
+            // Apply immediately to the live throttler profile.
+            app.sync_blacklist_to_live_profile();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Reusable UI primitives
+// ---------------------------------------------------------------------------
+
+fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(egui::RichText::new(title).size(20.0).strong().color(TXT));
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(subtitle).size(12.5).color(MUTED));
+    ui.add_space(14.0);
+}
+
+fn nav_item(ui: &mut egui::Ui, current: &mut NavSection, target: NavSection, label: &str) {
+    let active = *current == target;
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
     if active {
-        ui.painter().rect_filled(rect, 4.0, PRIMARY);
+        ui.painter().rect_filled(rect, 6.0, PRIMARY_SOFT);
+        ui.painter()
+            .rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, PRIMARY_BORDER), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, ELEVATED);
     }
-    ui.painter().galley(
-        rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
-        galley,
+    let color = if active {
+        PRIMARY
+    } else if resp.hovered() {
+        TXT
+    } else {
+        TXT_SECONDARY
+    };
+    ui.painter().text(
+        egui::pos2(rect.min.x + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
         color,
     );
     if resp.clicked() {
-        app.ui.simple = selects_simple;
+        *current = target;
     }
 }
 
-/// EN/IT language segment button: persists `general.lang`, switches the live
-/// locale and repaints so every surface re-renders in the new language.
-fn lang_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18n::Locale) {
-    let active = i18n::locale() == locale;
-    let color = if active { KNOB_ON } else { MUTED };
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(label.to_string(), egui::FontId::proportional(10.0), color)
+fn section_card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new(title).size(13.0).strong().color(TXT));
+            ui.add_space(10.0);
+            body(ui);
+        });
+}
+
+fn section_card_tinted(
+    ui: &mut egui::Ui,
+    fill: egui::Color32,
+    border: egui::Color32,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new(title).size(13.0).strong().color(border));
+            ui.add_space(8.0);
+            body(ui);
+        });
+}
+
+fn row_divider(ui: &mut egui::Ui) {
+    ui.add_space(6.0);
+    let rect = ui.available_rect_before_wrap();
+    ui.painter()
+        .hline(rect.x_range(), rect.min.y, egui::Stroke::new(1.0_f32, DIVIDER));
+    ui.add_space(7.0);
+}
+
+fn info_row(ui: &mut egui::Ui, key: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            egui::vec2(160.0, 22.0),
+            egui::Label::new(egui::RichText::new(key).size(12.5).color(TXT_SECONDARY)),
+        );
+        add(ui);
     });
-    let size = egui::vec2(galley.rect.width() + 16.0, 18.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if active {
-        ui.painter().rect_filled(rect, 4.0, PRIMARY);
+}
+
+fn form_row(ui: &mut egui::Ui, key: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            egui::vec2(160.0, 26.0),
+            egui::Label::new(egui::RichText::new(key).size(12.5).color(TXT_SECONDARY)),
+        );
+        add(ui);
+    });
+}
+
+fn status_dot_row(ui: &mut egui::Ui, name: &str, status: &LinkStatus) {
+    let color = status_color(status);
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 3.5, color);
+        ui.label(egui::RichText::new(name).size(11.5).color(TXT_SECONDARY));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(status.label()).monospace().size(10.5).color(color));
+        });
+    });
+}
+
+fn status_color(status: &LinkStatus) -> egui::Color32 {
+    match status {
+        LinkStatus::Connected => OK,
+        LinkStatus::Connecting | LinkStatus::Unauthenticated => WARN,
+        LinkStatus::Disconnected => MUTED,
+        LinkStatus::Error(_) => DANGER,
     }
-    ui.painter().galley(
-        rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
-        galley,
-        color,
+}
+
+fn status_pill(ui: &mut egui::Ui, status: &LinkStatus) {
+    let (fg, bg) = match status {
+        LinkStatus::Connected => (OK, OK_SOFT),
+        LinkStatus::Connecting | LinkStatus::Unauthenticated => (WARN, WARN_SOFT),
+        LinkStatus::Disconnected => (MUTED, ELEVATED),
+        LinkStatus::Error(_) => (DANGER, DANGER_SOFT),
+    };
+    badge(ui, status.label(), fg, bg);
+}
+
+fn badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, bg: egui::Color32) {
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, fg.gamma_multiply(0.45)))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(9, 2))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).monospace().size(10.5).strong().color(fg));
+        });
+}
+
+fn action_btn(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
+    let btn = egui::Button::new(
+        egui::RichText::new(text)
+            .size(12.0)
+            .strong()
+            .color(if primary { PRIMARY } else { TXT }),
+    )
+    .fill(if primary { PRIMARY_SOFT } else { ELEVATED })
+    .stroke(egui::Stroke::new(
+        1.0_f32,
+        if primary { PRIMARY_BORDER } else { BORDER_STRONG },
+    ))
+    .corner_radius(6.0);
+    ui.add(btn).clicked()
+}
+
+fn keycap_hint(ui: &mut egui::Ui, key: &str, label: &str) {
+    ui.horizontal(|ui| {
+        egui::Frame::new()
+            .fill(SURFACE_WELL)
+            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(key).monospace().size(10.5).color(TXT));
+            });
+        ui.label(egui::RichText::new(label).size(11.5).color(MUTED));
+    });
+}
+
+fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, password: bool) {
+    egui::Frame::new()
+        .fill(SURFACE_WELL)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(9, 5))
+        .show(ui, |ui| {
+            ui.add_sized(
+                egui::vec2(width, 18.0),
+                egui::TextEdit::singleline(val)
+                    .frame(false)
+                    .font(egui::FontId::monospace(12.0))
+                    .text_color(TXT)
+                    .password(password)
+                    .hint_text(egui::RichText::new(hint).color(MUTED)),
+            );
+        });
+}
+
+fn toggle_switch(ui: &mut egui::Ui, _id: impl std::hash::Hash, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 20.0), egui::Sense::click());
+    let mut state = on;
+    if resp.clicked() {
+        state = !state;
+    }
+    let p = ui.painter();
+    let track = if state { PRIMARY } else { TOGGLE_OFF };
+    p.rect(
+        rect,
+        10.0,
+        track,
+        egui::Stroke::new(1.0_f32, if state { PRIMARY } else { BORDER_STRONG }),
+        egui::StrokeKind::Inside,
     );
-    if resp.clicked() && !active {
+    let r = 7.0;
+    let cx = if state {
+        rect.max.x - 10.0
+    } else {
+        rect.min.x + 10.0
+    };
+    p.circle_filled(
+        egui::pos2(cx, rect.center().y),
+        r,
+        if state { KNOB_ON } else { KNOB_OFF },
+    );
+    state
+}
+
+fn toggle_chip(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
+    let resp = ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .monospace()
+                .size(11.5)
+                .color(if on { PRIMARY } else { MUTED }),
+        )
+        .fill(if on { PRIMARY_SOFT } else { SURFACE_WELL })
+        .stroke(egui::Stroke::new(1.0_f32, if on { PRIMARY_BORDER } else { BORDER }))
+        .corner_radius(12.0),
+    );
+    if resp.clicked() { !on } else { on }
+}
+
+fn lang_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18n::Locale) {
+    let active = i18n::locale() == locale;
+    if action_btn(ui, label, active) && !active {
         let g = app.store.lock().unwrap();
         let mut general = settings::get_general(&g).unwrap_or_default();
         general.lang = if locale == i18n::Locale::It { "it" } else { "en" }.to_string();
         let _ = settings::set_general(&g, &general);
         drop(g);
         i18n::set_locale(locale);
+        app.refresh_tray_locale();
         ui.ctx().request_repaint();
     }
 }
 
-fn tab_button(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, tab: UiTab, w: f32) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
-    let active = app.ui.tab == tab;
-    let color = if active { PRIMARY } else { MUTED };
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(label.to_string(), egui::FontId::proportional(11.0), color)
-    });
-    ui.painter().galley(
-        rect.center() - egui::vec2(galley.rect.width() / 2.0, galley.rect.height() / 2.0),
-        galley,
-        color,
-    );
-    if active {
-        ui.painter()
-            .hline(rect.x_range(), rect.max.y - 1.0, egui::Stroke::new(2.0_f32, PRIMARY));
+fn mode_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, compact: bool) {
+    let active = app.ui.overlay_compact == compact;
+    if action_btn(ui, label, active) && !active {
+        app.ui.overlay_compact = compact;
+        app.overlay.compact = compact;
+        persist_overlay(app);
     }
-    if resp.clicked() {
-        app.ui.tab = tab;
-    }
-}
-
-/// A `Ctrl+F12`-style key chip followed by its action label.
-fn kbd_hint(ui: &mut egui::Ui, key: &str, label: &str) {
-    ui.horizontal(|ui| {
-        let chip = egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0_f32, DIM))
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::symmetric(5, 0));
-        chip.show(ui, |ui| {
-            ui.label(egui::RichText::new(key).monospace().size(9.0).color(MUTED));
-        });
-        ui.label(egui::RichText::new(format!(" {label}")).size(10.0).color(MUTED));
-    });
 }
 
 // ---------------------------------------------------------------------------
-// Shared card / row / pill / toggle primitives
+// Actions / persistence
 // ---------------------------------------------------------------------------
 
-/// A rounded card with a teal uppercase header and an optional right-aligned
-/// tag (e.g. DEBUG / TBD).
-fn card(
-    ui: &mut egui::Ui,
-    app: &mut OrbHudApp,
-    title: &str,
-    tag: Option<(&str, egui::Color32)>,
-    body: impl FnOnce(&mut egui::Ui, &mut OrbHudApp),
-) {
-    let frame = egui::Frame::new()
-        .fill(CARD)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .outer_margin(egui::Margin::symmetric(12, 5));
-    frame.show(ui, |ui| {
-        // Stretch the card to the full available width so every card is the
-        // same width. egui frames otherwise shrink to their content, which is
-        // why the cards used to come out different widths.
-        ui.set_min_width(ui.max_rect().width());
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(title.to_uppercase())
-                    .color(PRIMARY)
-                    .size(10.0)
-                    .strong(),
-            );
-            if let Some((tag, color)) = tag {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(tag).color(color).size(10.0));
-                });
-            }
-        });
-        ui.add_space(6.0);
-        body(ui, app);
-    });
-}
-
-/// An inner subsection: optional thin top rule, a muted uppercase title and
-/// the body. `first` suppresses the rule for the first subsection.
-fn subsection(
-    ui: &mut egui::Ui,
-    app: &mut OrbHudApp,
-    first: bool,
-    title: &str,
-    body: impl FnOnce(&mut egui::Ui, &mut OrbHudApp),
-) {
-    if !first {
-        ui.add_space(8.0);
-        // Span the rule across the full width of the card (the whole content
-        // area), not just the width of the content above it.
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.cursor().min.y,
-            egui::Stroke::new(1.0_f32, BORDER_SOFT),
-        );
-        ui.add_space(8.0);
-    }
-    if !title.is_empty() {
-        ui.label(
-            egui::RichText::new(title.to_uppercase())
-                .color(MUTED)
-                .size(10.0),
-        );
-        ui.add_space(6.0);
-    }
-    body(ui, app);
-}
-
-/// A key/value row: a fixed 120px muted key followed by the value widget.
-fn kv_row(ui: &mut egui::Ui, key: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            egui::vec2(120.0, ui.text_style_height(&egui::TextStyle::Body)),
-            egui::Label::new(egui::RichText::new(key).color(MUTED).size(11.0)),
-        );
-        add(ui);
-    });
-}
-
-/// A small rounded status pill with a colored border and label.
-fn pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    let galley = ui.fonts(|f| {
-        f.layout_no_wrap(text.to_string(), egui::FontId::proportional(9.0), color)
-    });
-    let size = egui::vec2(galley.rect.width() + 14.0, galley.rect.height() + 4.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().rect_stroke(
-        rect,
-        rect.height() / 2.0,
-        egui::Stroke::new(1.0_f32, color),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().galley(
-        rect.min + egui::vec2(7.0, (rect.height() - galley.rect.height()) / 2.0),
-        galley,
-        color,
-    );
-}
-
-/// Map a link status to a colored pill. The text comes from
-/// [`LinkStatus::label`] so both surfaces share one translated copy.
-fn status_pill(ui: &mut egui::Ui, status: &LinkStatus) {
-    let color = match status {
-        LinkStatus::Connected => OK,
-        LinkStatus::Connecting => WARN,
-        LinkStatus::Disconnected => MUTED,
-        LinkStatus::Unauthenticated => WARN,
-        LinkStatus::Error(_) => DANGER,
-    };
-    pill(ui, status.label(), color);
-}
-
-/// A pill-style toggle switch (34x18). Returns the new state.
-fn toggle_switch(ui: &mut egui::Ui, id: impl std::hash::Hash, on: bool) -> bool {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(34.0, 18.0), egui::Sense::click());
-    let mut on = on;
-    if resp.clicked() {
-        on = !on;
-    }
-    let _ = id; // id is implicit via allocate_exact_size's auto-id
-    let p = ui.painter();
-    let track = if on { PRIMARY } else { TOGGLE_OFF };
-    p.rect(
-        rect,
-        rect.height() / 2.0,
-        track,
-        egui::Stroke::new(1.0_f32, BORDER),
-        egui::StrokeKind::Inside,
-    );
-    let knob_d = 12.0;
-    let knob_x = if on {
-        rect.max.x - 2.0 - knob_d
-    } else {
-        rect.min.x + 2.0
-    };
-    let knob = egui::Rect::from_min_size(
-        egui::pos2(knob_x, rect.min.y + (rect.height() - knob_d) / 2.0),
-        egui::vec2(knob_d, knob_d),
-    );
-    p.circle_filled(knob.center(), knob_d / 2.0, if on { KNOB_ON } else { MUTED });
-    on
-}
-
-/// A bordered button: primary = teal border + teal text on card bg.
-fn btn(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
-    let mut b = egui::Button::new(
-        egui::RichText::new(text)
-            .size(10.5)
-            .color(if primary { PRIMARY } else { TXT }),
-    )
-    .corner_radius(6.0)
-    .frame(true);
-    if primary {
-        b = b.fill(CARD).stroke(egui::Stroke::new(1.0_f32, PRIMARY));
-    } else {
-        b = b
-            .fill(egui::Color32::TRANSPARENT)
-            .stroke(egui::Stroke::new(1.0_f32, ACCENT_DIM));
-    }
-    ui.add(b).clicked()
-}
-
-/// A monospace single-line password edit styled to the palette (masks input).
-fn password_edit(ui: &mut egui::Ui, s: &mut String, width: f32, hint: &str) {
-    let frame = egui::Frame::new()
-        .fill(INPUT_BG)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 3));
-    frame.show(ui, |ui| {
-        ui.add_sized(
-            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 6.0),
-            egui::TextEdit::singleline(s)
-                .frame(false)
-                .font(egui::FontId::monospace(11.0))
-                .text_color(TXT)
-                .password(true)
-                .hint_text(hint),
-        );
-    });
-}
-
-/// A read-only field styled like an input but not editable — used to display a
-/// hotkey binding or a server-authored value such as the callsign.
-fn read_only_field(ui: &mut egui::Ui, text: &str, width: f32, color: egui::Color32) {
-    let frame = egui::Frame::new()
-        .fill(INPUT_BG)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(8, 3));
-    frame.show(ui, |ui| {
-        ui.add_sized(
-            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 6.0),
-            egui::Label::new(egui::RichText::new(text).monospace().size(11.0).color(color)),
-        );
-    });
-}
-
-// ---------------------------------------------------------------------------
-// STATUS tab
-// ---------------------------------------------------------------------------
-
-fn status_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let (sc_status, relay_status, pending) = {
-        let g = app.hud_state.lock().unwrap();
-        (
-            g.sc_status.clone(),
-            g.relay_status.clone(),
-            g.pending_profile.clone(),
-        )
-    };
-    let (pos_hz, status_hz) = {
-        // S8: rates come from the live server profile, not the store mirror.
-        let p = app.profile.read().unwrap();
-        (p.position_hz, p.status_hz)
-    };
-
-    // S9 consent card: shown on the Client UI while a pushed profile awaits a
-    // decision and the SC link is down (the overlay takes the prompt when the
-    // link is up). First in the tab so it is impossible to miss.
-    if sc_status != LinkStatus::Connected
-        && let Some(pending) = pending
-    {
-        card(ui, app, t("client.card_consent"), None, |ui, app| {
-            ui.label(
-                egui::RichText::new(t_fmt("consent.title", &[&pending.revision.to_string()]))
-                    .color(WARN)
-                    .size(11.0),
-            );
-            let active = app.profile.read().unwrap().clone();
-            let diff = crate::state::profile_diff(&active, &pending);
-            if !diff.is_empty() {
-                ui.label(egui::RichText::new(diff).color(TXT).size(10.5));
-            }
-            ui.horizontal(|ui| {
-                if btn(ui, t("consent.approve"), true) {
-                    app.send_profile_decision(true);
-                }
-                if btn(ui, t("consent.deny"), false) {
-                    app.send_profile_decision(false);
-                }
-            });
-        });
-    }
-
-    // Connection
-    card(ui, app, t("client.card_connection"), Some((t("client.tag_debug"), DIM)), |ui, _app| {
-        subsection(ui, _app, true, "", |ui, _app| {
-            kv_row(ui, t("client.kv_sc_grpc"), |ui| status_pill(ui, &sc_status));
-            kv_row(ui, t("client.kv_relay_tls"), |ui| status_pill(ui, &relay_status));
-            kv_row(ui, t("client.kv_rtt"), |ui| {
-                ui.label(egui::RichText::new("—").monospace().color(DIM).size(11.0));
-            });
-        });
-    });
-
-    // Client service
-    card(ui, app, t("client.card_client_service"), Some((t("client.tag_debug"), DIM)), |ui, _app| {
-        subsection(ui, _app, true, "", |ui, _app| {
-            kv_row(ui, t("client.kv_fetcher"), |ui| match sc_status {
-                LinkStatus::Connected => pill(ui, t("client.pill_ok"), OK),
-                _ => pill(ui, t("client.pill_off"), MUTED),
-            });
-            kv_row(ui, t("client.kv_throttler"), |ui| {
-                ui.label(
-                    egui::RichText::new(t_fmt(
-                        "client.rates",
-                        &[&pos_hz.to_string(), &status_hz.to_string()],
-                    ))
-                    .monospace()
-                    .color(TXT)
-                    .size(11.0),
-                );
-            });
-            kv_row(ui, t("client.kv_store"), |ui| pill(ui, t("client.pill_ok"), OK));
-        });
-    });
-
-    // Fleet
-    card(ui, app, t("client.card_fleet"), Some((t("client.tag_tbd"), DIM)), |ui, _app| {
-        ui.label(
-            egui::RichText::new(t("client.fleet_hint"))
-                .color(DIM)
-                .size(10.5),
-        );
-    });
-}
-
-// ---------------------------------------------------------------------------
-// SETTINGS tab
-// ---------------------------------------------------------------------------
-
-fn settings_tab(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let logged_in = {
-        let g = app.store.lock().unwrap();
-        g.has_secret(SECRET_RELAY_TOKEN)
-    };
-    let (rev, pos_hz, status_hz) = {
-        let g = app.store.lock().unwrap();
-        let t = settings::get_telemetry(&g).unwrap_or_default();
-        (t.profile_rev, t.position_hz, t.status_hz)
-    };
-
-    // Account & session
-    card(ui, app, t("client.card_account"), None, |ui, app| {
-        subsection(ui, app, true, t("client.sub_session"), |ui, app| {
-            kv_row(ui, t("client.kv_relay_token"), |ui| {
-                password_edit(ui, &mut app.ui.token, 220.0, t("client.hint_token"));
-            });
-            kv_row(ui, t("client.kv_callsign"), |ui| {
-                // Callsign is server-authored (S8): display the live profile
-                // value read-only instead of a free-text edit.
-                let callsign = app.profile.read().unwrap().callsign.clone();
-                read_only_field(ui, &callsign, 140.0, TXT);
-            });
-            kv_row(ui, t("client.kv_language"), |ui| {
-                lang_button(ui, app, "EN", i18n::Locale::En);
-                lang_button(ui, app, "IT", i18n::Locale::It);
-            });
-            ui.horizontal(|ui| {
-                if btn(ui, t("client.save"), true) {
-                    save_account(app);
-                }
-                if btn(ui, t("client.log_out"), false) {
-                    log_out(app);
-                }
-                if logged_in {
-                    pill(ui, t("client.pill_token_stored"), OK);
-                } else {
-                    pill(ui, t("client.pill_no_token"), MUTED);
-                }
-            });
-            // Notice area: inline save/logout feedback, then any relay auth
-            // failure so a wrong token is never a silent "ERR" pill.
-            if let Some(msg) = app.ui.account_notice.clone() {
-                ui.label(egui::RichText::new(msg).size(10.0).color(MUTED));
-            }
-            let relay_status = app.hud_state.lock().unwrap().relay_status.clone();
-            match relay_status {
-                LinkStatus::Unauthenticated => {
-                    ui.label(
-                        egui::RichText::new(t("client.relay_rejected"))
-                            .size(10.0)
-                            .color(DANGER),
-                    );
-                }
-                LinkStatus::Error(msg) => {
-                    ui.label(
-                        egui::RichText::new(t_fmt("client.relay_error", &[&msg]))
-                            .size(10.0)
-                            .color(DANGER),
-                    );
-                }
-                _ => {}
-            }
-        });
-    });
-
-    // Hotkeys & input
-    card(ui, app, t("client.card_hotkeys"), None, |ui, app| {
-        subsection(ui, app, true, t("client.sub_bindings"), |ui, app| {
-            poll_hotkey_capture(ui, app);
-            let labels = [
-                (t("hotkey.toggle_hud"), 0),
-                (t("hotkey.toggle_interact"), 1),
-                (t("hotkey.call_for_help"), 2),
-                (t("hotkey.ack_alert"), 3),
-                (t("hotkey.settings"), 4),
-            ];
-            for (label, idx) in labels {
-                kv_row(ui, label, |ui| {
-                    let capturing = app.ui.capture == Some(idx);
-                    if capturing {
-                        read_only_field(ui, t("client.press_key"), 140.0, PRIMARY);
-                    } else {
-                        read_only_field(ui, &app.ui.hotkeys[idx], 140.0, TXT);
-                    }
-                    if btn(ui, t("client.record"), false) {
-                        // Toggle this row's capture; only one row captures at a time.
-                        set_capture(app, if capturing { None } else { Some(idx) });
-                    }
-                });
-            }
-
-            if let Some(err) = app.ui.hotkey_error.clone() {
-                ui.label(egui::RichText::new(err).size(10.5).color(DANGER));
-            } else if app.ui.hotkey_saved {
-                ui.label(egui::RichText::new(t("client.saved")).size(10.5).color(OK));
-            }
-
-            ui.horizontal(|ui| {
-                if btn(ui, t("client.save"), false) {
-                    save_hotkeys(app);
-                }
-                if btn(ui, t("client.reset_defaults"), false) {
-                    let d = HotkeyGroup::defaults();
-                    app.ui.hotkeys = [
-                        d.toggle_hud,
-                        d.toggle_interact,
-                        d.call_for_help,
-                        d.ack_alert,
-                        d.toggle_settings,
-                    ];
-                    app.ui.hotkey_error = None;
-                    app.ui.hotkey_saved = false;
-                    let _ = save_hotkeys(app);
-                }
-            });
-        });
-    });
-
-    // Telemetry & profile
-    card(ui, app, t("client.card_telemetry"), None, |ui, app| {
-        subsection(ui, app, true, t("client.sub_profile"), |ui, _app| {
-            kv_row(ui, t("client.kv_source"), |ui| {
-                ui.label(
-                    egui::RichText::new(t_fmt("client.source_rev", &[&rev.to_string()]))
-                        .color(MUTED)
-                        .size(11.0),
-                );
-            });
-            kv_row(ui, t("client.kv_rates"), |ui| {
-                ui.label(
-                    egui::RichText::new(t_fmt(
-                        "client.rates",
-                        &[&pos_hz.to_string(), &status_hz.to_string()],
-                    ))
-                    .monospace()
-                    .color(TXT)
-                    .size(11.0),
-                );
-                ui.label(
-                    egui::RichText::new(t("client.read_only"))
-                        .color(DIM)
-                        .size(10.0),
-                );
-            });
-        });
-        subsection(ui, app, false, t("client.sub_blacklist"), |ui, app| {
-            let mut changed = false;
-            ui.horizontal_wrapped(|ui| {
-                for field in BLACKLIST_FIELDS {
-                    let on = !app.ui.disabled_fields.iter().any(|f| f == field);
-                    let new_on = toggle_switch(ui, ("field", *field), on);
-                    ui.label(egui::RichText::new(*field).color(MUTED).size(10.5));
-                    if new_on != on {
-                        set_flag(&mut app.ui.disabled_fields, field, !new_on);
-                        changed = true;
-                    }
-                    ui.add_space(8.0);
-                }
-                for cat in BLACKLIST_CATEGORIES {
-                    let on = !app.ui.disabled_categories.iter().any(|c| c == cat);
-                    let new_on = toggle_switch(ui, ("cat", *cat), on);
-                    ui.label(egui::RichText::new(*cat).color(MUTED).size(10.5));
-                    if new_on != on {
-                        set_flag(&mut app.ui.disabled_categories, cat, !new_on);
-                        changed = true;
-                    }
-                    ui.add_space(8.0);
-                }
-            });
-            ui.label(
-                egui::RichText::new(t("client.blacklist_hint"))
-                    .color(DIM)
-                    .size(10.0),
-            );
-            if changed {
-                let g = app.store.lock().unwrap();
-                let mut t = settings::get_telemetry(&g).unwrap_or_default();
-                t.disabled_fields = app.ui.disabled_fields.clone();
-                t.disabled_categories = app.ui.disabled_categories.clone();
-                let _ = settings::set_telemetry(&g, &t);
-            }
-        });
-    });
-
-    // Overlay & display
-    card(ui, app, t("client.card_overlay"), None, |ui, app| {
-        subsection(ui, app, true, t("client.sub_geometry"), |ui, app| {
-            ui.horizontal(|ui| {
-                let resizable = app.ui.overlay_resizable;
-                let new = toggle_switch(ui, "resizable", resizable);
-                if new != resizable {
-                    app.ui.overlay_resizable = new;
-                    persist_overlay(app);
-                }
-                ui.label(egui::RichText::new(t("client.resizable")).color(MUTED).size(10.5));
-                ui.label(
-                    egui::RichText::new(t("client.geometry_hint"))
-                        .color(DIM)
-                        .size(10.0),
-                );
-            });
-        });
-        subsection(ui, app, false, t("client.sub_debug"), |ui, app| {
-            ui.horizontal(|ui| {
-                let debug = app.ui.overlay_debug;
-                let new = toggle_switch(ui, "debug", debug);
-                if new != debug {
-                    app.ui.overlay_debug = new;
-                    persist_overlay(app);
-                }
-                ui.label(
-                    egui::RichText::new(t("client.debug_hint"))
-                        .color(MUTED)
-                        .size(10.5),
-                );
-            });
-        });
-    });
-}
-
-/// Save the pasted relay token + callsign: encrypt the token into the store,
-/// persist the callsign, update the live config, and push the new bearer to the
-/// relay loop so it reconnects with it.
-fn save_account(app: &mut OrbHudApp) {
+fn save_connection(app: &mut OrbHudApp) {
     let token = app.ui.token.trim().to_string();
     if token.is_empty() {
-        app.ui.account_notice = Some(t("client.notice_token_empty").into());
+        app.ui.connection_notice = Some((t("client.notice_token_empty").into(), false));
         return;
     }
-    let callsign = app.ui.callsign.trim().to_string();
-
     {
         let g = app.store.lock().unwrap();
         let _ = g.secret_set(SECRET_RELAY_TOKEN, token.as_bytes());
         let mut general = settings::get_general(&g).unwrap_or_default();
-        general.callsign = callsign.clone();
+        general.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
         let _ = settings::set_general(&g, &general);
     }
     app.config.auth_token = token.clone();
-    app.config.callsign = callsign.clone();
-    app.ui.callsign = callsign;
+    app.config.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
+    app.ui.token.clear();
     let _ = app.relay_token_tx.send(token);
-    app.ui.account_notice = Some(t("client.notice_saved").into());
+    app.ui.connection_notice = Some((t("client.notice_saved").into(), true));
 }
 
-/// Drop the stored relay token and clear the live bearer; the relay loop
-/// reconnects without an authorization header.
+fn save_endpoints(app: &mut OrbHudApp) {
+    let sc = app.ui.sc_grpc_addr.trim().to_string();
+    let srv = app.ui.server_grpc_addr.trim().to_string();
+    {
+        let g = app.store.lock().unwrap();
+        let mut general = settings::get_general(&g).unwrap_or_default();
+        general.sc_grpc_addr = sc.clone();
+        general.server_grpc_addr = srv.clone();
+        general.mock_sc = app.ui.mock_sc;
+        let _ = settings::set_general(&g, &general);
+    }
+    app.config.sc_grpc_addr = sc;
+    app.config.server_grpc_addr = srv;
+    app.config.mock_sc = app.ui.mock_sc;
+    app.ui.connection_notice = Some((t("client.notice_endpoints_saved").into(), true));
+}
+
 fn log_out(app: &mut OrbHudApp) {
     let g = app.store.lock().unwrap();
     let _ = g.secret_delete(SECRET_RELAY_TOKEN);
     drop(g);
     app.config.auth_token.clear();
+    app.ui.token.clear();
     let _ = app.relay_token_tx.send(String::new());
-    app.ui.account_notice = Some(t("client.notice_logged_out").into());
+    app.ui.connection_notice = Some((t("client.notice_logged_out").into(), true));
 }
 
 fn save_hotkeys(app: &mut OrbHudApp) -> bool {
@@ -894,14 +1195,7 @@ fn save_hotkeys(app: &mut OrbHudApp) -> bool {
     }
 }
 
-/// Map a pressed egui key to the portable binding syntax accepted by
-/// [`crate::hotkeys::parse_hotkey`]: `F1`–`F12`, `A`–`Z`, `0`–`9`.
-///
-/// Returns `None` for keys that can't be bound (arrows, punctuation, …) so the
-/// caller can ignore them and stay in capture mode.
 fn egui_key_to_binding(key: egui::Key) -> Option<String> {
-    // `Key::name()` yields "A".."Z", "0".."9" and "F1".."F35"; everything else
-    // is a multi-char name or a single non-alphanumeric symbol.
     let name = key.name();
     let single_alnum =
         name.chars().count() == 1 && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
@@ -916,7 +1210,6 @@ fn egui_key_to_binding(key: egui::Key) -> Option<String> {
     }
 }
 
-/// Build a binding string like `CTRL+SHIFT+F12` from held modifiers + key.
 fn format_combo(modifiers: &egui::Modifiers, key: &str) -> String {
     let mut s = String::new();
     if modifiers.ctrl {
@@ -932,22 +1225,15 @@ fn format_combo(modifiers: &egui::Modifiers, key: &str) -> String {
     s
 }
 
-/// Enter/leave capture mode for binding row `idx` (None = not capturing) and
-/// mute/unmute the global hotkey listener so the captured press isn't swallowed.
 fn set_capture(app: &mut OrbHudApp, idx: Option<usize>) {
     app.ui.capture = idx;
     app.hotkeys.set_muted(idx.is_some());
 }
 
-/// If a binding is in capture mode, consume the next key press and store it as
-/// that row's new binding. Esc (or clicking Record again) cancels. Modifier
-/// keys never emit `Event::Key` in egui, so the first press event is the real
-/// key; its `modifiers` carry the held CTRL/ALT/SHIFT.
 fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
     let Some(idx) = app.ui.capture else {
         return;
     };
-    // Keep repainting while capturing so the UI stays live without mouse input.
     ui.ctx().request_repaint();
 
     let press = ui.input(|i| {
@@ -974,11 +1260,20 @@ fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
         app.ui.hotkeys[idx] = combo.clone();
         set_capture(app, None);
         app.ui.hotkey_saved = false;
-        let actions = [HotkeyAction::ToggleHud, HotkeyAction::ToggleInteract,
-                       HotkeyAction::CallForHelp, HotkeyAction::AckAlert, HotkeyAction::ToggleSettings];
-        let bindings = [(actions[0], app.ui.hotkeys[0].as_str()), (actions[1], app.ui.hotkeys[1].as_str()),
-                        (actions[2], app.ui.hotkeys[2].as_str()), (actions[3], app.ui.hotkeys[3].as_str()),
-                        (actions[4], app.ui.hotkeys[4].as_str())];
+        let actions = [
+            HotkeyAction::ToggleHud,
+            HotkeyAction::ToggleInteract,
+            HotkeyAction::CallForHelp,
+            HotkeyAction::AckAlert,
+            HotkeyAction::ToggleSettings,
+        ];
+        let bindings = [
+            (actions[0], app.ui.hotkeys[0].as_str()),
+            (actions[1], app.ui.hotkeys[1].as_str()),
+            (actions[2], app.ui.hotkeys[2].as_str()),
+            (actions[3], app.ui.hotkeys[3].as_str()),
+            (actions[4], app.ui.hotkeys[4].as_str()),
+        ];
         app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx).map(|other| {
             t_fmt("hotkey.conflict", &[&combo, other.label(), actions[idx].label()])
         });
@@ -1000,10 +1295,12 @@ fn persist_overlay(app: &mut OrbHudApp) {
     let mut o = settings::get_overlay(&guard).unwrap_or_default();
     o.resizable = app.ui.overlay_resizable;
     o.debug_line = app.ui.overlay_debug;
-    o.x = app.ui.overlay_x;
-    o.y = app.ui.overlay_y;
-    o.w = app.ui.overlay_w.max(1);
-    o.h = app.ui.overlay_h.max(1);
+    o.opacity = app.ui.overlay_opacity.clamp(0.35, 1.0);
+    o.compact = app.ui.overlay_compact;
+    o.x = app.overlay.x;
+    o.y = app.overlay.y;
+    o.w = app.overlay.w.max(OVERLAY_MIN_W);
+    o.h = app.overlay.h.max(OVERLAY_MIN_H);
     let _ = settings::set_overlay(&guard, &o);
 }
 
@@ -1041,7 +1338,7 @@ mod tests {
 
     #[test]
     fn key_mapping_rejects_unbindable_keys() {
-        assert_eq!(egui_key_to_binding(egui::Key::F13), None); // beyond F12
+        assert_eq!(egui_key_to_binding(egui::Key::F13), None);
         assert_eq!(egui_key_to_binding(egui::Key::ArrowUp), None);
         assert_eq!(egui_key_to_binding(egui::Key::Space), None);
         assert_eq!(egui_key_to_binding(egui::Key::Enter), None);

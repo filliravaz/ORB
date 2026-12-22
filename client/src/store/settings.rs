@@ -441,15 +441,30 @@ impl GeneralGroup {
     }
 }
 
+/// Minimum persisted overlay panel opacity.
+pub const OVERLAY_OPACITY_MIN: f32 = 0.35;
+
 /// Overlay window options, persisted as the `overlay` group.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OverlayGroup {
     pub resizable: bool,
     pub x: i32,
     pub y: i32,
     pub w: u32,
     pub h: u32,
+    /// Height used automatically when the overlay is unlocked (interactive).
+    pub interact_h: u32,
     pub debug_line: bool,
+    /// Panel background opacity in `0.35..=1.0`.
+    pub opacity: f32,
+    /// Compact single-strip HUD mode.
+    pub compact: bool,
+}
+
+impl Default for OverlayGroup {
+    fn default() -> Self {
+        Self::defaults()
+    }
 }
 
 impl OverlayGroup {
@@ -458,9 +473,12 @@ impl OverlayGroup {
             resizable: true,
             x: 24,
             y: 24,
-            w: 380,
-            h: 260,
+            w: 392,
+            h: 170,
+            interact_h: 300,
             debug_line: false,
+            opacity: 0.90,
+            compact: false,
         }
     }
 
@@ -471,7 +489,10 @@ impl OverlayGroup {
             ("y".into(), Json::Int(self.y as i64)),
             ("w".into(), Json::Int(self.w as i64)),
             ("h".into(), Json::Int(self.h as i64)),
+            ("interact_h".into(), Json::Int(self.interact_h as i64)),
             ("debug_line".into(), Json::Bool(self.debug_line)),
+            ("opacity".into(), Json::Float(self.opacity.clamp(OVERLAY_OPACITY_MIN, 1.0) as f64)),
+            ("compact".into(), Json::Bool(self.compact)),
         ])
     }
 
@@ -480,9 +501,12 @@ impl OverlayGroup {
             resizable: v.bool_or("resizable", true),
             x: v.i64_or("x", 24) as i32,
             y: v.i64_or("y", 24) as i32,
-            w: v.i64_or("w", 380).max(1) as u32,
-            h: v.i64_or("h", 260).max(1) as u32,
+            w: v.i64_or("w", 392).max(1) as u32,
+            h: v.i64_or("h", 170).max(1) as u32,
+            interact_h: v.i64_or("interact_h", 300).max(220) as u32,
             debug_line: v.bool_or("debug_line", false),
+            opacity: (v.f64_or("opacity", 0.90) as f32).clamp(OVERLAY_OPACITY_MIN, 1.0),
+            compact: v.bool_or("compact", false),
         }
     }
 }
@@ -673,7 +697,10 @@ mod tests {
             y: 900,
             w: 640,
             h: 480,
+            interact_h: 520,
             debug_line: true,
+            opacity: 0.75,
+            compact: true,
         };
         set_overlay(&s, &g).unwrap();
         assert_eq!(get_overlay(&s).unwrap(), g);

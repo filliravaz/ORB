@@ -78,6 +78,7 @@ pub struct HudState {
     pub online_pilots: u32,
     pub interactive: bool,
     pub visible: bool,
+    #[allow(dead_code)]
     pub surface: AppSurface,
     pub telemetry: TelemetryView,
     pub alerts: VecDeque<AlertItem>,

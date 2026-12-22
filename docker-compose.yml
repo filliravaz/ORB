@@ -1,0 +1,67 @@
+# Starts the web dashboard and the server from the published GHCR images.
+#   docker compose up
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-orb}
+      POSTGRES_USER: ${POSTGRES_USER:-orb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orb_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - orb_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orb} -d ${POSTGRES_DB:-orb}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    image: ghcr.io/filliravaz/orb-server:${ORB_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # web/nginx.conf proxies gRPC to "orb-server", so keep that name resolvable.
+    networks:
+      default:
+        aliases:
+          - orb-server
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:-orb_dev_password}"
+      Server__HttpPort: "${Server__HttpPort:-8080}"
+      Server__GrpcPort: "${Server__GrpcPort:-5001}"
+      Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
+      # Set to true when web/nginx.conf proxies plaintext h2c gRPC to this container.
+      Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-false}"
+      Recording__StoragePath: "/app/recordings"
+      Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost}"
+      Auth__Discord__Enabled: "${Auth__Discord__Enabled:-true}"
+      Auth__Discord__ClientId: "${Auth__Discord__ClientId:-}"
+      Auth__Discord__ClientSecret: "${Auth__Discord__ClientSecret:-}"
+      Auth__Discord__RedirectUri: "${Auth__Discord__RedirectUri:-http://localhost:8080/api/auth/callback/discord}"
+    ports:
+      - "8080:8080"
+      - "5001:5001"
+    volumes:
+      - orb_recordings:/app/recordings
+
+  web:
+    image: ghcr.io/filliravaz/orb-web:${ORB_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      MAP_ASSETS_URL: ${MAP_ASSETS_URL:-/map-assets}
+      ORB_HTTP_PORT: "${Server__HttpPort:-8080}"
+      ORB_GRPC_PORT: "${Server__GrpcPort:-5001}"
+    ports:
+      - "80:80"
+
+volumes:
+  orb_pgdata:
+  orb_recordings:

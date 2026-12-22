@@ -173,6 +173,21 @@ app.UseWebSockets(new WebSocketOptions
 app.UseAuthentication();
 app.UseAuthorization();
 
+// Public runtime config (non-sensitive)
+app.MapGet("/api/config", (Microsoft.Extensions.Options.IOptions<ServerOptions> options, IHostEnvironment env) =>
+{
+    var server = options.Value;
+    var hasCert = !string.IsNullOrWhiteSpace(server.TlsCertificatePath)
+        && File.Exists(server.TlsCertificatePath);
+    var grpcTls = hasCert || (env.IsDevelopment() && server.UseDevCertificateForGrpc);
+    return Results.Ok(new
+    {
+        publicGrpcAddress = ServerOptions.NormalizePublicGrpcAddress(server.PublicGrpcAddress),
+        grpcPort = server.GrpcPort,
+        grpcTls
+    });
+});
+
 // Health check
 app.MapGet("/health", (FleetStateStore state, TelemetryRecorderService recorder) => Results.Ok(new
 {
