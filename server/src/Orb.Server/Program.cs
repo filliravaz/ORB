@@ -18,6 +18,7 @@ var serverOptions = builder.Configuration.GetSection(ServerOptions.SectionName).
 builder.Services.Configure<ServerOptions>(builder.Configuration.GetSection(ServerOptions.SectionName));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
 builder.Services.Configure<RecordingOptions>(builder.Configuration.GetSection(RecordingOptions.SectionName));
+builder.Services.Configure<LegalOptions>(builder.Configuration.GetSection(LegalOptions.SectionName));
 
 // Configure Kestrel: HTTP/1.1+2 for REST & WebSockets, dedicated HTTP/2 + TLS port for gRPC
 builder.WebHost.ConfigureKestrel((context, kestrel) =>
@@ -61,6 +62,7 @@ builder.Services.AddHttpClient<DiscordAuthProvider>();
 builder.Services.AddHttpClient<ExternalOAuthProvider>();
 builder.Services.AddScoped<IExternalAuthProvider>(sp => sp.GetRequiredService<DiscordAuthProvider>());
 builder.Services.AddSingleton<ITokenService, TokenService>();
+builder.Services.AddSingleton<LegalSettingsStore>();
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>

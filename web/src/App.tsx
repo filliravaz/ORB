@@ -16,6 +16,7 @@ import { UsersPage } from './components/admin/UsersPage';
 import { LoginGate } from './components/auth/LoginGate';
 import { TokenManagerModal } from './components/auth/TokenManagerModal';
 import { FlatView } from './components/flat/FlatView';
+import { LegalPage, type LegalDoc } from './components/legal/LegalPage';
 import { RecordingsDrawer } from './components/replay/RecordingsDrawer';
 import { ReplayScrubberBar } from './components/replay/ReplayScrubberBar';
 import { TopBar } from './components/shell/TopBar';
@@ -338,9 +339,27 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
             </p>
           </div>
         </section>
+
+        <div className="flex items-center justify-center gap-3 text-[11px] text-[#64748b] pt-2">
+          <a href="#/privacy" className="hover:text-[#f1f5f9] transition-colors">
+            Privacy Policy
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="#/terms" className="hover:text-[#f1f5f9] transition-colors">
+            Terms of Service
+          </a>
+        </div>
       </div>
     </main>
   );
+}
+
+function getLegalDocFromHash(): LegalDoc | null {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash.toLowerCase();
+  if (hash === '#/privacy') return 'privacy';
+  if (hash === '#/terms') return 'terms';
+  return null;
 }
 
 export function App() {
@@ -356,6 +375,15 @@ export function App() {
   const setDrawerOpen = useReplayStore((s) => s.setDrawerOpen);
 
   const [tokensOpen, setTokensOpen] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(() =>
+    getLegalDocFromHash(),
+  );
+
+  useEffect(() => {
+    const onHashChange = () => setLegalDoc(getLegalDocFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const isAdmin = user?.role === 'Admin';
   const canViewTelemetry = Boolean(isAdmin || user?.canViewTelemetry);
@@ -409,6 +437,21 @@ export function App() {
       client.stop();
     };
   }, [canViewTelemetry, replayMode, applyEnvelope, setWsStatus]);
+
+  if (legalDoc) {
+    return (
+      <LegalPage
+        doc={legalDoc}
+        onNavigate={(doc) => {
+          window.location.hash = `#/${doc}`;
+        }}
+        onBack={() => {
+          window.location.hash = '';
+          setLegalDoc(null);
+        }}
+      />
+    );
+  }
 
   if (loading) {
     return (

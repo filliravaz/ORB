@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   Eye,
   EyeOff,
   KeyRound,
+  Pencil,
   RefreshCw,
+  Save,
   Search,
+  Shield,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
-import { listUsers, setUserTelemetryAccess } from '../../api/users';
+import { getLegalInfo, updateLegalInfo, type LegalInfoDto } from '../../api/legal';
+import {
+  listUsers,
+  setUserTelemetryAccess,
+  updateUserCallsign,
+} from '../../api/users';
 import { useAuthStore } from '../../store/authStore';
 import type { AdminUserDto } from '../../types/telemetry';
 
@@ -29,12 +39,67 @@ function formatTimestamp(iso: string | null): string {
 
 export function UsersPage() {
   const currentUser = useAuthStore((s) => s.user);
+  const checkAuth = useAuthStore((s) => s.checkAuth);
   const [users, setUsers] = useState<AdminUserDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingCallsign, setEditingCallsign] = useState('');
   const [search, setSearch] = useState('');
   const [accessFilter, setAccessFilter] = useState<AccessFilter>('all');
+
+  // Data controller & privacy contact settings (shown on Privacy Policy / Terms)
+  const [legalForm, setLegalForm] = useState<LegalInfoDto>({
+    dataControllerName: '',
+    dataControllerContact: '',
+    deletionRequestUrl: '',
+    retentionSummary: '',
+    dataLocation: '',
+    supervisoryAuthority: '',
+  });
+  const [legalSaving, setLegalSaving] = useState(false);
+  const [legalFeedback, setLegalFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getLegalInfo()
+      .then((info) => {
+        if (!cancelled) setLegalForm(info);
+      })
+      .catch(() => {
+        // Keep form empty if endpoint is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveLegal = async () => {
+    setLegalSaving(true);
+    setLegalFeedback(null);
+    try {
+      const saved = await updateLegalInfo(legalForm);
+      setLegalForm(saved);
+      setLegalFeedback({
+        type: 'ok',
+        text: 'Saved. Privacy Policy and Terms now display this contact info.',
+      });
+    } catch (err) {
+      setLegalFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to save privacy contact settings',
+      });
+    } finally {
+      setLegalSaving(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -85,6 +150,48 @@ export function UsersPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to update access',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const startEditCallsign = (user: AdminUserDto) => {
+    setEditingId(user.id);
+    setEditingCallsign(user.callsign);
+    setError(null);
+  };
+
+  const cancelEditCallsign = () => {
+    setEditingId(null);
+    setEditingCallsign('');
+  };
+
+  const saveEditCallsign = async (user: AdminUserDto) => {
+    const trimmed = editingCallsign.trim();
+    if (!trimmed) {
+      setError('Callsign cannot be empty.');
+      return;
+    }
+    if (trimmed === user.callsign) {
+      cancelEditCallsign();
+      return;
+    }
+
+    setUpdatingId(user.id);
+    setError(null);
+    try {
+      const updated = await updateUserCallsign(user.id, trimmed);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === updated.id ? updated : u)),
+      );
+      if (currentUser?.id === updated.id) {
+        void checkAuth();
+      }
+      cancelEditCallsign();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update callsign',
       );
     } finally {
       setUpdatingId(null);
@@ -302,14 +409,69 @@ export function UsersPage() {
                               </div>
                             )}
                             <div className="min-w-0">
-                              <div className="font-medium text-[#f1f5f9] truncate">
-                                {u.callsign}
-                                {isSelf && (
-                                  <span className="ml-1.5 text-[11px] text-[#64748b] font-normal">
-                                    (you)
-                                  </span>
-                                )}
-                              </div>
+                              {editingId === u.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={editingCallsign}
+                                    onChange={(e) =>
+                                      setEditingCallsign(e.target.value)
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        void saveEditCallsign(u);
+                                      } else if (e.key === 'Escape') {
+                                        cancelEditCallsign();
+                                      }
+                                    }}
+                                    maxLength={64}
+                                    autoFocus
+                                    disabled={busy}
+                                    aria-label={`Edit username for ${u.callsign}`}
+                                    className="w-40 rounded-md bg-[#0e1015] border border-sky-400/50 px-2 py-0.5 text-xs text-[#f1f5f9] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void saveEditCallsign(u)}
+                                    title="Save username"
+                                    aria-label="Save username"
+                                    className="p-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Check className="w-3 h-3" strokeWidth={2} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={cancelEditCallsign}
+                                    title="Cancel"
+                                    aria-label="Cancel edit"
+                                    className="p-1 rounded bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.1] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    <X className="w-3 h-3" strokeWidth={2} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 font-medium text-[#f1f5f9] truncate">
+                                  <span className="truncate">{u.callsign}</span>
+                                  {isSelf && (
+                                    <span className="text-[11px] text-[#64748b] font-normal">
+                                      (you)
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => startEditCallsign(u)}
+                                    title="Edit username"
+                                    aria-label={`Edit username for ${u.callsign}`}
+                                    className="p-1 rounded text-[#64748b] hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Pencil className="w-3 h-3" strokeWidth={1.75} />
+                                  </button>
+                                </div>
+                              )}
                               <div className="text-[11px] mono-telemetry text-[#64748b]">
                                 Joined {formatTimestamp(u.createdAt)}
                               </div>
@@ -393,6 +555,171 @@ export function UsersPage() {
             </div>
           )}
         </div>
+
+        {/* Data Controller & Privacy Contact Card */}
+        <section className="glass-panel rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-sky-400 shrink-0">
+                <Shield className="w-4 h-4" strokeWidth={1.75} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#f1f5f9]">
+                  Data controller &amp; deletion contact
+                </h2>
+                <p className="text-xs text-[#94a3b8] mt-0.5">
+                  Shown publicly on the{' '}
+                  <a
+                    href="#/privacy"
+                    className="text-sky-400 hover:text-sky-300 underline-offset-2 hover:underline"
+                  >
+                    Privacy Policy
+                  </a>{' '}
+                  so users know who holds their data and how to request
+                  deletion.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={legalSaving}
+              onClick={() => void handleSaveLegal()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 px-3.5 py-1.5 text-xs font-medium text-[#0c0d10] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" strokeWidth={2} />
+              {legalSaving ? 'Saving…' : 'Save contact'}
+            </button>
+          </div>
+
+          {legalFeedback && (
+            <div
+              className={`rounded-lg px-3.5 py-2 text-xs border ${
+                legalFeedback.type === 'ok'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/25 text-red-200'
+              }`}
+            >
+              {legalFeedback.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Data controller / organization
+              </span>
+              <input
+                type="text"
+                value={legalForm.dataControllerName}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    dataControllerName: e.target.value,
+                  }))
+                }
+                maxLength={120}
+                placeholder="e.g. Vanguard Org / Admin Name"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Contact for deletion requests
+              </span>
+              <input
+                type="text"
+                value={legalForm.dataControllerContact}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    dataControllerContact: e.target.value,
+                  }))
+                }
+                maxLength={200}
+                placeholder="e.g. privacy@example.com or Discord @admin"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Deletion request URL (optional)
+              </span>
+              <input
+                type="text"
+                value={legalForm.deletionRequestUrl}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    deletionRequestUrl: e.target.value,
+                  }))
+                }
+                maxLength={300}
+                placeholder="e.g. mailto:privacy@example.com or https://..."
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Hosting location / region (optional)
+              </span>
+              <input
+                type="text"
+                value={legalForm.dataLocation}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    dataLocation: e.target.value,
+                  }))
+                }
+                maxLength={200}
+                placeholder="e.g. EU — Germany (self-hosted)"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Supervisory authority (optional, GDPR Art. 77)
+              </span>
+              <input
+                type="text"
+                value={legalForm.supervisoryAuthority}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    supervisoryAuthority: e.target.value,
+                  }))
+                }
+                maxLength={200}
+                placeholder="e.g. Garante (IT) / BfDI (DE)"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+
+            <label className="space-y-1 md:col-span-2">
+              <span className="text-[11px] font-medium text-[#94a3b8] block">
+                Retention note (optional)
+              </span>
+              <input
+                type="text"
+                value={legalForm.retentionSummary}
+                onChange={(e) =>
+                  setLegalForm((prev) => ({
+                    ...prev,
+                    retentionSummary: e.target.value,
+                  }))
+                }
+                maxLength={500}
+                placeholder="e.g. Recordings purged after 30 days"
+                className="w-full rounded-lg bg-[#0e1015] border border-white/[0.09] focus:border-sky-400/55 px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
+              />
+            </label>
+          </div>
+        </section>
       </div>
     </main>
   );

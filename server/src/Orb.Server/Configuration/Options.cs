@@ -67,3 +67,16 @@ public sealed class RecordingOptions
     public long MinFreeDiskSpaceBytes { get; set; } = 512L * 1024 * 1024; // 512 MiB
     public int ChannelCapacity { get; set; } = 16384;
 }
+
+public sealed class LegalOptions
+{
+    public const string SectionName = "Legal";
+
+    public string DataControllerName { get; set; } = string.Empty;
+    public string DataControllerContact { get; set; } = string.Empty;
+    public string DataLocation { get; set; } = string.Empty;
+    public string SupervisoryAuthority { get; set; } = string.Empty;
+    public string DeletionRequestUrl { get; set; } = string.Empty;
+    public string RetentionSummary { get; set; } = string.Empty;
+    public string SettingsFilePath { get; set; } = "legal-settings.json";
+}

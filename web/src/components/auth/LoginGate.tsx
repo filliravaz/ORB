@@ -214,9 +214,18 @@ export function LoginGate() {
           </form>
         )}
 
-        <p className="text-center text-[11px] text-[#64748b]">
-          Authorized members only
-        </p>
+        <div className="flex flex-col items-center gap-1.5 text-[11px] text-[#64748b]">
+          <p>Authorized members only</p>
+          <div className="flex items-center gap-3">
+            <a href="#/privacy" className="hover:text-[#f1f5f9] transition-colors">
+              Privacy Policy
+            </a>
+            <span aria-hidden="true">·</span>
+            <a href="#/terms" className="hover:text-[#f1f5f9] transition-colors">
+              Terms of Service
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   );

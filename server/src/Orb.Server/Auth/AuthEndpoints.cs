@@ -302,6 +302,76 @@ public static class AuthEndpoints
             });
         });
 
+        usersGroup.MapPatch("/{userId:guid}/callsign", async (
+            Guid userId,
+            UpdateCallsignRequest req,
+            OrbDbContext db,
+            CancellationToken ct) =>
+        {
+            var callsign = req.Callsign?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(callsign))
+            {
+                return Results.BadRequest(new { error = "Callsign cannot be empty." });
+            }
+            if (callsign.Length > 64)
+            {
+                return Results.BadRequest(new { error = "Callsign must be 64 characters or fewer." });
+            }
+
+            var user = await db.Users
+                .Include(u => u.RelayTokens)
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            user.Callsign = callsign;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+
+            var now = DateTimeOffset.UtcNow;
+            return Results.Ok(new
+            {
+                id = user.Id,
+                callsign = user.Callsign,
+                avatarUrl = user.AvatarUrl,
+                role = user.Role.ToString(),
+                isVerified = user.IsVerified,
+                canViewTelemetry = user.CanViewTelemetry,
+                createdAt = user.CreatedAt,
+                lastLoginAt = user.LastLoginAt,
+                activeTokenCount = user.RelayTokens.Count(t =>
+                    t.RevokedAt == null && (t.ExpiresAt == null || t.ExpiresAt > now))
+            });
+        });
+
+        // Public legal / data-controller disclosure (used by Privacy Policy & Terms pages)
+        app.MapGet("/api/legal", (LegalSettingsStore legal) => Results.Ok(legal.Get()));
+
+        // Admin update for who holds data and how users request deletion
+        app.MapPut("/api/legal", (LegalInfoDto req, LegalSettingsStore legal) =>
+        {
+            if (req.DataControllerName?.Length > 120
+                || req.DataControllerContact?.Length > 200
+                || req.DataLocation?.Length > 200
+                || req.SupervisoryAuthority?.Length > 200
+                || req.DeletionRequestUrl?.Length > 300
+                || req.RetentionSummary?.Length > 500)
+            {
+                return Results.BadRequest(new { error = "One or more legal contact fields exceed the maximum length." });
+            }
+
+            if (!string.IsNullOrWhiteSpace(req.DeletionRequestUrl)
+                && !Uri.TryCreate(req.DeletionRequestUrl.Trim(), UriKind.Absolute, out var uri))
+            {
+                return Results.BadRequest(new { error = "Deletion request URL must be a valid absolute URL (e.g. https://... or mailto:...)." });
+            }
+
+            return Results.Ok(legal.Update(req));
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+
         // Admin pilot telemetry profile management
         var pilotsGroup = app.MapGroup("/api/pilots").RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
 
@@ -515,6 +585,7 @@ public static class AuthEndpoints
 
     public sealed record CreateTokenRequest(string? Label, DateTimeOffset? ExpiresAt);
     public sealed record UpdateTelemetryAccessRequest(bool CanViewTelemetry);
+    public sealed record UpdateCallsignRequest(string? Callsign);
     public sealed record UpdatePilotProfileRequest(float? PositionHz, float? StatusHz, List<string>? DisabledFields, List<string>? DisabledCategories);
     public sealed record DevLoginRequest(string? Callsign, bool? AsAdmin, bool? CreateRelayToken);
 }

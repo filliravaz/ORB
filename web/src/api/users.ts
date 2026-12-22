@@ -17,3 +17,16 @@ export function setUserTelemetryAccess(
     },
   );
 }
+
+export function updateUserCallsign(
+  userId: string,
+  callsign: string,
+): Promise<AdminUserDto> {
+  return apiFetch<AdminUserDto>(
+    `/api/users/${encodeURIComponent(userId)}/callsign`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ callsign }),
+    },
+  );
+}
