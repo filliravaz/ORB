@@ -6,11 +6,14 @@
 //! Open Control Center, Reset Position, Quit).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 use eframe::egui;
 
 use crate::state::SharedHudState;
+#[cfg(windows)]
 use crate::win32_overlay::ORB_ICON_ICO;
 
 /// Custom window message used to deliver tray events to the window subclass.
@@ -31,7 +34,7 @@ const MENU_EXIT: usize = 5;
 /// Lock-free flags set by the tray window proc and drained on the egui thread.
 #[derive(Default)]
 pub struct TrayCommands {
-    pub show_client: AtomicBool,
+    pub show_client: Arc<AtomicBool>,
     pub toggle_overlay: AtomicBool,
     pub toggle_lock: AtomicBool,
     pub reset_overlay: AtomicBool,
