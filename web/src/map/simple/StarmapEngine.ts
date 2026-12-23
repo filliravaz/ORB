@@ -17,7 +17,6 @@ import {
 } from './FleetStarmapLayer';
 import { computePoiFlyDistanceMeters, isGroundedSurfacePoi } from './groundedPoiHelpers';
 import { bodyFrameToWorld, isSpinningBodyKind } from './bodyFrame';
-import { wrapAngle } from './bodyRotation';
 import { GroundedWorldLayer } from './GroundedWorldLayer';
 import { enableMetreLogDepth } from './metreLogDepth';
 import {
@@ -672,8 +671,7 @@ export class StarmapEngine {
     const last = this.riddenSpin;
     this.riddenSpin = ride ? { id: ride.id, angle: ride.angle } : null;
     if (!ride || last?.id !== ride.id) return;
-    // The spin angle wraps at a full turn.
-    const delta = wrapAngle(ride.angle - last.angle);
+    const delta = ride.angle - last.angle;
     if (delta === 0) return;
 
     bodyFrameToWorld(this.target, ride.center, delta, this.target);

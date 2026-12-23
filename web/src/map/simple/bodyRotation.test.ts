@@ -7,7 +7,6 @@ import {
   rotateAroundZ,
   rotationPeriodTicks,
   TICKS_PER_SECOND,
-  wrapAngle,
 } from './bodyRotation.ts';
 
 const HURSTON_RADIUS_M = 4_000_000;
@@ -68,9 +67,4 @@ test('rotateAroundZ rotates counter-clockwise and keeps z', () => {
   assert.ok(Math.abs(r.x) < 1e-12);
   assert.ok(Math.abs(r.y - 1) < 1e-12);
   assert.equal(r.z, 5);
-});
-
-test('wrapAngle takes the short way across a full turn', () => {
-  assert.ok(Math.abs(wrapAngle(0.01 - (2 * Math.PI - 0.01)) - 0.02) < 1e-9);
-  assert.ok(Math.abs(wrapAngle(-0.02) + 0.02) < 1e-9);
 });

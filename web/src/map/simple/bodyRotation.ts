@@ -77,8 +77,3 @@ export function rotateAroundY(
   const s = Math.sin(angle);
   return { x: v.x * c + v.z * s, y: v.y, z: -v.x * s + v.z * c };
 }
-
-/** The same angle in (-π, π]: the short way round between two wrapped headings. */
-export function wrapAngle(radians: number): number {
-  return Math.atan2(Math.sin(radians), Math.cos(radians));
-}

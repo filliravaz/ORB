@@ -277,7 +277,9 @@ async function main() {
   const worker = async () => {
     for (let item = queue.pop(); item; item = queue.pop()) {
       const [asset, id] = item;
-      const out = path.join(rawDir, `${id}.glb`);
+      // Named after the asset: a repeat's id (hab-02) can equal another container's own name.
+      const name = path.basename(asset, '.glb');
+      const out = path.join(rawDir, `${name}.glb`);
       const lod = detail?.test(id) ? o['detail-lod'] : o.lod;
       const socpak = socpakOf.get(asset) ?? `${id.replace(/-/g, '_')}.socpak`;
       const interior = /_int(_|\.|$)|_floor|_room|^(?!.*_ext).*_(hosp|habs)/i.test(socpak);
@@ -294,7 +296,7 @@ async function main() {
         console.warn(`[skip] ${socpak}: ${String(error.message).split('\n')[0]}`);
         continue;
       }
-      exported.set(asset, `v1/${id}.glb`);
+      exported.set(asset, `v1/${name}.glb`);
       console.log(`[export lod ${lod}] ${id}`);
     }
   };
