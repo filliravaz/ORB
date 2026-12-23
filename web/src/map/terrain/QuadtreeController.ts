@@ -53,6 +53,17 @@ interface ManagedTile {
   lastFrame: number;
   origin: Vec3Tuple;
   centerDir: Vec3Tuple;
+  /** Lazily cached child keys (static per tile) so split nodes don't reallocate them every frame. */
+  childKeys: TileKey[] | null;
+}
+
+interface PendingRequest {
+  key: TileKey;
+  sse: number;
+}
+
+function bySseDescending(a: PendingRequest, b: PendingRequest): number {
+  return b.sse - a.sse;
 }
 
 const indexBufferCache = new Map<number, Uint16Array | Uint32Array>();
@@ -112,6 +123,11 @@ export class QuadtreeController {
   private readonly tiles = new Map<string, ManagedTile>();
   private frameCounter = 0;
   private rootKeys: TileKey[] = [];
+
+  // Per-frame scratch state, reused to avoid allocating on every update
+  private readonly requestMap = new Map<string, PendingRequest>();
+  private readonly requestScratch: PendingRequest[] = [];
+  private readonly childScratch: ManagedTile[] = [];
 
   constructor(options: QuadtreeControllerOptions) {
     this.radius = options.radius;
@@ -181,7 +197,8 @@ export class QuadtreeController {
     const camDirZ = cameraPos[2] * invCamDist;
 
     const visible: VisibleTileEntry[] = [];
-    const requestMap = new Map<string, { key: TileKey; sse: number }>();
+    const requestMap = this.requestMap;
+    requestMap.clear();
 
     for (const rootKey of this.rootKeys) {
       this.visit(
@@ -198,9 +215,18 @@ export class QuadtreeController {
       );
     }
 
-    const toRequest = Array.from(requestMap.values())
-      .sort((a, b) => b.sse - a.sse)
-      .map((entry) => entry.key);
+    const toRequest: TileKey[] = [];
+    if (requestMap.size > 0) {
+      const pending = this.requestScratch;
+      pending.length = 0;
+      for (const entry of requestMap.values()) {
+        pending.push(entry);
+      }
+      pending.sort(bySseDescending);
+      for (const entry of pending) {
+        toRequest.push(entry.key);
+      }
+    }
 
     const evicted = this.evictLru();
 
@@ -209,6 +235,9 @@ export class QuadtreeController {
 
   public dispose(): void {
     this.tiles.clear();
+    this.requestMap.clear();
+    this.requestScratch.length = 0;
+    this.childScratch.length = 0;
   }
 
   private getOrCreateTile(key: TileKey, nowMs: number): ManagedTile {
@@ -228,6 +257,7 @@ export class QuadtreeController {
         lastFrame: this.frameCounter,
         origin,
         centerDir,
+        childKeys: null,
       };
       this.tiles.set(id, tile);
     } else {
@@ -271,7 +301,7 @@ export class QuadtreeController {
     nowMs: number,
     sseScale: number,
     visible: VisibleTileEntry[],
-    requestMap: Map<string, { key: TileKey; sse: number }>,
+    requestMap: Map<string, PendingRequest>,
   ): void {
     // Skip subtrees strictly behind the far-side horizon when camera is outside the surface
     if (canHorizonCull && key.level >= 2) {
@@ -313,9 +343,11 @@ export class QuadtreeController {
     }
 
     if (tile.split) {
-      const childKeys = this.getChildKeys(key);
+      const childKeys = tile.childKeys ?? (tile.childKeys = this.getChildKeys(key));
       let allChildrenReady = true;
-      const children: ManagedTile[] = [];
+      // Shared scratch: only read before recursing below, so nested visits may reuse it
+      const children = this.childScratch;
+      children.length = 0;
 
       for (const ck of childKeys) {
         const child = this.getOrCreateTile(ck, nowMs);

@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  bodyFrameToWorld,
+  rotateDirY,
+  worldToBodyFrame,
+  type FrameVec3,
+} from './bodyFrame.ts';
 import type { GraphicsMode } from '../../store/viewStore';
 import type {
   CatalogPoiEntry,
@@ -7,8 +13,10 @@ import type {
 } from '../../types/assets';
 import {
   PoiAssetLoader,
+  STARMAP_POI_BUDGET,
   type LoadedPoiResult,
 } from '../detailed/PoiAssetLoader';
+import { streamedPoiDetail } from '../detailed/PoiDetailSwapper';
 import { sharedAssetRequestManager } from '../shared/AssetRequestManager';
 import {
   getQualityPreset,
@@ -25,6 +33,12 @@ import {
   createTerrainMaterial,
   updateTerrainMaterialUniforms,
 } from '../terrain/TerrainMaterial';
+import {
+  extractBodyExtras,
+  extractHeightmapU16,
+  terrainBodyColors,
+  type TerrainBodyMeta,
+} from '../terrain/terrainBodyData';
 import {
   tileKeyId,
   type TileKey,
@@ -47,6 +61,7 @@ import type { CelestialBodyRecord, CelestialLayer } from './CelestialLayer';
 import {
   computeModuleGroundShiftMeters,
   computePoiFlatteningBasin,
+  outpostPad,
   computeSurfacePlacement,
   DEFAULT_POI_STREAM_RADIUS_METERS,
   isGroundedSurfacePoi,
@@ -61,52 +76,9 @@ import {
   isValidPoiTransitData,
   resolvePoiTransitUrl,
 } from './poiTransit';
+import { isPoiTooSmallOnScreen } from './poiVisibility.ts';
 import type { Float64Vec3 } from './ReferenceFrameResolver';
 
-interface TerrainBodyMeta {
-  bodyId?: string;
-  radius?: number;
-  scaleH?: number;
-  minTerrainHeightKm?: number;
-  maxTerrainHeightKm?: number;
-  ecoParams?: TerrainEcoParams;
-  heightmap?: {
-    format?: string;
-    width: number;
-    height: number;
-    byteOffset: number;
-    byteLength: number;
-  };
-  splatMap?: {
-    format?: string;
-    width: number;
-    height: number;
-    byteOffset: number;
-    byteLength: number;
-    stride?: number;
-    channelOffset?: number;
-  };
-  randomOffset?: {
-    format?: string;
-    width: number;
-    height: number;
-    channels?: 1 | 2;
-    byteOffset: number;
-    byteLength: number;
-  };
-  luts?: {
-    size?: number;
-    nearColorGloss?: { byteOffset: number; byteLength: number };
-    bedrockColorGloss?: { byteOffset: number; byteLength: number };
-  };
-  ecos?: Array<{
-    index: number;
-    name: string;
-    file: string;
-    width: number;
-    height: number;
-  }>;
-}
 
 interface TerrainTileRecord {
   id: string;
@@ -114,6 +86,8 @@ interface TerrainTileRecord {
   material: THREE.ShaderMaterial;
   origin: Vec3Tuple;
   morphScale: number;
+  /** Frame stamp of the last update in which this tile was visible. */
+  visibleStamp: number;
 }
 
 interface ManagedPoiRecord {
@@ -124,6 +98,8 @@ interface ManagedPoiRecord {
   abortController: AbortController;
   result: LoadedPoiResult | null;
   holder: THREE.Group | null;
+  /** Sharp close-up models, swapped in like in the tactical view. */
+  detail: ReturnType<typeof streamedPoiDetail> | null;
   transitGroup: THREE.Group | null;
   transitAbort: AbortController | null;
   surfaceNormal: THREE.Vector3;
@@ -149,6 +125,42 @@ const TERRAIN_EXIT_RATIO = 4.2;
 const MAX_PENDING_TILES = 6;
 const POI_EVICT_RADIUS_METERS = 140_000;
 const Y_UP = new THREE.Vector3(0, 1, 0);
+const ROOT_TILE_IDS: readonly string[] = [0, 1, 2, 3, 4, 5].map((f) => `${f}:0:0:0`);
+/** POIs whose bounding sphere projects below this many pixels are hidden (selected ones stay). */
+const MIN_POI_PIXEL_RADIUS = 2;
+
+function sameTerrainMods(prev: TerrainModRect[], next: TerrainModRect[]): boolean {
+  return (
+    prev.length === next.length &&
+    next.every((m, idx) => {
+      const p = prev[idx];
+      return (
+        p.radius === m.radius &&
+        p.targetHeight === m.targetHeight &&
+        p.falloff === m.falloff &&
+        p.center[0] === m.center[0] &&
+        p.center[1] === m.center[1] &&
+        p.center[2] === m.center[2]
+      );
+    })
+  );
+}
+
+function findTerrainEntryInBodies(
+  bodies: NonNullable<TerrainPackIndex['bodies']>,
+  id: string,
+  name: string,
+): TerrainBodyEntry | null {
+  const idKey = id.trim().toLowerCase();
+  const nameKey = name.trim().toLowerCase();
+  for (const [k, entry] of Object.entries(bodies)) {
+    const nk = k.trim().toLowerCase();
+    if (nk && (nk === idKey || nk === nameKey)) {
+      return entry;
+    }
+  }
+  return null;
+}
 
 function computeLoadedPoiMaxFootprintMeters(rec: ManagedPoiRecord | undefined): number {
   const rootGroup = rec?.result?.group;
@@ -200,7 +212,6 @@ function synthesizePoiFlatteningMods(
   catalogPois: ReadonlyArray<CatalogPoiEntry>,
   managedPois: ReadonlyMap<string, ManagedPoiRecord>,
 ): TerrainModRect[] {
-  if (hasEcoTiles) return [];
   const mods: TerrainModRect[] = [];
   for (const poi of celestialLayer.getAllPois()) {
     if (
@@ -212,13 +223,37 @@ function synthesizePoiFlatteningMods(
     const entry = matchCatalogPoi(poi.data, catalogPois);
     if (!entry) continue;
 
-    const dx = poi.worldPos.x - bodyWorldPos.x;
-    const dy = poi.worldPos.y - bodyWorldPos.y;
-    const dz = poi.worldPos.z - bodyWorldPos.z;
+    // Mods are body-fixed: undo the spin already applied to the POI's world position.
+    const local = worldToBodyFrame(
+      poi.worldPos,
+      bodyWorldPos,
+      celestialLayer.getBodySpinAngle(bodyId),
+      { x: 0, y: 0, z: 0 },
+    );
+    const dx = local.x - bodyWorldPos.x;
+    const dy = local.y - bodyWorldPos.y;
+    const dz = local.z - bodyWorldPos.z;
     const dist = Math.hypot(dx, dy, dz);
     if (dist < 1e-3) continue;
 
     const dir: Vec3Tuple = [dx / dist, dy / dist, dz / dist];
+    const center: Vec3Tuple = [dir[0] * bodyRadiusMeters, dir[1] * bodyRadiusMeters, dir[2] * bodyRadiusMeters];
+
+    // Real eco terrain: only loaded outposts get a pad, at the altitude their model is placed.
+    if (hasEcoTiles) {
+      const manifest = managedPois.get(poi.data.id)?.result?.manifest;
+      const pad = manifest?.origin ? outpostPad(manifest.modules) : null;
+      if (manifest?.origin && pad) {
+        const total = pad.radius + pad.apron;
+        mods.push({
+          center,
+          radius: total,
+          targetHeight: Math.hypot(manifest.origin.x, manifest.origin.y, manifest.origin.z) - bodyRadiusMeters,
+          falloff: pad.apron / total,
+        });
+      }
+      continue;
+    }
     const targetHeight = sampleHeightmapAtDir(heightmap, dir, hemi);
 
     const category = entry.category ?? poi.data.category;
@@ -235,114 +270,13 @@ function synthesizePoiFlatteningMods(
     if (!basin) continue;
 
     mods.push({
-      center: [dir[0] * bodyRadiusMeters, dir[1] * bodyRadiusMeters, dir[2] * bodyRadiusMeters],
+      center,
       radius: basin.totalRadius,
       targetHeight,
       falloff: basin.falloff,
     });
   }
   return mods;
-}
-
-function extractHeightmapU16(
-  meta: TerrainBodyMeta,
-  buffer: ArrayBuffer,
-): TerrainHeightmapInput | undefined {
-  const hm = meta.heightmap;
-  if (!hm || hm.width < 2 || hm.height < 2) return undefined;
-  if (hm.byteOffset + hm.byteLength > buffer.byteLength) return undefined;
-
-  const srcW = hm.width;
-  const srcH = hm.height;
-  const view = new DataView(buffer, hm.byteOffset, hm.byteLength);
-  const data = new Uint16Array(srcW * srcH);
-
-  for (let i = 0; i < data.length; i += 1) {
-    data[i] = view.getUint16(i * 2, true);
-  }
-
-  const minKm = Number.isFinite(meta.minTerrainHeightKm)
-    ? (meta.minTerrainHeightKm as number)
-    : 0;
-  const maxKm = Number.isFinite(meta.maxTerrainHeightKm)
-    ? (meta.maxTerrainHeightKm as number)
-    : 4;
-  const heightScale =
-    Number.isFinite(meta.scaleH) && (meta.scaleH as number) > 0
-      ? (meta.scaleH as number)
-      : Math.max(100, (maxKm - minKm) * 1000);
-
-  const negOff = Number.isFinite(meta.ecoParams?.negOff)
-    ? (meta.ecoParams as TerrainEcoParams).negOff
-    : 0;
-  const heightBias = negOff !== 0 ? -negOff * heightScale : minKm * 1000;
-
-  return {
-    data,
-    width: srcW,
-    height: srcH,
-    heightScale,
-    heightBias,
-  };
-}
-
-function extractBodyExtras(meta: TerrainBodyMeta, buffer: ArrayBuffer): {
-  splat: TerrainSplatInput | null;
-  randomOffset: TerrainRandomOffsetInput | null;
-  luts: TerrainLutInput | null;
-  ecoParams: TerrainEcoParams | null;
-} {
-  let splat: TerrainSplatInput | null = null;
-  if (
-    meta.splatMap &&
-    meta.splatMap.byteOffset + meta.splatMap.byteLength <= buffer.byteLength
-  ) {
-    splat = {
-      data: new Uint8Array(buffer, meta.splatMap.byteOffset, meta.splatMap.byteLength).slice(),
-      width: meta.splatMap.width,
-      height: meta.splatMap.height,
-      stride: meta.splatMap.stride ?? 4,
-      channelOffset: meta.splatMap.channelOffset ?? 2,
-    };
-  }
-  let randomOffset: TerrainRandomOffsetInput | null = null;
-  if (
-    meta.randomOffset &&
-    meta.randomOffset.byteOffset + meta.randomOffset.byteLength <= buffer.byteLength
-  ) {
-    randomOffset = {
-      data: new Uint8Array(
-        buffer,
-        meta.randomOffset.byteOffset,
-        meta.randomOffset.byteLength,
-      ).slice(),
-      width: meta.randomOffset.width,
-      height: meta.randomOffset.height,
-      channels: meta.randomOffset.channels === 2 ? 2 : 1,
-    };
-  }
-  let luts: TerrainLutInput | null = null;
-  if (meta.luts) {
-    const nearMeta = meta.luts.nearColorGloss;
-    const bedMeta = meta.luts.bedrockColorGloss;
-    const nearColorGloss =
-      nearMeta && nearMeta.byteOffset + nearMeta.byteLength <= buffer.byteLength
-        ? new Uint8Array(buffer, nearMeta.byteOffset, nearMeta.byteLength).slice()
-        : undefined;
-    const bedrockColorGloss =
-      bedMeta && bedMeta.byteOffset + bedMeta.byteLength <= buffer.byteLength
-        ? new Uint8Array(buffer, bedMeta.byteOffset, bedMeta.byteLength).slice()
-        : undefined;
-    if (nearColorGloss || bedrockColorGloss) {
-      luts = { size: meta.luts.size ?? 128, nearColorGloss, bedrockColorGloss };
-    }
-  }
-  return {
-    splat,
-    randomOffset,
-    luts,
-    ecoParams: meta.ecoParams ?? null,
-  };
 }
 
 function disposeObjectSubtree(root: THREE.Object3D): void {
@@ -375,7 +309,7 @@ export class GroundedWorldLayer {
   private assetBaseUrl = '/map-assets';
   private graphicsMode: GraphicsMode = 'holo';
   private catalogPois: CatalogPoiEntry[] = [];
-  private readonly catalogPoiMatchCache = new Map<string, CatalogPoiEntry | null>();
+  private readonly catalogPoiMatchCache = new Map<string, Map<string, CatalogPoiEntry | null>>();
   private starWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
 
   // Terrain index state
@@ -414,6 +348,29 @@ export class GroundedWorldLayer {
   private readonly sharedIndicesBySegments = new Map<number, Uint16Array | Uint32Array>();
   private activeTerrainSegments = 96;
   private sunDirScratch = new THREE.Vector3(1, 0, 0);
+  // Body spin: terrain and grounded POIs are body-fixed, so they rotate with the body mesh.
+  private readonly spinAxis = new THREE.Vector3(0, 1, 0);
+  private readonly terrainSpinQuat = new THREE.Quaternion();
+  private readonly spinQuatScratch = new THREE.Quaternion();
+  private readonly frameScratch: FrameVec3 = { x: 0, y: 0, z: 0 };
+  private readonly camDirScratch: FrameVec3 = { x: 0, y: 0, z: 0 };
+
+  // Per-frame scratch / caches (avoid allocating in update paths)
+  private readonly camLocalScratch: Vec3Tuple = [0, 0, 0];
+  private visibleTiles: TerrainTileRecord[] = [];
+  private visibleTilesScratch: TerrainTileRecord[] = [];
+  private visibleStamp = 0;
+  private readonly seenPoiIds = new Set<string>();
+  private readonly detailCamScratch = new THREE.Vector3();
+  private readonly terrainEntryCache = new Map<string, Map<string, TerrainBodyEntry | null>>();
+  private terrainEntryCacheSource: TerrainPackIndex | null = null;
+
+  // Terrain worker lifetime: kept across bodies. `terrainWorkerEpoch` tags tile requests so results
+  // from a previous body/mod set are dropped; `terrainWorkerInitKey/Mods` describe the body data
+  // the worker currently holds, so re-entering the same body does not re-copy the heightmap.
+  private terrainWorkerEpoch = 0;
+  private terrainWorkerInitKey: string | null = null;
+  private terrainWorkerInitMods: TerrainModRect[] | null = null;
 
   private getActivePreset(): QualityPreset {
     return getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
@@ -443,6 +400,7 @@ export class GroundedWorldLayer {
     if (!this.activeBodyId || !this.terrainDataReady) return;
     const preset = this.getActivePreset();
     this.activeTerrainSegments = preset.terrainSegments;
+    this.terrainWorkerEpoch += 1;
     for (const id of Array.from(this.tiles.keys())) {
       this.removeTileMesh(id);
     }
@@ -472,6 +430,7 @@ export class GroundedWorldLayer {
     this.resetTerrainIndex();
     this.clearPois();
     this.clearActiveTerrain();
+    this.disposeTerrainWorker();
   }
 
   public setStarWorldPos(pos: Float64Vec3): void {
@@ -511,12 +470,16 @@ export class GroundedWorldLayer {
   }
 
   private getCachedCatalogPoiMatch(poi: { id: string; name: string }): CatalogPoiEntry | null {
-    const key = `${poi.id}\0${poi.name}`;
-    if (this.catalogPoiMatchCache.has(key)) {
-      return this.catalogPoiMatchCache.get(key) ?? null;
+    // Nested maps instead of a `${id}\0${name}` string key, so lookups don't allocate per frame
+    let byName = this.catalogPoiMatchCache.get(poi.id);
+    if (!byName) {
+      byName = new Map();
+      this.catalogPoiMatchCache.set(poi.id, byName);
     }
+    const cached = byName.get(poi.name);
+    if (cached !== undefined) return cached;
     const match = matchCatalogPoi(poi, this.catalogPois);
-    this.catalogPoiMatchCache.set(key, match);
+    byName.set(poi.name, match);
     return match;
   }
 
@@ -582,6 +545,10 @@ export class GroundedWorldLayer {
       fovDeg,
       celestialLayer,
     );
+    // Projection scale in px per meter-at-unit-distance; used for on-screen size culling of POIs
+    const fovRad = (Math.max(1, Math.min(170, fovDeg)) * Math.PI) / 180;
+    const pixelScale =
+      viewportHeightPx > 0 ? viewportHeightPx / (2 * Math.tan(fovRad * 0.5)) : Infinity;
     this.updatePois(
       cameraOrigin,
       worldScale,
@@ -589,6 +556,7 @@ export class GroundedWorldLayer {
       selectedKind,
       selectedId,
       poisVisible,
+      pixelScale,
     );
   }
 
@@ -631,11 +599,24 @@ export class GroundedWorldLayer {
     this.sunDirScratch.set(sx / sLen, sy / sLen, sz / sLen);
 
     // Camera position relative to active body center in meters
-    const camLocal: Vec3Tuple = [
-      cameraOrigin.x - this.activeBodyWorldPos.x,
-      cameraOrigin.y - this.activeBodyWorldPos.y,
-      cameraOrigin.z - this.activeBodyWorldPos.z,
-    ];
+    const camLocal = this.camLocalScratch;
+    // Quadtree selection runs in the body's spin frame, so rotate the camera offset by -spin.
+    const spin = celestialLayer.getBodySpinAngle(this.activeBodyId ?? '');
+    const spinC = Math.cos(spin);
+    const spinS = Math.sin(spin);
+    this.terrainSpinQuat.setFromAxisAngle(this.spinAxis, spin);
+    rotateDirY(
+      {
+        x: cameraOrigin.x - this.activeBodyWorldPos.x,
+        y: cameraOrigin.y - this.activeBodyWorldPos.y,
+        z: cameraOrigin.z - this.activeBodyWorldPos.z,
+      },
+      -spin,
+      this.camDirScratch,
+    );
+    camLocal[0] = this.camDirScratch.x;
+    camLocal[1] = this.camDirScratch.y;
+    camLocal[2] = this.camDirScratch.z;
 
     const result = this.quadtree.update(camLocal, nowMs, {
       viewportHeightPx,
@@ -656,31 +637,40 @@ export class GroundedWorldLayer {
       this.requestTile(key, id);
     }
 
-    // Hide all tile meshes first, then show only active visible ones
-    for (const tile of this.tiles.values()) {
-      tile.mesh.visible = false;
-    }
-
     let rootReadyCount = 0;
-    for (let f = 0; f < 6; f += 1) {
-      if (this.quadtree.getTileState(`${f}:0:0:0`) === 'ready') {
+    for (const rootId of ROOT_TILE_IDS) {
+      if (this.quadtree.getTileState(rootId) === 'ready') {
         rootReadyCount += 1;
       }
     }
-    this.terrainRootTilesReady = rootReadyCount === 6;
+    this.terrainRootTilesReady = rootReadyCount === ROOT_TILE_IDS.length;
 
     const midDistUnits = 30_000 * worldScale;
     const farDistUnits = 250_000 * worldScale;
 
+    // Only touch visibility where it changed: mark this frame's visible tiles with a stamp,
+    // then hide just the tiles that were visible last frame but are not visible now.
+    const stamp = ++this.visibleStamp;
+    const prevVisible = this.visibleTiles;
+    const nextVisible = this.visibleTilesScratch;
+    nextVisible.length = 0;
+
     for (const entry of result.visible) {
       const tile = this.tiles.get(entry.id);
       if (!tile) continue;
+      tile.visibleStamp = stamp;
+      nextVisible.push(tile);
       tile.mesh.visible = true;
+      // Tile origins are body-fixed: rotate them about the body's spin axis.
+      const ox = tile.origin[0];
+      const oy = tile.origin[1];
+      const oz = tile.origin[2];
       tile.mesh.position.set(
-        (this.activeBodyWorldPos.x + tile.origin[0] - cameraOrigin.x) * worldScale,
-        (this.activeBodyWorldPos.y + tile.origin[1] - cameraOrigin.y) * worldScale,
-        (this.activeBodyWorldPos.z + tile.origin[2] - cameraOrigin.z) * worldScale,
+        (this.activeBodyWorldPos.x - cameraOrigin.x + (ox * spinC + oz * spinS)) * worldScale,
+        (this.activeBodyWorldPos.y - cameraOrigin.y + oy) * worldScale,
+        (this.activeBodyWorldPos.z - cameraOrigin.z + (-ox * spinS + oz * spinC)) * worldScale,
       );
+      tile.mesh.quaternion.copy(this.terrainSpinQuat);
       tile.mesh.scale.setScalar(worldScale);
       updateTerrainMaterialUniforms(tile.material, {
         morph: entry.morph,
@@ -689,6 +679,15 @@ export class GroundedWorldLayer {
         farDist: farDistUnits,
       });
     }
+
+    for (const tile of prevVisible) {
+      if (tile.visibleStamp !== stamp) {
+        tile.mesh.visible = false;
+      }
+    }
+    prevVisible.length = 0;
+    this.visibleTiles = nextVisible;
+    this.visibleTilesScratch = prevVisible;
   }
 
   private findTerrainFocusBody(
@@ -720,17 +719,24 @@ export class GroundedWorldLayer {
   }
 
   private findTerrainEntry(id: string, name: string): TerrainBodyEntry | null {
-    const bodies = this.terrainIndex?.bodies;
-    if (!bodies) return null;
-    const idKey = id.trim().toLowerCase();
-    const nameKey = name.trim().toLowerCase();
-    for (const [k, entry] of Object.entries(bodies)) {
-      const nk = k.trim().toLowerCase();
-      if (nk && (nk === idKey || nk === nameKey)) {
-        return entry;
-      }
+    const index = this.terrainIndex;
+    const bodies = index?.bodies;
+    if (!index || !bodies) return null;
+    // Results only depend on the loaded index, so cache them per index object
+    if (this.terrainEntryCacheSource !== index) {
+      this.terrainEntryCache.clear();
+      this.terrainEntryCacheSource = index;
     }
-    return null;
+    let byName = this.terrainEntryCache.get(id);
+    if (!byName) {
+      byName = new Map();
+      this.terrainEntryCache.set(id, byName);
+    }
+    const cached = byName.get(name);
+    if (cached !== undefined) return cached;
+    const found = findTerrainEntryInBodies(bodies, id, name);
+    byName.set(name, found);
+    return found;
   }
 
   private activateTerrainBody(
@@ -746,23 +752,7 @@ export class GroundedWorldLayer {
     this.activeBodyRadiusMeters = radius;
     this.activeBodyWorldPos = { ...rec.worldPos };
     this.activeHemi = Boolean(entry.hemi);
-    const isIcyWorld =
-      rec.data.id.toLowerCase().includes('microtech') ||
-      rec.data.name.toLowerCase().includes('microtech') ||
-      (baseColor.b > baseColor.r * 1.15 && baseColor.b > 0.65);
-    this.activeBodyColors = isIcyWorld
-      ? {
-          near: new THREE.Color('#dce8f5'),
-          mid: new THREE.Color('#9ab4cf'),
-          far: new THREE.Color('#7290b2'),
-          bedrock: new THREE.Color('#2c3542'),
-        }
-      : {
-          near: baseColor.clone().multiplyScalar(1.12),
-          mid: baseColor.clone().multiplyScalar(0.92),
-          far: baseColor.clone().multiplyScalar(0.76),
-          bedrock: baseColor.clone().lerp(new THREE.Color('#2b303a'), 0.55).multiplyScalar(0.68),
-        };
+    this.activeBodyColors = terrainBodyColors(rec.data.id, rec.data.name, baseColor);
 
     const abort = new AbortController();
     this.activeTerrainAbort = abort;
@@ -838,9 +828,17 @@ export class GroundedWorldLayer {
               this.managedPois,
             )
           : [];
-        this.initTerrainWorkerAndQuadtree(radius);
+        this.initTerrainWorkerAndQuadtree(
+          radius,
+          `${rec.data.id}|${metaUrl}|${radius}|${this.activeHemi}`,
+        );
         this.needsModRefresh = false;
         this.terrainDataReady = true;
+        // Placement computed while eco tiles were still loading is stale now.
+        for (const poiRec of this.managedPois.values()) {
+          poiRec.groundedBodyId = null;
+          poiRec.cachedPlacement = null;
+        }
       })
       .catch((err) => {
         if (!abort.signal.aborted) {
@@ -855,13 +853,7 @@ export class GroundedWorldLayer {
       });
   }
 
-  private initTerrainWorkerAndQuadtree(radius: number): void {
-    const preset = this.getActivePreset();
-    this.activeTerrainSegments = preset.terrainSegments;
-    this.getSharedIndices(preset.terrainSegments);
-
-    this.quadtree = this.createQuadtreeForPreset(radius, preset);
-
+  private createTerrainWorker(): Worker {
     const worker = new Worker(
       new URL('../terrain/terrainWorker.ts', import.meta.url),
       { type: 'module' },
@@ -876,13 +868,48 @@ export class GroundedWorldLayer {
           `[GroundedWorldLayer] Terrain worker error for ${this.activeBodyId}:`,
           event.message || event,
         );
+        this.disposeTerrainWorker();
         this.clearActiveTerrain();
       }
     };
-    if (this.activeHeightmap && this.activeBodyId) {
-      this.postInitBodyToWorker(worker, radius);
+    return worker;
+  }
+
+  private disposeTerrainWorker(): void {
+    this.worker?.terminate();
+    this.worker = null;
+    this.terrainWorkerInitKey = null;
+    this.terrainWorkerInitMods = null;
+    this.terrainWorkerEpoch += 1;
+  }
+
+  private initTerrainWorkerAndQuadtree(radius: number, dataKey: string): void {
+    const preset = this.getActivePreset();
+    this.activeTerrainSegments = preset.terrainSegments;
+    this.getSharedIndices(preset.terrainSegments);
+
+    this.quadtree = this.createQuadtreeForPreset(radius, preset);
+
+    // Reuse the worker across bodies instead of terminating/recreating it on every enter/exit
+    if (!this.worker) {
+      this.worker = this.createTerrainWorker();
     }
-    this.worker = worker;
+
+    if (!this.activeHeightmap || !this.activeBodyId) {
+      this.terrainWorkerInitKey = null;
+      this.terrainWorkerInitMods = null;
+      return;
+    }
+    // Skip the heightmap copy + worker init when the worker already holds identical body data
+    const alreadyLoaded =
+      this.terrainWorkerInitKey === dataKey &&
+      this.terrainWorkerInitMods !== null &&
+      sameTerrainMods(this.terrainWorkerInitMods, this.activeMods);
+    if (alreadyLoaded) return;
+
+    this.postInitBodyToWorker(this.worker, radius);
+    this.terrainWorkerInitKey = dataKey;
+    this.terrainWorkerInitMods = this.activeMods;
   }
 
   private postInitBodyToWorker(worker: Worker, radius: number): void {
@@ -954,23 +981,13 @@ export class GroundedWorldLayer {
       this.catalogPois,
       this.managedPois,
     );
-    const unchanged =
-      nextMods.length === this.activeMods.length &&
-      nextMods.every((m, idx) => {
-        const prev = this.activeMods[idx];
-        return (
-          prev.radius === m.radius &&
-          prev.targetHeight === m.targetHeight &&
-          prev.falloff === m.falloff &&
-          prev.center[0] === m.center[0] &&
-          prev.center[1] === m.center[1] &&
-          prev.center[2] === m.center[2]
-        );
-      });
-    if (unchanged) return;
+    if (sameTerrainMods(this.activeMods, nextMods)) return;
 
     this.activeMods = nextMods;
     this.postInitBodyToWorker(this.worker, this.activeBodyRadiusMeters);
+    this.terrainWorkerInitMods = nextMods;
+    // Drop in-flight tiles that were built with the previous mods
+    this.terrainWorkerEpoch += 1;
     for (const id of Array.from(this.tiles.keys())) {
       this.removeTileMesh(id);
     }
@@ -992,7 +1009,8 @@ export class GroundedWorldLayer {
     this.pendingTileIds.add(id);
 
     const req: TerrainTileRequest = {
-      id,
+      // Worker echoes `id` back; tag it with the epoch so stale results can be recognised
+      id: `${this.terrainWorkerEpoch}#${id}`,
       face: key.face,
       level: key.level,
       i: key.i,
@@ -1009,7 +1027,12 @@ export class GroundedWorldLayer {
   }
 
   private handleTileResult(result: TerrainTileResult): void {
-    this.pendingTileIds.delete(result.id);
+    // Request ids are `${epoch}#${tileId}`; drop results from a previous body / mod set / preset
+    const sep = result.id.indexOf('#');
+    if (sep < 0 || Number(result.id.slice(0, sep)) !== this.terrainWorkerEpoch) return;
+    const id = result.id.slice(sep + 1);
+
+    this.pendingTileIds.delete(id);
     if (!this.quadtree || !this.activeBodyColors) return;
 
     const sharedIndices = this.getSharedIndices(this.activeTerrainSegments);
@@ -1020,8 +1043,8 @@ export class GroundedWorldLayer {
     }
 
     // Ignore if already present
-    if (this.tiles.has(result.id)) {
-      this.quadtree.markTileReady(result.id, performance.now());
+    if (this.tiles.has(id)) {
+      this.quadtree.markTileReady(id, performance.now());
       return;
     }
 
@@ -1051,27 +1074,26 @@ export class GroundedWorldLayer {
     });
 
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = `terrain:${result.id}`;
+    mesh.name = `terrain:${id}`;
     mesh.frustumCulled = true;
     mesh.visible = false;
     this.terrainGroup.add(mesh);
 
-    this.tiles.set(result.id, {
-      id: result.id,
+    this.tiles.set(id, {
+      id,
       mesh,
       material,
       origin: result.origin,
       morphScale: result.morphScale,
+      visibleStamp: 0,
     });
-    this.quadtree.markTileReady(result.id, performance.now());
+    this.quadtree.markTileReady(id, performance.now());
   }
 
   private removeTileMesh(id: string): void {
     const rec = this.tiles.get(id);
     if (!rec) return;
     this.terrainGroup.remove(rec.mesh);
-    // Detach shared index buffer so geometry.dispose() does not free the shared cache
-    rec.mesh.geometry.setIndex(null);
     rec.mesh.geometry.dispose();
     rec.material.dispose();
     this.tiles.delete(id);
@@ -1080,10 +1102,9 @@ export class GroundedWorldLayer {
   private clearActiveTerrain(): void {
     this.activeTerrainAbort?.abort();
     this.activeTerrainAbort = null;
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
+    // The worker is intentionally kept alive (see initTerrainWorkerAndQuadtree); bumping the epoch
+    // invalidates any tile results still in flight for the previous body.
+    this.terrainWorkerEpoch += 1;
     if (this.quadtree) {
       this.quadtree.dispose();
       this.quadtree = null;
@@ -1091,6 +1112,7 @@ export class GroundedWorldLayer {
     for (const id of Array.from(this.tiles.keys())) {
       this.removeTileMesh(id);
     }
+    this.visibleTiles.length = 0;
     this.pendingTileIds.clear();
     this.activeBodyId = null;
     this.activeBodyRadiusMeters = 0;
@@ -1151,6 +1173,7 @@ export class GroundedWorldLayer {
     selectedKind: 'body' | 'poi' | 'pilot' | null,
     selectedId: string | null,
     poisVisible: boolean,
+    pixelScale: number,
   ): void {
     if (!poisVisible || this.catalogPois.length === 0) {
       this.poiSunLight.visible = false;
@@ -1161,7 +1184,8 @@ export class GroundedWorldLayer {
     }
 
     let anyReadyVisible = false;
-    const seenIds = new Set<string>();
+    const seenIds = this.seenPoiIds;
+    seenIds.clear();
     const activePreset = this.getActivePreset();
 
     for (const poi of celestialLayer.getAllPois()) {
@@ -1205,23 +1229,62 @@ export class GroundedWorldLayer {
         continue;
       }
 
+      // Too small on screen to be worth drawing (the selected POI always stays visible)
+      if (
+        !isSelected &&
+        isPoiTooSmallOnScreen(
+          rec.result?.bounds.radius ?? 0,
+          distMeters,
+          pixelScale,
+          MIN_POI_PIXEL_RADIUS,
+        )
+      ) {
+        rec.holder.visible = false;
+        continue;
+      }
+
+      // Hide surface structures while their ground is still streaming in, so they never hang in space.
+      if (
+        poi.parentBody &&
+        this.activeTerrainAbort &&
+        this.activeBodyId === poi.parentBody.data.id &&
+        !this.terrainRootTilesReady &&
+        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+      ) {
+        rec.holder.visible = false;
+        continue;
+      }
+
       rec.holder.visible = true;
       anyReadyVisible = true;
 
-      let targetPos = poi.worldPos;
+      // Grounded placement runs in the parent body's spin frame (heightmap, manifest and cache are
+      // body-fixed); the result is converted back to world space below.
+      const grounded = Boolean(
+        poi.parentBody &&
+          isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind),
+      );
+      const spinAngle =
+        grounded && poi.parentBody ? celestialLayer.getBodySpinAngle(poi.parentBody.data.id) : 0;
+      const framePos =
+        grounded && poi.parentBody
+          ? worldToBodyFrame(poi.worldPos, poi.parentBody.worldPos, spinAngle, this.frameScratch)
+          : poi.worldPos;
+      let targetPos = framePos;
       if (
         poi.parentBody &&
-        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+        grounded
       ) {
         const cache = rec.cachedPlacement;
+        // Tolerance absorbs float noise from the spin round trip; the body-frame position is stable.
         const cacheValid =
           cache !== null &&
           cache.bodyId === this.activeBodyId &&
           cache.heightmap === this.activeHeightmap &&
           cache.mods === this.activeMods &&
-          cache.poiX === poi.worldPos.x &&
-          cache.poiY === poi.worldPos.y &&
-          cache.poiZ === poi.worldPos.z;
+          Math.abs(cache.poiX - framePos.x) < 0.05 &&
+          Math.abs(cache.poiY - framePos.y) < 0.05 &&
+          Math.abs(cache.poiZ - framePos.z) < 0.05;
         let usingManifestFrame: boolean;
         if (cacheValid) {
           targetPos = cache.targetWorldPos;
@@ -1230,7 +1293,7 @@ export class GroundedWorldLayer {
           usingManifestFrame = cache.usingManifestFrame;
         } else {
           const basePlacement = computeSurfacePlacement(
-            poi.worldPos,
+            framePos,
             poi.parentBody.worldPos,
             poi.parentBody.data.radiusMeters,
           );
@@ -1239,11 +1302,10 @@ export class GroundedWorldLayer {
             manifestQuat &&
             shouldUseManifestRotationQuat(manifestQuat, basePlacement.radialDir),
           );
-          const hasEcoTiles =
-            this.activeBodyId === poi.parentBody.data.id && this.activeHasEcoTiles;
           const manifestOrigin = rec.result?.manifest.origin;
+          const originAltitude = this.usesManifestAltitude(poi.parentBody.data.id);
           const groundOffsetMeters =
-            usingManifestFrame && hasEcoTiles && manifestOrigin
+            originAltitude && manifestOrigin
               ? Math.hypot(manifestOrigin.x, manifestOrigin.y, manifestOrigin.z) -
                 basePlacement.distanceFromCenterMeters
               : this.activeBodyId === poi.parentBody.data.id && this.activeHeightmap
@@ -1266,7 +1328,7 @@ export class GroundedWorldLayer {
           const placement =
             groundOffsetMeters !== 0
               ? computeSurfacePlacement(
-                  poi.worldPos,
+                  framePos,
                   poi.parentBody.worldPos,
                   poi.parentBody.data.radiusMeters,
                   groundOffsetMeters,
@@ -1292,9 +1354,9 @@ export class GroundedWorldLayer {
             bodyId: this.activeBodyId,
             heightmap: this.activeHeightmap,
             mods: this.activeMods,
-            poiX: poi.worldPos.x,
-            poiY: poi.worldPos.y,
-            poiZ: poi.worldPos.z,
+            poiX: framePos.x,
+            poiY: framePos.y,
+            poiZ: framePos.z,
             targetWorldPos: targetPos,
             surfaceNormal: rec.surfaceNormal.clone(),
             quaternion: rec.holder.quaternion.clone(),
@@ -1309,6 +1371,7 @@ export class GroundedWorldLayer {
           usingManifestFrame && (rec.result?.manifest.modules?.length ?? 0) > 1;
         if (
           !preserveRigidFrame &&
+          !(rec.result?.manifest.origin && this.usesManifestAltitude(poi.parentBody.data.id)) &&
           this.activeBodyId === poi.parentBody.data.id &&
           this.activeHeightmap &&
           rec.groundedBodyId !== this.activeBodyId &&
@@ -1325,7 +1388,19 @@ export class GroundedWorldLayer {
       } else {
         rec.holder.quaternion.identity();
       }
-      rec.targetWorldPos = targetPos;
+      if (grounded && poi.parentBody) {
+        // Body frame -> world: spin the holder and its target about the body centre.
+        if (spinAngle !== 0) {
+          rec.holder.quaternion.premultiply(this.spinQuatScratch.setFromAxisAngle(this.spinAxis, spinAngle));
+        }
+        if (!rec.targetWorldPos || rec.targetWorldPos === poi.worldPos) {
+          rec.targetWorldPos = { x: 0, y: 0, z: 0 };
+        }
+        bodyFrameToWorld(targetPos, poi.parentBody.worldPos, spinAngle, rec.targetWorldPos);
+        targetPos = rec.targetWorldPos;
+      } else {
+        rec.targetWorldPos = targetPos;
+      }
 
       rec.holder.position.set(
         (targetPos.x - cameraOrigin.x) * worldScale,
@@ -1333,6 +1408,11 @@ export class GroundedWorldLayer {
         (targetPos.z - cameraOrigin.z) * worldScale,
       );
       rec.holder.scale.setScalar(worldScale);
+      if (rec.detail && rec.result) {
+        // The star map camera sits at the origin; the swapper wants it in the POI's metres.
+        rec.holder.updateMatrixWorld(true);
+        rec.detail.update(rec.result.group.worldToLocal(this.detailCamScratch.set(0, 0, 0)));
+      }
 
       if (anyReadyVisible) {
         const sx = this.starWorldPos.x - targetPos.x;
@@ -1344,13 +1424,23 @@ export class GroundedWorldLayer {
     }
 
     // Remove POIs from previous systems
-    for (const poiId of Array.from(this.managedPois.keys())) {
+    // Deleting the current entry while iterating a Map is safe
+    for (const poiId of this.managedPois.keys()) {
       if (!seenIds.has(poiId)) {
         this.disposeManagedPoi(poiId);
       }
     }
 
     this.poiSunLight.visible = anyReadyVisible;
+  }
+
+  /**
+   * The manifest origin is the game's own altitude for a structure. It is used unless the body's
+   * terrain has no real eco tiles (synthetic flattening), where the sampled ground wins. Modules
+   * then keep their rigid layout: re-seating by bounding box would lift anything with shafts below.
+   */
+  private usesManifestAltitude(bodyId: string): boolean {
+    return this.activeBodyId !== bodyId || !this.terrainDataReady || this.activeHasEcoTiles;
   }
 
   private groundPoiModulesToTerrain(
@@ -1453,6 +1543,7 @@ export class GroundedWorldLayer {
       abortController,
       result: null,
       holder: null,
+      detail: null,
       transitGroup: null,
       transitAbort,
       surfaceNormal: new THREE.Vector3(0, 1, 0),
@@ -1489,26 +1580,46 @@ export class GroundedWorldLayer {
         entry.path,
         abortController.signal,
         this.buildPoiLoadOptions(preset, distMeters),
+        {
+          budget: STARMAP_POI_BUDGET,
+          sink: {
+            // The POI shows as soon as its manifest is known; modules are appended as they stream in
+            onManifest: (partial) => {
+              if (
+                abortController.signal.aborted ||
+                this.managedPois.get(poiId) !== rec
+              ) {
+                return;
+              }
+              const holder = new THREE.Group();
+              holder.name = `grounded-poi:${poiId}`;
+              holder.add(partial.group);
+              if (rec.transitGroup) {
+                holder.add(rec.transitGroup);
+              }
+              this.poisGroup.add(holder);
+              rec.result = partial;
+              rec.holder = holder;
+              rec.detail = this.createDetail(partial);
+              rec.state = 'ready';
+            },
+            onBatch: (batch) => {
+              if (
+                abortController.signal.aborted ||
+                this.managedPois.get(poiId) !== rec ||
+                !rec.result
+              ) {
+                disposeObjectSubtree(batch);
+                return;
+              }
+              rec.detail?.register(batch);
+              rec.result.group.add(batch);
+              // New modules need grounding against the terrain too
+              rec.groundedBodyId = null;
+            },
+          },
+        },
       )
-      .then((loaded) => {
-        if (
-          abortController.signal.aborted ||
-          this.managedPois.get(poiId) !== rec
-        ) {
-          disposeObjectSubtree(loaded.group);
-          return;
-        }
-        const holder = new THREE.Group();
-        holder.name = `grounded-poi:${poiId}`;
-        holder.add(loaded.group);
-        if (rec.transitGroup) {
-          holder.add(rec.transitGroup);
-        }
-        this.poisGroup.add(holder);
-        rec.result = loaded;
-        rec.holder = holder;
-        rec.state = 'ready';
-      })
       .catch(() => {
         if (this.managedPois.get(poiId) === rec) {
           rec.state = 'error';
@@ -1516,6 +1627,10 @@ export class GroundedWorldLayer {
       });
 
     return rec;
+  }
+
+  private createDetail(poi: LoadedPoiResult) {
+    return streamedPoiDetail(this.poiLoader, poi.manifest.modules ?? [], this.assetBaseUrl);
   }
 
   private reloadPoiForPreset(
@@ -1535,6 +1650,7 @@ export class GroundedWorldLayer {
         rec.catalogEntry.path,
         abortController.signal,
         this.buildPoiLoadOptions(preset, distMeters),
+        { budget: STARMAP_POI_BUDGET },
       )
       .then((loaded) => {
         if (
@@ -1544,6 +1660,12 @@ export class GroundedWorldLayer {
         ) {
           disposeObjectSubtree(loaded.group);
           return;
+        }
+        rec.detail?.reset();
+        rec.detail = this.createDetail(loaded);
+        for (const batch of [...loaded.group.children] as THREE.Group[]) {
+          // Boxes must be in the POI's metres, so register before it goes under the scaled holder.
+          rec.detail.register(batch);
         }
         const oldHolder = rec.holder;
         const holder = new THREE.Group();
@@ -1599,6 +1721,8 @@ export class GroundedWorldLayer {
     const rec = this.managedPois.get(poiId);
     if (!rec) return;
     rec.abortController.abort();
+    rec.detail?.reset();
+    rec.detail = null;
     rec.transitAbort?.abort();
     rec.transitAbort = null;
     if (rec.holder) {
@@ -1627,6 +1751,7 @@ export class GroundedWorldLayer {
   public dispose(): void {
     this.resetTerrainIndex();
     this.clearActiveTerrain();
+    this.disposeTerrainWorker();
     this.clearPois();
     this.poiLoader.clearCache();
   }

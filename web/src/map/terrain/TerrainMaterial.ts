@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { nightVisionUniform } from '../shared/nightVision.ts';
 
 export const MAX_TERRAIN_HOLES = 32;
 
@@ -23,6 +24,7 @@ export interface TerrainMaterialUniformPatch {
 const TERRAIN_VERTEX = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
+  #include <clipping_planes_pars_vertex>
 
   attribute vec3 aPosQ;
   attribute vec2 aOctNrm;
@@ -37,6 +39,7 @@ const TERRAIN_VERTEX = /* glsl */ `
 
   varying vec3 vWorldNormal;
   varying vec3 vPlanetPos;
+  varying vec3 vRadialUp;
   varying vec4 vVertColor;
   varying float vCameraDist;
 
@@ -65,17 +68,23 @@ const TERRAIN_VERTEX = /* glsl */ `
     vCameraDist = length(mvPos.xyz);
     vWorldNormal = normalize(mat3(modelMatrix) * finalNrm);
     vPlanetPos = uTileOrigin + morphedPos;
+    // Same space as vWorldNormal: the tile mesh is rotated by the body's spin.
+    vRadialUp = mat3(modelMatrix) * vPlanetPos;
     vVertColor = aColor;
 
     gl_Position = projectionMatrix * mvPos;
+    vec4 mvPosition = mvPos;
+    #include <clipping_planes_vertex>
     #include <logdepthbuf_vertex>
   }
 `;
 
 const TERRAIN_FRAGMENT = /* glsl */ `
   #include <logdepthbuf_pars_fragment>
+  #include <clipping_planes_pars_fragment>
 
   uniform vec3 uSunDir;
+  uniform float uNightVision;
   uniform vec3 uNearColor;
   uniform vec3 uMidColor;
   uniform vec3 uFarColor;
@@ -84,18 +93,18 @@ const TERRAIN_FRAGMENT = /* glsl */ `
   uniform float uFarDist;
   uniform float uHumidity;
   uniform float uUseVertexColors;
-#ifdef USE_TERRAIN_HOLES
+  // Hole loop is always compiled (count 0 = no-op) so every tile shares one program.
   uniform int uHoleCount;
   uniform vec4 uHoles[${MAX_TERRAIN_HOLES}];
-#endif
 
   varying vec3 vWorldNormal;
   varying vec3 vPlanetPos;
+  varying vec3 vRadialUp;
   varying vec4 vVertColor;
   varying float vCameraDist;
 
   void main() {
-#ifdef USE_TERRAIN_HOLES
+    #include <clipping_planes_fragment>
     // Cave/underground cutout spheres in planet-local meters
     for (int i = 0; i < ${MAX_TERRAIN_HOLES}; i++) {
       if (i >= uHoleCount) break;
@@ -104,10 +113,9 @@ const TERRAIN_FRAGMENT = /* glsl */ `
         discard;
       }
     }
-#endif
 
     vec3 n = normalize(vWorldNormal);
-    vec3 radialUp = normalize(vPlanetPos + vec3(0.0, 0.0, 1e-6));
+    vec3 radialUp = normalize(vRadialUp);
     float slope = 1.0 - clamp(dot(n, radialUp), 0.0, 1.0);
 
     // Distance-blended color stages (near -> mid -> far)
@@ -121,33 +129,41 @@ const TERRAIN_FRAGMENT = /* glsl */ `
     vec3 albedo = mix(distColor, uBedrockColor, bedrockMask);
     albedo = mix(albedo, albedo * vVertColor.rgb, uUseVertexColors);
 
-    // Day/night illumination with readable cool hemisphere fill on shadowed ridges/craters
+    // Soft day/night terminator: wrapped lambert blended with a smoothed falloff,
+    // then a dim cool night side that keeps relief readable without a hard cut.
     float ndotl = dot(n, normalize(uSunDir));
     float diffuse = max(ndotl, 0.0);
-    float wrapDiffuse = max((ndotl + 0.38) / 1.38, 0.0);
+    float wrapL = clamp((ndotl + 0.2) / 1.2, 0.0, 1.0);
+    float term = wrapL * wrapL * (3.0 - 2.0 * wrapL);
+    float dayAmt = 0.55 * term + 0.45 * diffuse;
+    dayAmt = mix(dayAmt, max(dayAmt, 0.62), uNightVision);
     float hemiFill = 0.5 + 0.5 * dot(n, radialUp);
-    float nightAmbient = mix(0.38, 0.56, hemiFill);
-    vec3 ambientFill = albedo * nightAmbient + vec3(0.035, 0.055, 0.085) * (1.0 - diffuse) * hemiFill;
-    vec3 lit = ambientFill + albedo * (wrapDiffuse * 0.14 + diffuse * 0.64);
+    vec3 nightTint = vec3(0.42, 0.56, 0.86);
+    vec3 nightLight = albedo * nightTint * mix(0.035, 0.09, hemiFill);
+    vec3 lit = nightLight + albedo * dayAmt * 0.95;
+    // Night vision needs a floor: dark rock lit by a factor alone still reads as black.
+    vec3 nvLit = (albedo * 0.6 + vec3(0.07, 0.09, 0.09)) * (1.0 - 0.6 * smoothstep(0.0, 0.3, slope));
+    lit = mix(lit, max(lit, nvLit), uNightVision);
 
     gl_FragColor = vec4(lit, 1.0);
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;
 
+// Read-only placeholder shared by every tile that has no holes (count = 0 means it is never read).
+// Replaced by a private array the first time a tile actually receives holes.
+const SHARED_EMPTY_HOLES: THREE.Vector4[] = Array.from(
+  { length: MAX_TERRAIN_HOLES },
+  () => new THREE.Vector4(0, 0, 0, 0),
+);
+
 export function createTerrainMaterial(
   initial: TerrainMaterialUniformPatch = {},
 ): THREE.ShaderMaterial {
-  const holeArray: THREE.Vector4[] = [];
-  for (let i = 0; i < MAX_TERRAIN_HOLES; i += 1) {
-    holeArray.push(new THREE.Vector4(0, 0, 0, 0));
-  }
-
-  const hasInitialHoles = Boolean(initial.holes && initial.holes.length > 0);
   const material = new THREE.ShaderMaterial({
     vertexShader: TERRAIN_VERTEX,
     fragmentShader: TERRAIN_FRAGMENT,
-    defines: hasInitialHoles ? { USE_TERRAIN_HOLES: '' } : {},
     uniforms: {
       uBoxMin: { value: new THREE.Vector3(0, 0, 0) },
       uBoxSize: { value: new THREE.Vector3(1, 1, 1) },
@@ -155,6 +171,7 @@ export function createTerrainMaterial(
       uMorphScale: { value: 1 },
       uTileOrigin: { value: new THREE.Vector3(0, 0, 0) },
       uSunDir: { value: new THREE.Vector3(1, 0, 0) },
+      uNightVision: nightVisionUniform,
       uNearColor: { value: new THREE.Color('#64748b') },
       uMidColor: { value: new THREE.Color('#475569') },
       uFarColor: { value: new THREE.Color('#334155') },
@@ -164,7 +181,7 @@ export function createTerrainMaterial(
       uHumidity: { value: 0.35 },
       uUseVertexColors: { value: 0 },
       uHoleCount: { value: 0 },
-      uHoles: { value: holeArray },
+      uHoles: { value: SHARED_EMPTY_HOLES },
     },
   });
 
@@ -237,20 +254,19 @@ export function updateTerrainMaterialUniforms(
   if (patch.holes !== undefined) {
     const count = Math.min(MAX_TERRAIN_HOLES, patch.holes.length);
     u.uHoleCount.value = count;
-    const target = u.uHoles.value as THREE.Vector4[];
-    for (let i = 0; i < count; i += 1) {
-      const h = patch.holes[i];
-      target[i].set(h[0], h[1], h[2], h[3]);
-    }
-    const hadHoles = 'USE_TERRAIN_HOLES' in material.defines;
-    const hasHoles = count > 0;
-    if (hasHoles !== hadHoles) {
-      if (hasHoles) {
-        material.defines.USE_TERRAIN_HOLES = '';
-      } else {
-        delete material.defines.USE_TERRAIN_HOLES;
+    if (count > 0) {
+      // Allocate the private hole array only for tiles that really have holes.
+      if (u.uHoles.value === SHARED_EMPTY_HOLES) {
+        u.uHoles.value = Array.from(
+          { length: MAX_TERRAIN_HOLES },
+          () => new THREE.Vector4(0, 0, 0, 0),
+        );
       }
-      material.needsUpdate = true;
+      const target = u.uHoles.value as THREE.Vector4[];
+      for (let i = 0; i < count; i += 1) {
+        const h = patch.holes[i];
+        target[i].set(h[0], h[1], h[2], h[3]);
+      }
     }
   }
 }

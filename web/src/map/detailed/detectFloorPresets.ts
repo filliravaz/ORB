@@ -12,6 +12,8 @@ export interface FloorDetectionOptions {
   cutOffsetMeters?: number;
   /** Maximum number of floor presets to return excluding "All" (default: 6). */
   maxFloors?: number;
+  /** Upper bound on triangles sampled across all meshes, keeping detection cheap on huge POIs (default: 1.5M). */
+  maxTotalTriangles?: number;
 }
 
 interface FloorPeak {
@@ -68,6 +70,7 @@ export function detectFloorPresets(
   const minFloorSeparation = options?.minFloorSeparation ?? 2.5;
   const cutOffsetMeters = options?.cutOffsetMeters ?? 2.4;
   const maxFloors = options?.maxFloors ?? 6;
+  const maxTotalTriangles = options?.maxTotalTriangles ?? 1_500_000;
 
   root.updateMatrixWorld(true);
 
@@ -105,6 +108,17 @@ export function detectFloorPresets(
   // Safety cap for extremely dense meshes so loading stays responsive
   const MAX_TRIANGLES_PER_MESH = 120_000;
 
+  let totalTriangles = 0;
+  for (const mesh of targetMeshes) {
+    const pos = mesh.geometry?.getAttribute('position');
+    if (!pos || pos.count < 3) continue;
+    const index = mesh.geometry.getIndex();
+    totalTriangles += Math.floor((index ? index.count : pos.count) / 3);
+  }
+  // Sample uniformly across the whole POI when its total triangle count exceeds the global cap
+  const globalStride =
+    totalTriangles > maxTotalTriangles ? Math.ceil(totalTriangles / maxTotalTriangles) : 1;
+
   for (const mesh of targetMeshes) {
     const geom = mesh.geometry;
     const pos = geom?.getAttribute('position');
@@ -114,10 +128,10 @@ export function detectFloorPresets(
     const triCount = Math.floor((index ? index.count : pos.count) / 3);
     if (triCount <= 0) continue;
 
-    const stride =
-      triCount > MAX_TRIANGLES_PER_MESH
-        ? Math.ceil(triCount / MAX_TRIANGLES_PER_MESH)
-        : 1;
+    const stride = Math.max(
+      globalStride,
+      triCount > MAX_TRIANGLES_PER_MESH ? Math.ceil(triCount / MAX_TRIANGLES_PER_MESH) : 1,
+    );
     const mat = mesh.matrixWorld;
 
     for (let t = 0; t < triCount; t += stride) {

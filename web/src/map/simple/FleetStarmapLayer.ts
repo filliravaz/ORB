@@ -6,10 +6,27 @@ import type {
   Float64Vec3,
   ReferenceFrameResolver,
 } from './ReferenceFrameResolver';
+import {
+  bodyFixedToWorld,
+  worldToBodyFrame,
+  type BodyFixedRef,
+  type FrameVec3,
+} from './bodyFrame.ts';
+import {
+  assignSpreadIndices,
+  isZeroCoords,
+  markerKindFor,
+  shipClassKey,
+  spreadOffset,
+  surfaceForward,
+} from '../shared/playerMarkers.ts';
+import { ShipModelCache, type ShipClassAsset } from '../shared/ShipModelCache.ts';
 
 export interface ProjectedLabel {
   id: string;
-  kind: 'body' | 'poi' | 'pilot';
+  /** Position is approximate (telemetry sent zero coordinates; anchored at a named location). */
+  approximate?: boolean;
+  kind: 'body' | 'poi' | 'pilot' | 'belt';
   label: string;
   sublabel?: string;
   x: number;
@@ -18,6 +35,20 @@ export interface ProjectedLabel {
   selected: boolean;
   hasSos?: boolean;
   crimeStat?: number;
+  /** Belt labels only: true when the ring orbits a planet/moon rather than the star. */
+  moonRing?: boolean;
+}
+
+/** Belt ring must span at least this many pixels across before its label is shown. */
+const BELT_LABEL_MIN_DIAMETER_PX = 160;
+/** Moon rings only label when the camera is within this many ring radii of their parent. */
+const MOON_RING_NEAR_RADII = 6;
+/** Samples around the ring; the label anchors at the one lowest on screen. */
+const BELT_ANCHOR_SAMPLES = 32;
+
+/** Trail sample: world position at sample time, plus its body-fixed reference when on a body. */
+interface TrailPoint extends Float64Vec3 {
+  ref: BodyFixedRef | null;
 }
 
 interface PilotVisual {
@@ -36,7 +67,20 @@ interface PilotVisual {
   trailLine: THREE.Line;
   trailGeo: THREE.BufferGeometry;
   trailBuffer: Float32Array;
-  trailHistory: Float64Vec3[];
+  trailHistory: TrailPoint[];
+  shipMesh: THREE.Mesh;
+  shipRim: THREE.LineSegments;
+  shipGeomRef: THREE.BufferGeometry | null;
+  shipClass: string;
+  locomotion: string;
+  headingDeg: number | null;
+  approximate: boolean;
+  anchorKey: string;
+  /** True when any trail point is body-fixed, so the trail must be re-uploaded as bodies spin. */
+  trailHasRef: boolean;
+  /** Body-fixed references for the previous and target samples (null = fixed in world space). */
+  prevRef: BodyFixedRef | null;
+  targetRef: BodyFixedRef | null;
   trailDirty: boolean;
   lastTrailCamX: number;
   lastTrailCamY: number;
@@ -64,6 +108,18 @@ export class FleetStarmapLayer {
   private visuals = new Map<string, PilotVisual>();
   private resolver: ReferenceFrameResolver;
   private trailsVisible = true;
+  private readonly shipModels = new ShipModelCache();
+  private readonly shipRequested = new Set<string>();
+  private readonly emptyGeo = new THREE.BufferGeometry();
+  private spreadDirty = true;
+  private readonly spreadIndex = new Map<string, number>();
+  private readonly poleAxis = { x: 0, y: 1, z: 0 };
+  private readonly fwdScratch = { x: 0, y: 0, z: 0 };
+  private spinSource: ((bodyId: string) => number) | null = null;
+  private readonly scratchPrev: FrameVec3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchTarget: FrameVec3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchTrail: FrameVec3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchLocal: FrameVec3 = { x: 0, y: 0, z: 0 };
 
   // Shared tactical geometries
   private chevronGeo = new THREE.ConeGeometry(0.55, 1.8, 4);
@@ -74,7 +130,15 @@ export class FleetStarmapLayer {
   private tmpQuat = new THREE.Quaternion();
   private tmpDir = new THREE.Vector3();
   private tmpProj = new THREE.Vector3();
+  private readonly beltCenter = new THREE.Vector3();
+  private readonly beltSample = { x: 0, y: 0, z: 0 };
   private tmpScreen = { x: 0, y: 0 };
+
+  // Per-frame reuse: active pilot ids, SOS senders (recomputed only when alerts change), label colors
+  private readonly activeIds = new Set<string>();
+  private sosAlertsRef: unknown = null;
+  private sosSenders: Set<string> = new Set();
+  private readonly poiColorCache = new Map<number, string>();
 
   constructor(resolver: ReferenceFrameResolver) {
     this.resolver = resolver;
@@ -100,12 +164,27 @@ export class FleetStarmapLayer {
   ): void {
     const { pilots, alerts } = useFleetStore.getState();
 
-    // Build set of callsigns with active SOS alerts
-    const sosSenders = getActiveSosCallsigns(alerts);
+    // Set of callsigns with active SOS alerts; the store replaces `alerts` immutably, so memoize by reference
+    if (alerts !== this.sosAlertsRef) {
+      this.sosAlertsRef = alerts;
+      this.sosSenders = getActiveSosCallsigns(alerts);
+    }
+    const sosSenders = this.sosSenders;
 
-    const activeIds = new Set<string>();
+    const activeIds = this.activeIds;
+    activeIds.clear();
 
-    for (const pilotId of Object.keys(pilots)) {
+    if (this.spreadDirty) {
+      this.spreadDirty = false;
+      const entries: Array<{ id: string; anchorKey: string }> = [];
+      for (const v of this.visuals.values()) {
+        if (v.approximate && v.hasPosition) entries.push({ id: v.pilotId, anchorKey: v.anchorKey });
+      }
+      this.spreadIndex.clear();
+      for (const [id, idx] of assignSpreadIndices(entries)) this.spreadIndex.set(id, idx);
+    }
+
+    for (const pilotId in pilots) {
       const pilot = pilots[pilotId];
       if (!pilot) continue;
       activeIds.add(pilotId);
@@ -113,6 +192,7 @@ export class FleetStarmapLayer {
       let visual = this.visuals.get(pilotId);
       if (!visual) {
         visual = this.createPilotVisual(pilotId, pilot.callsign);
+        this.spreadDirty = true;
         this.visuals.set(pilotId, visual);
       }
 
@@ -122,6 +202,8 @@ export class FleetStarmapLayer {
       visual.speed = pilot.position?.speed ?? 0;
       visual.hasSos = sosSenders.has(pilot.callsign.trim().toLowerCase());
       visual.chevronMesh.userData.name = pilot.callsign;
+      visual.shipClass = pilot.status?.shipClass ?? '';
+      visual.locomotion = pilot.status?.locomotion ?? '';
 
       // Consume latest telemetry sample from positionHistory ring buffer
       const history = pilot.positionHistory;
@@ -134,6 +216,10 @@ export class FleetStarmapLayer {
         if (!visual.hasPosition || latestTs !== visual.lastSampleServerTs) {
           const resolved = this.resolver.resolve(latestPos);
           if (resolved) {
+            visual.approximate = isZeroCoords(latestPos.coords);
+            visual.anchorKey = `${resolved.parentBodyId ?? ''}|${resolved.resolvedFrame}`;
+            visual.headingDeg = latestPos.aimDirection ? latestPos.aimDirection.headingDeg : null;
+            this.spreadDirty = true;
             const jumped =
               visual.hasPosition &&
               (latestTs < visual.lastSampleServerTs ||
@@ -145,12 +231,19 @@ export class FleetStarmapLayer {
               visual.hasPosition = true;
               visual.interpStartMs = nowPerfMs;
               visual.interpDurationMs = 0;
-              visual.trailHistory = [{ x: resolved.x, y: resolved.y, z: resolved.z }];
+              visual.trailHistory = [
+                { x: resolved.x, y: resolved.y, z: resolved.z, ref: resolved.bodyFixed ?? null },
+              ];
+              visual.trailHasRef = resolved.bodyFixed != null;
+              visual.prevRef = resolved.bodyFixed ?? null;
+              visual.targetRef = resolved.bodyFixed ?? null;
               visual.trailDirty = true;
             } else {
               const dtServer = latestTs - visual.lastSampleServerTs;
               visual.prevPos = { ...visual.renderPos };
+              visual.prevRef = this.referenceAtWorld(visual.targetRef, visual.renderPos);
               visual.targetPos = { x: resolved.x, y: resolved.y, z: resolved.z };
+              visual.targetRef = resolved.bodyFixed ?? null;
               visual.interpDurationMs = Math.min(Math.max(dtServer, 120), 600);
               visual.interpStartMs = nowPerfMs;
 
@@ -163,13 +256,11 @@ export class FleetStarmapLayer {
                   )
                 : Infinity;
               if (moved > 25) {
-                visual.trailHistory.push({
-                  x: resolved.x,
-                  y: resolved.y,
-                  z: resolved.z,
-                });
+                visual.trailHistory.push({ x: resolved.x, y: resolved.y, z: resolved.z, ref: resolved.bodyFixed ?? null });
+                if (resolved.bodyFixed) visual.trailHasRef = true;
                 if (visual.trailHistory.length > MAX_TRAIL_POINTS) {
                   visual.trailHistory.shift();
+                  visual.trailHasRef = visual.trailHistory.some((pt) => pt.ref != null);
                 }
                 visual.trailDirty = true;
               }
@@ -211,12 +302,34 @@ export class FleetStarmapLayer {
           ? (nowPerfMs - visual.interpStartMs) / visual.interpDurationMs
           : 1;
       const t = Math.max(0, Math.min(rawT, 1.15));
-      visual.renderPos.x =
-        visual.prevPos.x + (visual.targetPos.x - visual.prevPos.x) * t;
-      visual.renderPos.y =
-        visual.prevPos.y + (visual.targetPos.y - visual.prevPos.y) * t;
-      visual.renderPos.z =
-        visual.prevPos.z + (visual.targetPos.z - visual.prevPos.z) * t;
+      const prevW = this.sampleWorld(visual.prevPos, visual.prevRef, this.scratchPrev);
+      const targW = this.sampleWorld(visual.targetPos, visual.targetRef, this.scratchTarget);
+      visual.renderPos.x = prevW.x + (targW.x - prevW.x) * t;
+      visual.renderPos.y = prevW.y + (targW.y - prevW.y) * t;
+      visual.renderPos.z = prevW.z + (targW.z - prevW.z) * t;
+
+      // Approximate players sharing an anchor are spread out tangentially (body spin frame).
+      if (visual.approximate) {
+        const idx = this.spreadIndex.get(pilotId) ?? 0;
+        if (idx > 0) {
+          const ddx = visual.renderPos.x - cameraOrigin.x;
+          const ddy = visual.renderPos.y - cameraOrigin.y;
+          const ddz = visual.renderPos.z - cameraOrigin.z;
+          const spacing = Math.max(Math.hypot(ddx, ddy, ddz) * 0.02, 500);
+          const off = spreadOffset(idx, spacing);
+          if (visual.targetRef) {
+            const a = this.spinOf(visual.targetRef.bodyId);
+            const c = Math.cos(a);
+            const sn = Math.sin(a);
+            // Tangent offset in the scene x/z plane, rotated by the body's spin
+            visual.renderPos.x += off.x * c + off.y * sn;
+            visual.renderPos.z += -off.x * sn + off.y * c;
+          } else {
+            visual.renderPos.x += off.x;
+            visual.renderPos.z += off.y;
+          }
+        }
+      }
 
       // Position relative to Float64 floating camera origin
       const dx = visual.renderPos.x - cameraOrigin.x;
@@ -247,11 +360,41 @@ export class FleetStarmapLayer {
         visual.chevronMat.color.setHex(0x38bdf8);
       }
 
-      // Orient chevron along aim direction
-      this.tmpDir.copy(visual.aimDir).normalize();
+      // Marker kind: ship model when seated in a known class (lazy), otherwise the arrow
+      const kind = markerKindFor(visual.locomotion, visual.shipClass);
+      const asset = kind === 'ship' ? this.shipAssetFor(visual.shipClass) : null;
+      if (asset) {
+        if (visual.shipGeomRef !== asset.geometry) {
+          visual.shipMesh.geometry = asset.geometry;
+          visual.shipRim.geometry = asset.edges;
+          visual.shipGeomRef = asset.geometry;
+        }
+        visual.shipMesh.material = this.shipModels.material(visual.chevronMat.color.getHex());
+        visual.shipMesh.visible = true;
+        visual.chevronMesh.visible = false;
+      } else {
+        visual.shipMesh.visible = false;
+        visual.chevronMesh.visible = true;
+      }
+
+      // Orient along the surface heading (ships on a body) or the aim direction
+      const useHeading = kind === 'ship' && visual.headingDeg !== null && visual.targetRef !== null;
+      if (useHeading && visual.targetRef) {
+        const c = visual.targetRef.center;
+        const up = {
+          x: visual.renderPos.x - c.x,
+          y: visual.renderPos.y - c.y,
+          z: visual.renderPos.z - c.z,
+        };
+        surfaceForward(up, this.poleAxis, visual.headingDeg ?? 0, this.fwdScratch);
+        this.tmpDir.set(this.fwdScratch.x, this.fwdScratch.y, this.fwdScratch.z);
+      } else {
+        this.tmpDir.copy(visual.aimDir).normalize();
+      }
       if (this.tmpDir.lengthSq() > 0.01) {
         this.tmpQuat.setFromUnitVectors(UP_AXIS, this.tmpDir);
         visual.chevronMesh.quaternion.copy(this.tmpQuat);
+        visual.shipMesh.quaternion.copy(this.tmpQuat);
       }
 
       // Crimestat halo
@@ -287,6 +430,7 @@ export class FleetStarmapLayer {
         const headZ = dz * worldScale;
         const needsUpload =
           visual.trailDirty ||
+          visual.trailHasRef ||
           count !== visual.lastTrailCount ||
           cameraOrigin.x !== visual.lastTrailCamX ||
           cameraOrigin.y !== visual.lastTrailCamY ||
@@ -298,9 +442,10 @@ export class FleetStarmapLayer {
           const buf = visual.trailBuffer;
           for (let i = 0; i < count; i++) {
             const pt = visual.trailHistory[i];
-            buf[i * 3] = (pt.x - cameraOrigin.x) * worldScale;
-            buf[i * 3 + 1] = (pt.y - cameraOrigin.y) * worldScale;
-            buf[i * 3 + 2] = (pt.z - cameraOrigin.z) * worldScale;
+            const pw = this.sampleWorld(pt, pt.ref, this.scratchTrail);
+            buf[i * 3] = (pw.x - cameraOrigin.x) * worldScale;
+            buf[i * 3 + 1] = (pw.y - cameraOrigin.y) * worldScale;
+            buf[i * 3 + 2] = (pw.z - cameraOrigin.z) * worldScale;
           }
           // Append live interpolated head
           buf[count * 3] = headX;
@@ -326,10 +471,10 @@ export class FleetStarmapLayer {
     }
 
     // Remove visuals for pilots who went offline
-    for (const [pilotId, visual] of this.visuals.entries()) {
-      if (!activeIds.has(pilotId)) {
+    for (const visual of this.visuals.values()) {
+      if (!activeIds.has(visual.pilotId)) {
         this.disposePilotVisual(visual);
-        this.visuals.delete(pilotId);
+        this.visuals.delete(visual.pilotId);
       }
     }
   }
@@ -390,10 +535,70 @@ export class FleetStarmapLayer {
       });
     }
 
+    // Asteroid belts / moon rings: screen-space labels anchored at the lowest visible ring point.
+    if (celestialLayer.areOrbitsVisible() && viewportHeight > 0) {
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const pxPerUnit = viewportHeight / (2 * Math.tan(fovRad / 2));
+      for (const belt of celestialLayer.getBelts()) {
+        const ringR = belt.outerRadiusM;
+        if (!(ringR > 0)) continue;
+        const centerScene = this.beltCenter.set(
+          (belt.worldPos.x - cameraOrigin.x) * worldScale,
+          (belt.worldPos.y - cameraOrigin.y) * worldScale,
+          (belt.worldPos.z - cameraOrigin.z) * worldScale,
+        );
+        const dist = camera.position.distanceTo(centerScene);
+        if (!(dist > 0)) continue;
+        const diameterPx = (2 * ringR * worldScale * pxPerUnit) / dist;
+        if (diameterPx < BELT_LABEL_MIN_DIAMETER_PX) continue;
+
+        const parentRec = belt.parentId ? celestialLayer.getBodyRecord(belt.parentId) : undefined;
+        const moonRing = parentRec !== undefined && parentRec.data.kind !== 'star';
+        if (moonRing && dist > ringR * worldScale * MOON_RING_NEAR_RADII) continue;
+
+        // Anchor: the in-view ring sample lowest on screen (largest sy).
+        let bestX = 0;
+        let bestY = -Infinity;
+        let found = false;
+        for (let k = 0; k < BELT_ANCHOR_SAMPLES; k++) {
+          const a = (k / BELT_ANCHOR_SAMPLES) * Math.PI * 2;
+          const sample = this.beltSample;
+          sample.x = belt.worldPos.x + Math.cos(a) * ringR;
+          sample.y = belt.worldPos.y;
+          sample.z = belt.worldPos.z + Math.sin(a) * ringR;
+          if (!projectPoint(sample)) continue;
+          if (this.tmpScreen.y > bestY) {
+            bestY = this.tmpScreen.y;
+            bestX = this.tmpScreen.x;
+            found = true;
+          }
+        }
+        if (!found) continue;
+
+        labels.push({
+          id: `belt:${belt.id}`,
+          kind: 'belt',
+          label: belt.name.toUpperCase(),
+          sublabel: moonRing ? 'MOON RING' : 'BELT',
+          x: bestX,
+          y: bestY,
+          color: '#cbd5e1',
+          selected: false,
+          moonRing,
+        });
+      }
+    }
+
     if (showPois) {
       for (const poi of celestialLayer.getAllPois()) {
         if (!poi.visibleNow) continue;
         if (!projectPoint(poi.worldPos)) continue;
+        const hex = poi.color.getHex();
+        let color = this.poiColorCache.get(hex);
+        if (color === undefined) {
+          color = `#${poi.color.getHexString()}`;
+          this.poiColorCache.set(hex, color);
+        }
         labels.push({
           id: poi.data.id,
           kind: 'poi',
@@ -401,7 +606,7 @@ export class FleetStarmapLayer {
           sublabel: poi.data.category,
           x: this.tmpScreen.x,
           y: this.tmpScreen.y,
-          color: `#${poi.color.getHexString()}`,
+          color,
           selected: selectedKind === 'poi' && selectedId === poi.data.id,
         });
       }
@@ -419,6 +624,7 @@ export class FleetStarmapLayer {
         sublabel: visual.shipName
           ? `${visual.shipName} · ${Math.round(visual.speed)} m/s`
           : `${Math.round(visual.speed)} m/s`,
+        approximate: visual.approximate,
         x: this.tmpScreen.x,
         y: this.tmpScreen.y,
         color:
@@ -434,6 +640,42 @@ export class FleetStarmapLayer {
     }
 
     return labels;
+  }
+
+  /** Supplies the current spin angle (radians) of a body id; used to place body-fixed pilots. */
+  public setSpinSource(source: (bodyId: string) => number): void {
+    this.spinSource = source;
+  }
+
+  private spinOf(bodyId: string): number {
+    return this.spinSource ? this.spinSource(bodyId) : 0;
+  }
+
+  /** World position of a sample: body-fixed samples follow the body's current spin. */
+  private sampleWorld(p: Float64Vec3, ref: BodyFixedRef | null, out: FrameVec3): FrameVec3 {
+    if (!ref) {
+      out.x = p.x;
+      out.y = p.y;
+      out.z = p.z;
+      return out;
+    }
+    return bodyFixedToWorld(ref, this.spinOf(ref.bodyId), out);
+  }
+
+  /** Body-fixed reference for a world position, using the body the target sample is anchored to. */
+  private referenceAtWorld(ref: BodyFixedRef | null, world: Float64Vec3): BodyFixedRef | null {
+    if (!ref) return null;
+    const angle = this.spinOf(ref.bodyId);
+    const w = worldToBodyFrame(world, ref.center, angle, this.scratchLocal);
+    return {
+      bodyId: ref.bodyId,
+      center: { ...ref.center },
+      local: {
+        x: w.x - ref.center.x,
+        y: w.y - ref.center.y,
+        z: w.z - ref.center.z,
+      },
+    };
   }
 
   public getPilotWorldPosition(pilotId: string): Float64Vec3 | null {
@@ -463,6 +705,13 @@ export class FleetStarmapLayer {
     const chevronMesh = new THREE.Mesh(this.chevronGeo, chevronMat);
     chevronMesh.userData = { kind: 'pilot', id: pilotId, name: callsign };
     group.add(chevronMesh);
+
+    const shipMesh = new THREE.Mesh(this.emptyGeo, this.shipModels.material(0x38bdf8));
+    shipMesh.visible = false;
+    shipMesh.userData = { kind: 'pilot', id: pilotId, name: callsign };
+    const shipRim = new THREE.LineSegments(this.emptyGeo, this.shipModels.rim);
+    shipMesh.add(shipRim);
+    group.add(shipMesh);
 
     const crimeMat = new THREE.MeshBasicMaterial({
       color: 0xef4444,
@@ -530,6 +779,17 @@ export class FleetStarmapLayer {
       trailGeo,
       trailBuffer,
       trailHistory: [],
+      shipMesh,
+      shipRim,
+      shipGeomRef: null,
+      shipClass: '',
+      locomotion: '',
+      headingDeg: null,
+      approximate: false,
+      anchorKey: '',
+      trailHasRef: false,
+      prevRef: null,
+      targetRef: null,
       trailDirty: true,
       lastTrailCamX: NaN,
       lastTrailCamY: NaN,
@@ -549,7 +809,24 @@ export class FleetStarmapLayer {
     };
   }
 
+  /** Returns the ship asset when loaded, null while loading or when unavailable; requests it once. */
+  private shipAssetFor(shipClass: string): ShipClassAsset | null {
+    if (!shipClass) return null;
+    const cached = this.shipModels.peek(shipClass);
+    if (cached !== undefined) return cached;
+    const key = shipClassKey(shipClass);
+    if (!this.shipRequested.has(key)) {
+      this.shipRequested.add(key);
+      void this.shipModels.request(shipClass);
+    }
+    return null;
+  }
+
   private disposePilotVisual(visual: PilotVisual): void {
+    this.spreadDirty = true;
+    // Ship geometry, rim and colour materials are shared through ShipModelCache: not disposed here.
+    visual.shipMesh.geometry = this.emptyGeo;
+    visual.shipRim.geometry = this.emptyGeo;
     visual.chevronMat.dispose();
     (visual.crimeHalo.material as THREE.Material).dispose();
     (visual.sosRingA.material as THREE.Material).dispose();
@@ -561,7 +838,8 @@ export class FleetStarmapLayer {
   }
 
   public dispose(): void {
-    for (const visual of this.visuals.values()) {
+    this.shipModels.dispose();
+    this.emptyGeo.dispose();    for (const visual of this.visuals.values()) {
       this.disposePilotVisual(visual);
     }
     this.visuals.clear();

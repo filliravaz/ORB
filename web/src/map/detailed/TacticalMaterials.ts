@@ -128,6 +128,7 @@ function hasUsableTexture(
   return list.some((mat) => {
     const candidate = mat as THREE.MeshStandardMaterial;
     return Boolean(
+      candidate.vertexColors ||
       candidate.map ||
         candidate.normalMap ||
         candidate.emissiveMap ||
@@ -144,18 +145,32 @@ function cloneWithClipping(
     const cloned = mat.clone();
     cloned.clippingPlanes = [slicePlane];
     cloned.clipShadows = true;
+    // Vertex-coloured models are thinned city geometry: their stored normals are smeared across
+    // hard corners and read as dark shards, so light them per face instead.
+    if (cloned.vertexColors) (cloned as THREE.MeshStandardMaterial).flatShading = true;
     cloned.needsUpdate = true;
     return cloned;
   };
   return Array.isArray(material) ? material.map(apply) : apply(material);
 }
 
+/**
+ * EdgesGeometry is computed synchronously on the main thread; on dense modules it
+ * costs over a second per mesh, so meshes above this triangle count get no edge overlay.
+ */
+const EDGE_OVERLAY_MAX_TRIANGLES = 12_000;
+
 function ensureEdgeOverlay(
   mesh: THREE.Mesh,
   material: THREE.LineBasicMaterial,
 ): THREE.LineSegments | undefined {
   if (!mesh.userData[EDGE_ATTACHED_KEY] && mesh.geometry) {
-    const edgesGeom = new THREE.EdgesGeometry(mesh.geometry, 26);
+    const geom = mesh.geometry;
+    const triangles = Math.floor((geom.getIndex()?.count ?? geom.getAttribute('position')?.count ?? 0) / 3);
+    if (triangles > EDGE_OVERLAY_MAX_TRIANGLES) {
+      return undefined;
+    }
+    const edgesGeom = new THREE.EdgesGeometry(geom, 26);
     const edgeLines = new THREE.LineSegments(edgesGeom, material);
     edgeLines.userData[EDGE_OVERLAY_KEY] = true;
     edgeLines.raycast = () => {};
@@ -170,11 +185,50 @@ function ensureEdgeOverlay(
  * Lazily attaches `EdgesGeometry` line overlays once per mesh so switching
  * looks is instantaneous and allocation-free after the initial pass.
  */
+/** Edge overlay work postponed to a frame-budgeted queue (see `runDeferredEdgeJob`). */
+export interface DeferredEdgeJob {
+  mesh: THREE.Mesh;
+  material: THREE.LineBasicMaterial;
+  renderOrder?: number;
+  /** Mesh material at enqueue time; the job is dropped if the look changed since. */
+  expectedMaterial: THREE.Material | THREE.Material[];
+}
+
+function attachEdges(
+  mesh: THREE.Mesh,
+  material: THREE.LineBasicMaterial,
+  renderOrder: number | undefined,
+  deferred: DeferredEdgeJob[] | undefined,
+): void {
+  if (deferred) {
+    deferred.push({ mesh, material, renderOrder, expectedMaterial: mesh.material });
+    return;
+  }
+  const edgeLines = ensureEdgeOverlay(mesh, material);
+  if (edgeLines) {
+    edgeLines.visible = true;
+    edgeLines.material = material;
+    if (renderOrder !== undefined) edgeLines.renderOrder = renderOrder;
+  }
+}
+
+/** Runs one deferred edge job (EdgesGeometry build) unless the mesh's look has changed. */
+export function runDeferredEdgeJob(job: DeferredEdgeJob): void {
+  if (job.mesh.material !== job.expectedMaterial) return;
+  attachEdges(job.mesh, job.material, job.renderOrder, undefined);
+}
+
+/**
+ * Applies the selected tactical look + X-Ray mode to every mesh under `root`.
+ * With `deferredEdges`, edge overlays are queued instead of built inline so large
+ * streamed batches do not stall a frame.
+ */
 export function applyTacticalMaterials(
   root: THREE.Object3D,
   bundle: TacticalMaterialBundle,
   look: TacticalLook,
   xray: boolean,
+  deferredEdges?: DeferredEdgeJob[],
 ): void {
   const meshes: THREE.Mesh[] = [];
 
@@ -199,12 +253,7 @@ export function applyTacticalMaterials(
     if (xray) {
       mesh.material = bundle.xrayMesh;
       mesh.renderOrder = 1;
-      const edgeLines = ensureEdgeOverlay(mesh, bundle.xrayEdge);
-      if (edgeLines) {
-        edgeLines.visible = true;
-        edgeLines.material = bundle.xrayEdge;
-        edgeLines.renderOrder = 2;
-      }
+      attachEdges(mesh, bundle.xrayEdge, 2, deferredEdges);
       continue;
     }
 
@@ -212,25 +261,15 @@ export function applyTacticalMaterials(
 
     if (look === 'holo') {
       mesh.material = bundle.holoMesh;
-      const edgeLines = ensureEdgeOverlay(mesh, bundle.holoEdge);
-      if (edgeLines) {
-        edgeLines.visible = true;
-        edgeLines.material = bundle.holoEdge;
-        edgeLines.renderOrder = 1;
-      }
+      attachEdges(mesh, bundle.holoEdge, 1, deferredEdges);
     } else if (look === 'clay') {
       mesh.material = bundle.clayMesh;
-      const edgeLines = ensureEdgeOverlay(mesh, bundle.clayEdge);
-      if (edgeLines) {
-        edgeLines.visible = true;
-        edgeLines.material = bundle.clayEdge;
-        edgeLines.renderOrder = 0;
-      }
+      attachEdges(mesh, bundle.clayEdge, 0, deferredEdges);
     } else {
       const original = mesh.userData[ORIGINAL_MATERIAL_KEY] as
         | THREE.Material
         | THREE.Material[];
-      if (hasUsableTexture(original)) {
+      if (mesh.userData.__orbKeepMaterial || hasUsableTexture(original)) {
         if (!(TEXTURED_CLIPPED_KEY in mesh.userData)) {
           mesh.userData[TEXTURED_CLIPPED_KEY] = cloneWithClipping(
             original,
@@ -249,11 +288,7 @@ export function applyTacticalMaterials(
       } else {
         // Fallback to clay if the GLB or synthetic geometry has no textures.
         mesh.material = bundle.clayMesh;
-        const edgeLines = ensureEdgeOverlay(mesh, bundle.clayEdge);
-        if (edgeLines) {
-          edgeLines.visible = true;
-          edgeLines.material = bundle.clayEdge;
-        }
+        attachEdges(mesh, bundle.clayEdge, undefined, deferredEdges);
       }
     }
   }

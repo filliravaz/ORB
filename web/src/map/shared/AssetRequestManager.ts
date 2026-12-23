@@ -161,8 +161,7 @@ export class AssetRequestManager {
     } else {
       entry = this.createEntry(key, url, kind, priorityRank, options.cache, useMemoryCache);
       this.inFlight.set(key, entry);
-      this.queue.push(entry);
-      this.sortQueue();
+      this.insertQueued(entry);
       this.pump();
     }
 
@@ -306,6 +305,18 @@ export class AssetRequestManager {
 
   private sortQueue(): void {
     this.queue.sort((a, b) => b.priority - a.priority);
+  }
+
+  /**
+   * Inserts a new entry keeping the queue ordered by descending priority, FIFO within a priority
+   * (same ordering as a stable `sortQueue()`), without re-sorting the whole queue per request.
+   */
+  private insertQueued(entry: InFlightEntry): void {
+    let idx = this.queue.length;
+    while (idx > 0 && this.queue[idx - 1].priority < entry.priority) {
+      idx -= 1;
+    }
+    this.queue.splice(idx, 0, entry);
   }
 
   private pump(): void {

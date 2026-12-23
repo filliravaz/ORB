@@ -13,6 +13,7 @@ import {
 } from '../shared/AssetRequestManager';
 import type { FloorPreset } from './HeightSliceController';
 import {
+  getBoundingSphereRadius,
   type ModuleLodSelectionOptions,
   selectModuleAssetPath,
 } from './PoiStreamManager';
@@ -45,8 +46,66 @@ export interface LoadedPoiResult {
   source: 'http' | 'local' | 'synthetic';
 }
 
+/**
+ * Hard caps for one POI so no single structure set can exhaust the browser.
+ * `maxTriangles` counts triangles as drawn (template triangles x instances).
+ * `maxFetchBytes` caps the GLB bytes downloaded and parsed for one POI.
+ * Modules are admitted nearest/largest first, so the cut-off drops far detail.
+ */
+export interface PoiStreamBudget {
+  maxTriangles: number;
+  maxFetchBytes: number;
+}
+
+export const DETAILED_POI_BUDGET: PoiStreamBudget = {
+  maxTriangles: 6_000_000,
+  maxFetchBytes: 128 * 1024 * 1024,
+};
+
+export const STARMAP_POI_BUDGET: PoiStreamBudget = {
+  maxTriangles: 3_000_000,
+  maxFetchBytes: 64 * 1024 * 1024,
+};
+
+export interface PoiStreamProgress {
+  loaded: number;
+  total: number;
+}
+
+/**
+ * Receives POI geometry as it streams in. Without a sink, batches are appended
+ * straight to the root group.
+ */
+export interface PoiStreamSink {
+  /** Called once the manifest is known. `result.group` is empty and can be added to a scene. */
+  onManifest?: (result: LoadedPoiResult) => void;
+  /** Called with each finished batch. The sink owns adding it to `result.group`. */
+  onBatch?: (batch: THREE.Group) => void;
+  onProgress?: (progress: PoiStreamProgress) => void;
+}
+
+export interface PoiStreamOptions {
+  budget?: PoiStreamBudget;
+  sink?: PoiStreamSink;
+  /** Parallel network fetches (parsing is always serialized). Default 3. */
+  fetchConcurrency?: number;
+}
+
 function normalizeAssetPath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const err = new Error('The operation was aborted.');
+    err.name = 'AbortError';
+    throw err;
+  }
+}
+
+/** Yields to the event loop so input and rendering run between heavy steps. */
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /**
@@ -267,6 +326,22 @@ function appendBatchedModuleGroup(
   }
 }
 
+/** Triangle count of one template as drawn once per instance (cached on the template). */
+function templateTriangleCount(template: THREE.Group): number {
+  const cached = template.userData.__orbTriangles as number | undefined;
+  if (cached !== undefined) return cached;
+  let tris = 0;
+  template.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geom = mesh.geometry;
+    const count = geom.getIndex()?.count ?? geom.getAttribute('position')?.count ?? 0;
+    tris += Math.floor(count / 3);
+  });
+  template.userData.__orbTriangles = tris;
+  return tris;
+}
+
 function buildTerrainMeshFromHeightmap(
   buffer: ArrayBuffer,
   meta?: PoiTerrainMeta,
@@ -317,7 +392,7 @@ function buildTerrainMeshFromHeightmap(
 }
 
 function computeGroupBounds(
-  group: THREE.Group,
+  box: THREE.Box3,
   manifest: PoiManifest,
 ): { minY: number; maxY: number; radius: number } {
   if (manifest.bounds) {
@@ -330,13 +405,10 @@ function computeGroupBounds(
     };
   }
 
-  const box = new THREE.Box3().setFromObject(group);
   if (box.isEmpty()) {
-    return {
-      minY: -12,
-      maxY: 12,
-      radius: Math.max(12, manifest.boundingRadiusMeters || 45),
-    };
+    // Nothing measured yet (streaming): span the whole POI radius so the slider is never too narrow.
+    const radius = Math.max(12, manifest.boundingRadiusMeters || 45);
+    return { minY: -radius, maxY: radius, radius };
   }
 
   const sphere = new THREE.Sphere();
@@ -388,11 +460,58 @@ function disposeTemplateSubtree(root: THREE.Object3D): void {
   for (const geo of geometries) geo.dispose();
 }
 
+interface HttpModuleGroup {
+  url: string;
+  modList: PoiModuleInstance[];
+  /** Lower is admitted first: distance from POI origin relative to module size. */
+  score: number;
+}
+
+/** Groups instances by resolved GLB URL and orders groups nearest/largest first. */
+function buildHttpModuleGroups(
+  manifest: ExtendedPoiManifest,
+  base: string,
+  loadOptions?: PoiLoadOptions,
+): HttpModuleGroup[] {
+  const byUrl = new Map<string, HttpModuleGroup>();
+  for (const mod of manifest.modules ?? []) {
+    const { assetPath } = selectModuleAssetPath(mod, loadOptions);
+    const url = `${base}/${normalizeAssetPath(assetPath)}`;
+    const dist = Math.hypot(mod.position[0], mod.position[1], mod.position[2]);
+    const radius = getBoundingSphereRadius(mod.boundingSphere, 10);
+    // Spaceports sit kilometres out, so distance alone loads them last and the budget drops them.
+    // Interiors are invisible from outside, so they only get what the exteriors leave of the budget.
+    const interior = /-int(-|$)|-floor|medical-room|garage|persistent-hab|gateway-habs|spawncloset/i.test(mod.id);
+    const score = /(^|-)sp-(ext|secondary|surface)|spaceport/i.test(mod.id)
+      ? 0
+      : dist / Math.max(4, radius) + (interior ? 1e6 : 0);
+    const existing = byUrl.get(url);
+    if (existing) {
+      existing.modList.push(mod);
+      existing.score = Math.min(existing.score, score);
+    } else {
+      byUrl.set(url, { url, modList: [mod], score });
+    }
+  }
+  const groups = Array.from(byUrl.values());
+  for (const group of groups) {
+    group.modList.sort((a, b) => {
+      const da = Math.hypot(a.position[0], a.position[1], a.position[2]);
+      const db = Math.hypot(b.position[0], b.position[1], b.position[2]);
+      return da - db;
+    });
+  }
+  groups.sort((a, b) => a.score - b.score);
+  return groups;
+}
+
 export class PoiAssetLoader {
   private readonly gltfLoader: GLTFLoader;
   private readonly requestManager: AssetRequestManager;
   private readonly moduleCache = new Map<string, Promise<THREE.Group>>();
   private decoderReadyPromise: Promise<void> | null = null;
+  /** Serializes GLB parsing and batch construction so only one runs on the main thread at a time. */
+  private parseChain: Promise<unknown> = Promise.resolve();
 
   constructor(requestManager: AssetRequestManager = sharedAssetRequestManager) {
     this.gltfLoader = new GLTFLoader();
@@ -408,8 +527,19 @@ export class PoiAssetLoader {
     await this.decoderReadyPromise;
   }
 
+  private runSerialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.parseChain.then(task);
+    this.parseChain = run.catch(() => undefined);
+    return run;
+  }
+
   /**
    * Loads a POI from an HTTP / self-hosted `map-assets/` base URL.
+   *
+   * Streams: the manifest resolves first (`stream.sink.onManifest`), then GLBs are
+   * fetched with limited concurrency, parsed one at a time with yields in between,
+   * and delivered as batches. Work is capped by `stream.budget`.
+   * Resolves once every admitted module has been delivered; aborting rejects with AbortError.
    */
   async loadFromHttp(
     poiId: string,
@@ -417,8 +547,14 @@ export class PoiAssetLoader {
     manifestPath?: string,
     signal?: AbortSignal,
     loadOptions?: PoiLoadOptions,
+    stream: PoiStreamOptions = {},
   ): Promise<LoadedPoiResult> {
     await this.ensureMeshoptReady();
+    throwIfAborted(signal);
+
+    const budget = stream.budget ?? DETAILED_POI_BUDGET;
+    const concurrency = Math.max(1, stream.fetchConcurrency ?? 3);
+    const sink = stream.sink;
 
     const base = assetBaseUrl.replace(/\/+$/, '');
     const relManifest = manifestPath
@@ -430,65 +566,141 @@ export class PoiAssetLoader {
       manifestUrl,
       { priority: 'high', signal },
     );
+    throwIfAborted(signal);
+
+    // A city that needs more than the default to be drawn whole says so itself.
+    const maxTriangles = Math.max(budget.maxTriangles, manifest.triangleBudget ?? 0);
+
     const root = new THREE.Group();
     root.name = `poi-${manifest.id}`;
+    const groups = buildHttpModuleGroups(manifest, base, loadOptions);
 
-    const modules = manifest.modules ?? [];
-    const groupedByUrl = new Map<string, PoiModuleInstance[]>();
-    for (const mod of modules) {
-      const { assetPath } = selectModuleAssetPath(mod, loadOptions);
-      const relPath = normalizeAssetPath(assetPath);
-      const url = `${base}/${relPath}`;
-      const bucket = groupedByUrl.get(url);
-      if (bucket) {
-        bucket.push(mod);
-      } else {
-        groupedByUrl.set(url, [mod]);
-      }
-    }
-
-    await Promise.all(
-      Array.from(groupedByUrl.entries()).map(async ([url, modList]) => {
-        const template = await this.loadCachedHttpModule(url, signal);
-        appendBatchedModuleGroup(root, template, modList);
-      }),
-    );
-
-    // Optional terrain heightmap (`terrain.bin`)
-    if (manifest.terrain) {
-      const poiDir = relManifest.includes('/')
-        ? relManifest.slice(0, relManifest.lastIndexOf('/'))
-        : `pois/${poiId}`;
-      const terrainRel = manifest.terrain.path
-        ? normalizeAssetPath(manifest.terrain.path)
-        : `${poiDir}/terrain.bin`;
-      try {
-        const buffer = await this.requestManager.fetchArrayBuffer(
-          `${base}/${terrainRel}`,
-          { priority: 'normal', signal },
-        );
-        const terrainMesh = buildTerrainMeshFromHeightmap(
-          buffer,
-          manifest.terrain,
-        );
-        if (terrainMesh) {
-          root.add(terrainMesh);
-        }
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          throw err;
-        }
-        // Optional terrain; ignore if missing
-      }
-    }
-
-    return {
+    const result: LoadedPoiResult = {
       manifest,
       group: root,
-      bounds: computeGroupBounds(root, manifest),
-      moduleUrls: Array.from(groupedByUrl.keys()),
+      bounds: computeGroupBounds(new THREE.Box3().setFromObject(root), manifest),
+      moduleUrls: groups.map((g) => g.url),
       source: 'http',
     };
+    sink?.onManifest?.(result);
+
+    // Batches leave through the sink and never join `root`, so measure them here.
+    const delivered = new THREE.Box3();
+    const deliver = (batch: THREE.Group) => {
+      delivered.expandByObject(batch);
+      if (sink?.onBatch) {
+        sink.onBatch(batch);
+      } else {
+        root.add(batch);
+      }
+    };
+
+    const state = { next: 0, done: 0, usedTriangles: 0, usedBytes: 0 };
+    const total = groups.length;
+    sink?.onProgress?.({ loaded: 0, total });
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        throwIfAborted(signal);
+        const index = state.next;
+        state.next += 1;
+        if (index >= total) return;
+        const group = groups[index];
+
+        // Budget exhausted: do not download further modules at all
+        if (
+          !this.moduleCache.has(group.url) &&
+          (state.usedBytes >= budget.maxFetchBytes ||
+            state.usedTriangles >= maxTriangles)
+        ) {
+          state.done += 1;
+          sink?.onProgress?.({ loaded: state.done, total });
+          continue;
+        }
+
+        const buffer = await this.requestManager.fetchArrayBuffer(group.url, {
+          priority: 'high',
+          signal,
+        });
+
+        const batch = await this.runSerialized(async () => {
+          throwIfAborted(signal);
+          const cached = this.moduleCache.has(group.url);
+          if (!cached) {
+            if (state.usedBytes + buffer.byteLength > budget.maxFetchBytes) {
+              return null;
+            }
+            state.usedBytes += buffer.byteLength;
+          }
+          const template = await this.getHttpTemplate(group.url, buffer);
+          const triPerInstance = templateTriangleCount(template);
+
+          const chosen: PoiModuleInstance[] = [];
+          for (const mod of group.modList) {
+            if (state.usedTriangles + triPerInstance > maxTriangles) break;
+            state.usedTriangles += triPerInstance;
+            chosen.push(mod);
+          }
+          if (chosen.length === 0) return null;
+
+          const out = new THREE.Group();
+          out.name = `poi-batch:${group.url}`;
+          appendBatchedModuleGroup(out, template, chosen);
+          return out;
+        });
+
+        state.done += 1;
+        if (batch) deliver(batch);
+        sink?.onProgress?.({ loaded: state.done, total });
+        await yieldToMain();
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, Math.max(1, total)) }, () =>
+      worker(),
+    );
+    await Promise.all([...workers, this.attachHttpTerrain(manifest, base, relManifest, signal, deliver)]);
+    throwIfAborted(signal);
+
+    result.bounds = computeGroupBounds(delivered, manifest);
+    return result;
+  }
+
+  private async attachHttpTerrain(
+    manifest: ExtendedPoiManifest,
+    base: string,
+    relManifest: string,
+    signal: AbortSignal | undefined,
+    deliver: (batch: THREE.Group) => void,
+  ): Promise<void> {
+    if (!manifest.terrain) return;
+    const poiDir = relManifest.includes('/')
+      ? relManifest.slice(0, relManifest.lastIndexOf('/'))
+      : `pois/${manifest.id}`;
+    const terrainRel = manifest.terrain.path
+      ? normalizeAssetPath(manifest.terrain.path)
+      : `${poiDir}/terrain.bin`;
+    try {
+      const buffer = await this.requestManager.fetchArrayBuffer(
+        `${base}/${terrainRel}`,
+        { priority: 'normal', signal },
+      );
+      throwIfAborted(signal);
+      await this.runSerialized(async () => {
+        const terrainMesh = buildTerrainMeshFromHeightmap(buffer, manifest.terrain);
+        if (terrainMesh) {
+          const holder = new THREE.Group();
+          holder.name = 'poi-terrain';
+          holder.add(terrainMesh);
+          deliver(holder);
+        }
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      // Optional terrain; ignore if missing
+    }
   }
 
   /**
@@ -565,7 +777,7 @@ export class PoiAssetLoader {
     return {
       manifest,
       group: root,
-      bounds: computeGroupBounds(root, manifest),
+      bounds: computeGroupBounds(new THREE.Box3().setFromObject(root), manifest),
       moduleUrls: Array.from(groupedByFile.keys()),
       source: 'local',
     };
@@ -592,27 +804,33 @@ export class PoiAssetLoader {
     this.evictUnusedModules(new Set());
   }
 
-  private async loadCachedHttpModule(
-    url: string,
-    signal?: AbortSignal,
-  ): Promise<THREE.Group> {
+  /** One placement of a model outside the stream, used to swap detail near the camera. */
+  async loadModule(url: string, mod: PoiModuleInstance): Promise<THREE.Group> {
+    const buffer = this.moduleCache.has(url)
+      ? new ArrayBuffer(0)
+      : await this.requestManager.fetchArrayBuffer(url, { priority: 'normal' });
+    return this.runSerialized(async () => {
+      const out = new THREE.Group();
+      out.name = `poi-near:${mod.id}`;
+      appendBatchedModuleGroup(out, await this.getHttpTemplate(url, buffer), [mod]);
+      return out;
+    });
+  }
+
+  /** Frees one cached model that nothing on screen uses any more. */
+  releaseModule(url: string): void {
+    const promise = this.moduleCache.get(url);
+    if (!promise) return;
+    this.moduleCache.delete(url);
+    void promise.then(disposeTemplateSubtree).catch(() => undefined);
+  }
+
+  /** Parses a fetched GLB once and caches the template. Call inside `runSerialized`. */
+  private getHttpTemplate(url: string, buffer: ArrayBuffer): Promise<THREE.Group> {
     const existing = this.moduleCache.get(url);
     if (existing) return existing;
 
     const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
-    const buffer = await this.requestManager.fetchArrayBuffer(url, {
-      priority: 'high',
-      signal,
-    });
-    if (signal?.aborted) {
-      const err = new Error('The operation was aborted.');
-      err.name = 'AbortError';
-      throw err;
-    }
-
-    const cachedAfterFetch = this.moduleCache.get(url);
-    if (cachedAfterFetch) return cachedAfterFetch;
-
     const promise = this.gltfLoader
       .parseAsync(buffer, baseDir)
       .then((gltf) => stripEmbeddedLights(gltf.scene) as THREE.Group)

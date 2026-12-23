@@ -4,6 +4,9 @@ import type {
   UniverseSystemData,
 } from '../../types/assets';
 import type { PositionDto } from '../../types/telemetry';
+import { isGroundedSurfacePoi } from './groundedPoiHelpers.ts';
+import { isSurfacePoi } from './poiVisibility.ts';
+import { isSpinningBodyKind, type BodyFixedRef } from './bodyFrame.ts';
 
 export interface Float64Vec3 {
   x: number;
@@ -19,6 +22,11 @@ export interface ResolvedPosition {
   isMapped: boolean;
   parentBodyId?: string | null;
   matchedPoiId?: string | null;
+  /**
+   * Set when the position is fixed to a spinning body (planet/moon surface, or a body-relative
+   * frame). `x/y/z` is the un-spun position; consumers rotate `local` by the body's spin angle.
+   */
+  bodyFixed?: BodyFixedRef | null;
 }
 
 export type ExtendedCelestialBody = CelestialBodyData & {
@@ -44,6 +52,20 @@ interface FrameLookupEntry {
   poiId: string | null;
   normalizedKey: string;
   compactKey: string;
+  /** Spin-frame anchor: centre of the spinning body and the anchor's offset from that centre. */
+  bodyFixedCenter: Float64Vec3 | null;
+  bodyFixedAnchorLocal: Float64Vec3 | null;
+  bodyFixedBodyId: string | null;
+}
+
+function makeBodyFixed(entry: FrameLookupEntry, lx: number, ly: number, lz: number): BodyFixedRef | null {
+  if (!entry.bodyFixedCenter || !entry.bodyFixedBodyId || !entry.bodyFixedAnchorLocal) return null;
+  const a = entry.bodyFixedAnchorLocal;
+  return {
+    bodyId: entry.bodyFixedBodyId,
+    center: { ...entry.bodyFixedCenter },
+    local: { x: a.x + lx, y: a.y + ly, z: a.z + lz },
+  };
 }
 
 const FRAME_PREFIX_RE = /^(?:objectcontainer|oc|zone|starmap|grid|ref|ooc)[_:\-\s]+/i;
@@ -67,6 +89,7 @@ export class ReferenceFrameResolver {
   private compactMap = new Map<string, FrameLookupEntry>();
   private allEntries: FrameLookupEntry[] = [];
   private rootKeys = new Set<string>();
+  private bodyKindById = new Map<string, string>();
 
   constructor(system?: UniverseSystemData | null) {
     this.setSystem(system ?? null);
@@ -78,6 +101,7 @@ export class ReferenceFrameResolver {
     this.compactMap.clear();
     this.allEntries = [];
     this.rootKeys.clear();
+    this.bodyKindById.clear();
 
     if (!system) return;
 
@@ -107,11 +131,16 @@ export class ReferenceFrameResolver {
     }
 
     for (const body of bodies) {
+      this.bodyKindById.set(body.id, body.kind ?? '');
+    }
+
+    for (const body of bodies) {
       const origin: Float64Vec3 = {
         x: Number(body.position?.x ?? 0),
         y: Number(body.position?.y ?? 0),
         z: Number(body.position?.z ?? 0),
       };
+      const spins = isSpinningBodyKind(body.kind);
       const keys = new Set<string>();
       if (body.id) keys.add(body.id);
       if (body.name) keys.add(body.name);
@@ -128,6 +157,9 @@ export class ReferenceFrameResolver {
           label: body.name || body.id,
           bodyId: body.id,
           poiId: null,
+          bodyFixedCenter: spins ? origin : null,
+          bodyFixedAnchorLocal: spins ? { x: 0, y: 0, z: 0 } : null,
+          bodyFixedBodyId: spins ? body.id : null,
         });
       }
     }
@@ -149,12 +181,33 @@ export class ReferenceFrameResolver {
         }
       }
 
+      // Surface POIs are body-fixed: their offset from the parent body centre is in the spin frame.
+      const parentId = poi.parentBodyId ?? null;
+      const parentKind = parentId ? this.bodyKindById.get(parentId) : undefined;
+      const parent = parentId ? bodies.find((b) => b.id === parentId) : undefined;
+      const surface = parent !== undefined &&
+        isGroundedSurfacePoi(isSurfacePoi(poi.category, parentKind), poi.category, parentKind);
+      const bodyCenter: Float64Vec3 | null = parent
+        ? {
+            x: Number(parent.position?.x ?? 0),
+            y: Number(parent.position?.y ?? 0),
+            z: Number(parent.position?.z ?? 0),
+          }
+        : null;
+      const anchorLocal: Float64Vec3 | null =
+        surface && bodyCenter
+          ? { x: origin.x - bodyCenter.x, y: origin.y - bodyCenter.y, z: origin.z - bodyCenter.z }
+          : null;
+
       for (const rawKey of keys) {
         this.registerEntry(rawKey, {
           origin,
           label: poi.name || poi.id,
-          bodyId: poi.parentBodyId ?? null,
+          bodyId: parentId,
           poiId: poi.id,
+          bodyFixedCenter: anchorLocal ? bodyCenter : null,
+          bodyFixedAnchorLocal: anchorLocal,
+          bodyFixedBodyId: anchorLocal ? parentId : null,
         });
       }
     }
@@ -219,6 +272,7 @@ export class ReferenceFrameResolver {
         isMapped: true,
         parentBodyId: null,
         matchedPoiId: null,
+        bodyFixed: null,
       };
     }
 
@@ -232,6 +286,7 @@ export class ReferenceFrameResolver {
         isMapped: true,
         parentBodyId: exact.bodyId,
         matchedPoiId: exact.poiId,
+        bodyFixed: makeBodyFixed(exact, lx, ly, lz),
       };
     }
 
@@ -261,6 +316,7 @@ export class ReferenceFrameResolver {
         isMapped: true,
         parentBodyId: bestMatch.bodyId,
         matchedPoiId: bestMatch.poiId,
+        bodyFixed: makeBodyFixed(bestMatch, lx, ly, lz),
       };
     }
 

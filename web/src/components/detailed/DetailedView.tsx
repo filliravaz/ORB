@@ -38,10 +38,17 @@ import {
   getInjuredLimbs,
   hasActiveSosAlert,
 } from '../../map/detailed/SquadOverlayLayer';
+import {
+  OVERLAY_COLORS,
+  OVERLAY_KINDS,
+  type OverlayKind,
+  type OverlaySummary,
+} from '../../map/detailed/TacticalOverlayLayer';
 import { SYNTHETIC_POI_ID } from '../../map/detailed/syntheticPoi';
 import type { TacticalLook } from '../../map/detailed/TacticalMaterials';
 import { useFleetStore } from '../../store/fleetStore';
 import { useViewStore } from '../../store/viewStore';
+import { NightVisionButton } from '../NightVisionButton';
 import type {
   CatalogPoiEntry,
   MapAssetCatalog,
@@ -63,6 +70,20 @@ const INITIAL_SLICE_STATE: HeightSliceState = {
   ],
 };
 
+const EMPTY_OVERLAY_SUMMARY: OverlaySummary = {
+  counts: { lifts: 0, kill: 0, restricted: 0, armistice: 0, trespass: 0 },
+  visible: { lifts: true, kill: true, restricted: true, armistice: true, trespass: false },
+  insideKill: [],
+};
+
+const OVERLAY_LABELS: Record<OverlayKind, string> = {
+  lifts: 'Lifts',
+  kill: 'Kill zones',
+  restricted: 'Restricted',
+  armistice: 'Armistice',
+  trespass: 'Trespass',
+};
+
 export function DetailedView() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const labelHostRef = useRef<HTMLDivElement | null>(null);
@@ -79,8 +100,9 @@ export function DetailedView() {
   const selectedPilotId = useFleetStore((s) => s.selectedPilotId);
   const selectPilot = useFleetStore((s) => s.selectPilot);
 
-  const [look, setLook] = useState<TacticalLook>('holo');
+  const [look, setLook] = useState<TacticalLook>('textured');
   const [xray, setXray] = useState(false);
+  const [overlay, setOverlay] = useState<OverlaySummary>(EMPTY_OVERLAY_SUMMARY);
   const [cameraMode, setCameraMode] = useState<CameraPresetMode>('3d');
   const [sliceState, setSliceState] =
     useState<HeightSliceState>(INITIAL_SLICE_STATE);
@@ -91,6 +113,10 @@ export function DetailedView() {
   const [selectedOptionId, setSelectedOptionId] =
     useState<string>(SYNTHETIC_POI_ID);
   const [loading, setLoading] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<{
+    loaded: number;
+    total: number;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(() =>
     typeof window === 'undefined'
@@ -124,6 +150,7 @@ export function DetailedView() {
     if (!canvasHost) return;
 
     const engine = new PoiTacticalEngine(canvasHost, labelHostRef.current, {
+      onOverlayState: (summary) => setOverlay(summary),
       onPoiLoaded: ({ manifest, source, sliceState: nextSlice }) => {
         setLoadedManifest(manifest);
         setPoiSource(source);
@@ -133,6 +160,7 @@ export function DetailedView() {
       onSliceChange: (nextSlice) => setSliceState(nextSlice),
       onCameraModeChange: (mode) => setCameraMode(mode),
       onLoadingChange: (isLoading) => setLoading(isLoading),
+      onLoadProgress: (progress) => setLoadProgress(progress),
       onError: (msg) => setErrorMessage(msg),
     });
     engineRef.current = engine;
@@ -258,6 +286,13 @@ export function DetailedView() {
     });
   }, []);
 
+  const handleToggleOverlay = useCallback(
+    (kind: OverlayKind) => {
+      engineRef.current?.setOverlayVisible(kind, !overlay.visible[kind]);
+    },
+    [overlay.visible],
+  );
+
   const handleToggleSlice = useCallback(() => {
     engineRef.current?.setSliceEnabled(!sliceState.enabled);
   }, [sliceState.enabled]);
@@ -344,6 +379,24 @@ export function DetailedView() {
           <span>Work In Progress</span>
         </div>
       </div>
+
+      {/* KILL ZONE WARNING CHIP */}
+      {overlay.insideKill.length > 0 && (
+        <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20">
+          <div
+            role="alert"
+            className="inline-flex items-center gap-2 rounded-lg bg-red-500/25 backdrop-blur-md border border-red-400/70 px-4 py-1.5 text-xs font-semibold tracking-wide uppercase text-red-100 shadow-[0_6px_20px_rgba(239,68,68,0.25)]"
+          >
+            <AlertTriangle className="w-4 h-4 text-red-300 shrink-0" strokeWidth={2} />
+            <span>
+              In kill zone:{' '}
+              {overlay.insideKill
+                .map((id) => pilotsRecord[id]?.callsign ?? id)
+                .join(', ')}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* TOP-LEFT POI HEADER */}
       <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[calc(100%-24px)] flex-col gap-2">
@@ -443,7 +496,11 @@ export function DetailedView() {
           {loading && (
             <div className="hud-panel flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] text-[#94a3b8]">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Loading POI geometry...</span>
+              <span>
+                {loadProgress && loadProgress.total > 0
+                  ? `Streaming geometry ${loadProgress.loaded}/${loadProgress.total}`
+                  : 'Loading POI geometry...'}
+              </span>
             </div>
           )}
 
@@ -658,6 +715,62 @@ export function DetailedView() {
             <span>X-Ray</span>
           </button>
 
+          <NightVisionButton />
+
+          {/* LIFT / ZONE OVERLAY TOGGLES (hidden when the POI has none) */}
+          {OVERLAY_KINDS.some((kind) => overlay.counts[kind] > 0) && (
+            <>
+              <div className="h-6 w-px bg-white/[0.08]" />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {OVERLAY_KINDS.filter((kind) => overlay.counts[kind] > 0).map(
+                  (kind) => {
+                    const on = overlay.visible[kind];
+                    return (
+                      <button
+                        key={kind}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => handleToggleOverlay(kind)}
+                        className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                          on
+                            ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
+                            : 'border-white/[0.08] bg-[#0e1015] text-[#94a3b8] hover:border-white/[0.16] hover:text-[#f1f5f9]'
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: OVERLAY_COLORS[kind] }}
+                        />
+                        <span>{OVERLAY_LABELS[kind]}</span>
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+              {(overlay.counts.armistice > 0 ||
+                overlay.counts.restricted > 0 ||
+                overlay.counts.kill > 0) && (
+                <div className="flex items-center gap-2 text-[11px] text-[#94a3b8]">
+                  {(['armistice', 'restricted', 'kill'] as const)
+                    .filter((kind) => overlay.counts[kind] > 0)
+                    .map((kind) => (
+                      <span key={kind} className="flex items-center gap-1">
+                        <span
+                          className="h-2 w-2 rounded-sm"
+                          style={{ backgroundColor: OVERLAY_COLORS[kind] }}
+                        />
+                        {kind === 'kill'
+                          ? 'Kill'
+                          : kind === 'restricted'
+                            ? 'Restricted'
+                            : 'Armistice'}
+                      </span>
+                    ))}
+                </div>
+              )}
+            </>
+          )}
+
           {/* RENDERER SETTINGS POPOVER */}
           <div className="relative">
             <button
@@ -743,6 +856,18 @@ export function DetailedView() {
                         })
                       }
                       className="h-1.5 w-full cursor-pointer accent-neutral-300"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between text-[#94a3b8]">
+                    <span>Ground</span>
+                    <input
+                      type="checkbox"
+                      checked={rendererSettings.groundVisible}
+                      onChange={(e) =>
+                        handleUpdateRenderer({ groundVisible: e.target.checked })
+                      }
+                      className="h-3.5 w-3.5 accent-neutral-300"
                     />
                   </label>
 
