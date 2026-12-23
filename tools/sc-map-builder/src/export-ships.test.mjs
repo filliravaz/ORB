@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildGroups, mergeIndex, weldPositions } from './export-ships.mjs';
+import { buildGroups, mergeIndex, parseArgs, weldPositions } from './export-ships.mjs';
 
 test('buildGroups shares one job per geometry and skips noise', () => {
   const v = (name, geom) => ({ name, geom, movement: 'Spaceship' });
@@ -11,6 +11,13 @@ test('buildGroups shares one job per geometry and skips noise', () => {
     v('AEGS_Gladius', 'a/gladius.cga'),
   ]);
   assert.deepEqual(jobs.map((j) => [j.file, j.names.length]), [['aegs_gladius', 1], ['drak_cutlass', 2]]);
+});
+
+test('--only keeps ships whose name contains one of the listed parts', () => {
+  const v = (name) => ({ name, geom: `${name}.cga`, movement: 'Spaceship' });
+  const { only } = parseArgs(['--only', 'Cutlass,gladius']);
+  const jobs = buildGroups([v('DRAK_Cutlass'), v('AEGS_Gladius'), v('ANVL_Arrow')], { only });
+  assert.deepEqual(jobs.map((j) => j.file), ['aegs_gladius', 'drak_cutlass']);
 });
 
 test('weldPositions merges shared corners and drops collapsed triangles', () => {

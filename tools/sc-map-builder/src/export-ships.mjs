@@ -20,7 +20,7 @@
  * Usage
  *   node src/export-ships.mjs [--p4k <Data.p4k>] [--starbreaker <starbreaker.exe>]
  *     [--staging <dir>] [--out <dir>] [--mirror <dir>|none] [--concurrency 2]
- *     [--ecd <dcb-dump.json>] [--keep-dump] [--only <regex>] [--limit <n>] [--dry-run]
+ *     [--ecd <dcb-dump.json>] [--keep-dump] [--only <name,name,...>] [--limit <n>] [--dry-run]
  *
  * Environment: SC_DATA_P4K, STARBREAKER_EXE (same as extract-starbreaker.mjs).
  * The game directory is read-only: nothing is ever written under it.
@@ -99,7 +99,7 @@ export function parseArgs(argv) {
       case '--concurrency': opts.concurrency = Math.max(1, Math.min(2, Number(need(i++, a)) || 2)); break;
       case '--ecd': opts.ecd = path.resolve(need(i++, a)); break;
       case '--keep-dump': opts.keepDump = true; break;
-      case '--only': opts.only = new RegExp(need(i++, a), 'i'); break;
+      case '--only': opts.only = need(i++, a).toLowerCase().split(',').filter(Boolean); break;
       case '--limit': opts.limit = Number(need(i++, a)); break;
       case '--dry-run': opts.dryRun = true; break;
       case '--help': case '-h': opts.help = true; break;
@@ -205,7 +205,9 @@ export function buildGroups(vehicles, { only = null, limit = null } = {}) {
     return { file: names[0].toLowerCase(), names, geom: g.geom };
   });
   jobs.sort((a, b) => a.file.localeCompare(b.file));
-  if (only) jobs = jobs.filter((j) => only.test(j.file) || j.names.some((n) => only.test(n)));
+  // `only` holds lower-case name parts; plain text, so nothing from the command line runs as a regex.
+  const wanted = (name) => only.some((part) => name.toLowerCase().includes(part));
+  if (only) jobs = jobs.filter((j) => wanted(j.file) || j.names.some(wanted));
   if (limit) jobs = jobs.slice(0, limit);
   return jobs;
 }
