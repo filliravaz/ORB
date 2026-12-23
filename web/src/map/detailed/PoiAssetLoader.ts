@@ -12,6 +12,7 @@ import {
   sharedAssetRequestManager,
 } from '../shared/AssetRequestManager';
 import type { FloorPreset } from './HeightSliceController';
+import { poiTriangleCap } from './poiTriangleCap';
 import {
   getBoundingSphereRadius,
   type ModuleLodSelectionOptions,
@@ -49,7 +50,8 @@ export interface LoadedPoiResult {
 /**
  * Hard caps for one POI so no single structure set can exhaust the browser.
  * `maxTriangles` counts triangles as drawn (template triangles x instances).
- * `maxFetchBytes` caps the GLB bytes downloaded and parsed for one POI.
+ * `maxFetchBytes` caps the GLB bytes parsed for one POI. No new download starts once it is
+ * reached, but files already in flight (up to `fetchConcurrency`) still arrive.
  * Modules are admitted nearest/largest first, so the cut-off drops far detail.
  */
 export interface PoiStreamBudget {
@@ -569,7 +571,7 @@ export class PoiAssetLoader {
     throwIfAborted(signal);
 
     // A city that needs more than the default to be drawn whole says so itself.
-    const maxTriangles = Math.max(budget.maxTriangles, manifest.triangleBudget ?? 0);
+    const maxTriangles = poiTriangleCap(budget.maxTriangles, manifest.triangleBudget);
 
     const root = new THREE.Group();
     root.name = `poi-${manifest.id}`;

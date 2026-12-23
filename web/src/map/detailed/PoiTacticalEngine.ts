@@ -332,7 +332,7 @@ export class PoiTacticalEngine {
     this.loadGeneration += 1;
     this.loadAbort?.abort();
     this.loadAbort = null;
-    this.pendingBatches.length = 0;
+    for (const batch of this.pendingBatches.splice(0)) disposeTacticalRoot(batch);
     this.pendingEdgeJobs.length = 0;
     this.streamedResult = null;
   }

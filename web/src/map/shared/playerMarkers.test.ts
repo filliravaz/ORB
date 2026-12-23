@@ -84,12 +84,13 @@ test('surface forward handles the pole itself without NaN', () => {
 test('ship index parsing keeps valid entries and lower-cases keys', () => {
   const idx = parseShipIndex({
     classes: {
-      DRAK_Cutlass_Black: { file: 'drak_cutlass_black.glb', lengthM: 27 },
+      DRAK_Cutlass_Black: { file: 'ships/drak_cutlass_black.glb', lengthM: 27 },
       bad: { file: '', lengthM: 10 },
       nolen: { file: 'x.glb', lengthM: 0 },
     },
   });
   assert.deepEqual([...idx.keys()], ['drak_cutlass_black']);
   assert.equal(idx.get('drak_cutlass_black')?.lengthM, 27);
+  assert.equal(idx.get('drak_cutlass_black')?.file, 'drak_cutlass_black.glb');
   assert.equal(parseShipIndex(null).size, 0);
 });

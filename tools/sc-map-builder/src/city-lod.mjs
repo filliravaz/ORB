@@ -73,6 +73,7 @@ export async function walkContainers(dir, rootSocpak) {
 /** Manifest modules for every placement of a container tree (ids repeat as name, name-02, ...). */
 export function modulesFromPlacements(placements, category) {
   const seen = new Map();
+  const sourcesBySlug = new Map();
   const modules = [];
   for (const p of placements) {
     const stem = p.socpakFilename.replace(/\.socpak$/i, '');
@@ -80,10 +81,16 @@ export function modulesFromPlacements(placements, category) {
     const slug = stem.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const n = (seen.get(slug) ?? 0) + 1;
     seen.set(slug, n);
+    // Different folders reuse file names, so the asset is told apart by its full path.
+    const socpak = p.name ? p4kPattern(p.name) : p.socpakFilename;
+    const sources = sourcesBySlug.get(slug) ?? [];
+    sourcesBySlug.set(slug, sources);
+    let source = sources.indexOf(socpak.toLowerCase());
+    if (source < 0) source = sources.push(socpak.toLowerCase()) - 1;
     modules.push({
       id: n === 1 ? slug : `${slug}-${String(n).padStart(2, '0')}`,
-      assetPath: slug,
-      socpak: p.name ? p4kPattern(p.name) : p.socpakFilename,
+      assetPath: source ? `${slug}~${source + 1}` : slug,
+      socpak,
       position: [p.position.x, p.position.y, p.position.z],
       rotationQuat: p.rotationQuat,
       scale: 1,

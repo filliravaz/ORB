@@ -125,7 +125,8 @@ export function parseShipIndex(raw: unknown): Map<string, ShipClassEntry> {
     if (!v || typeof v.file !== 'string' || !v.file) continue;
     const length = Number(v.lengthM);
     if (!(length > 0)) continue;
-    out.set(key.trim().toLowerCase(), { file: v.file, lengthM: length });
+    // The index names files from map-assets; the model cache is already inside `ships/`.
+    out.set(key.trim().toLowerCase(), { file: v.file.replace(/^ships\//, ''), lengthM: length });
   }
   return out;
 }

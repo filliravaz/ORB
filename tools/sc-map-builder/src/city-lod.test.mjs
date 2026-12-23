@@ -68,3 +68,10 @@ test('fitTriangles coarsens until the model fits the viewer budget', async () =>
   assert.equal(triangles, 1);
   assert.equal(reads, 2);
 });
+
+test('modulesFromPlacements keeps same-named containers from different folders apart', () => {
+  const at = (name) => ({ name, socpakFilename: 'hab.socpak', position: { x: 0, y: 0, z: 0 }, rotationQuat: [0, 0, 0, 1] });
+  const got = modulesFromPlacements([at('a/hab.socpak'), at('b/hab.socpak'), at('A/hab.socpak')], 'landingZone');
+  assert.deepEqual(got.map((m) => m.assetPath), ['hab', 'hab~2', 'hab']);
+  assert.deepEqual([...containersOf(got).values()], ['hab', 'hab-02']);
+});
