@@ -15,6 +15,7 @@
     "build-pack": "node src/build-pack.mjs",
     "embed-textures": "node src/embed-textures.mjs",
     "validate": "node src/build-pack.mjs --validate",
+    "export-overlays": "node src/export-overlays.mjs",
     "init-template": "node src/build-pack.mjs --init-template"
   },
   "dependencies": {

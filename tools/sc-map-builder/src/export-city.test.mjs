@@ -6,6 +6,7 @@ import {
   parseCityChildRefs,
   parseScPos,
   parseScRotToThreeQuat,
+  containerCacheKey,
 } from './export-city.mjs';
 
 describe('export-city math helpers', () => {
@@ -101,4 +102,13 @@ describe('export-city XML parsing and filtering', () => {
     assert.equal(origin.starMapRecord, '122e8057-831d-4517-a23b-0eb8382b90a2');
     assert.deepEqual(origin.rotationQuat, [-0.24858309, -0.08134703, -0.2589711, 0.92979735]);
   });
+});
+
+it('keys the container XML cache by full path, not file name', () => {
+  const a = containerCacheKey('Data/ObjectContainers/a/pad.socpak');
+  assert.equal(a.dir, containerCacheKey('objectcontainers\\a\\pad.socpak').dir);
+  assert.notEqual(a.dir, containerCacheKey('Data/ObjectContainers/b/pad.socpak').dir);
+  const re = new RegExp(a.regex.replace('(?i)', ''), 'i');
+  assert.ok(re.test('Data\\ObjectContainers\\a\\pad.socpak'));
+  assert.ok(!re.test('Data\\ObjectContainers\\b\\pad.socpak'));
 });

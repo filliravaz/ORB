@@ -110,6 +110,14 @@ npm run extract -- --steps universe,planets,atmo,terrain,pois,textures,build `
 
 ---
 
+### POI Container Export & Coverage (`export-city.mjs`)
+
+A POI root `.socpak` is exported as its own geometry plus every child container below it, recursively (for example a landing pad holds a cargo pad, which holds a freight elevator). Child containers the exterior filter rejects (interiors, loot, lighting, ...) are not placed, but their children are still explored.
+
+Every placement is either exported or listed with a reason. Each run writes `pois/<slug>/export-report.json` with `sourcePlacements`, `exportedPlacements`, `skippedByReason` and `unexpected` entries. Unexpected drops (failed or empty exports, unreadable child lists) print a warning. `--strict-coverage` makes them fail before `manifest.json` is written.
+
+`--coverage-only` walks the whole tree, extracting XML as needed, and writes `audit/<slug>/export-report.json` without exporting any GLB. Use it to check a POI before a costly re-export.
+
 ## 4. Build & Validate Your Pack
 
 ### Fast Holo / Clay Pack (Recommended — `--textures none`)
@@ -242,3 +250,19 @@ services:
 ### Option C: Zero-Host Local Folder Mode (Browser Only)
 
 No server upload required. Open the ORB **Detailed** view and select your local `map-assets/` directory with the **Load Local Folder** picker. `PoiAssetLoader.loadFromLocal()` reads `catalog.json` (or auto-discovers `pois/*/manifest.json`), meshopt-compressed `modules/*.glb`, and optional `terrain.bin` files straight from disk in the browser.
+
+## Fitting a whole city in the viewer (`city-lod.mjs`)
+
+Re-exports a POI at the game's lower detail levels and simplifies it further.
+
+```
+node src/city-lod.mjs --manifest <pois/x/manifest.json> --staging <dir> --p4k <Data.p4k> --starbreaker <exe>
+node src/build-pack.mjs --input <dir> --output <dir>/pack --textures low
+```
+
+- Textures are baked into one vertex colour per surface, so a model is one draw call; `--textured` keeps them.
+- `--lod` (default 3), `--min-size` metres (default 2.5) and `--error` metres (default 0.3) set how light the result is. Thin walkways and bridges break at coarse values (`--min-size 12 --error 4`): to fit a budget, keep the defaults for structures placed once (`--only <ids>`).
+- `--containers <extracted p4k dir>` places every container of the POI's tree, interiors and train platforms included, plus the root's own meshes.
+- For the sharp models the tactical view swaps in near the camera, export a second set (`--lod 1 --min-size 0.5 --error 0.08 --textured`)
+  and set each module's `nearPath` in the POI manifest to the matching GLB. Stage them beside the light set under different paths
+  (for example `raw-modules/near/`); `build-pack` copies and checks them, applying its `--textures` setting to both sets.

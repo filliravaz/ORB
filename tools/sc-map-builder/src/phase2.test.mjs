@@ -346,3 +346,46 @@ test('buildPack with lods: true writes lodPaths to manifest.json and validates c
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('buildPack copies nearPath models and validatePack notices a missing one', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orb-phase2-near-'));
+  try {
+    const staging = path.join(tmpDir, 'staging');
+    const out = path.join(tmpDir, 'out');
+    await initTemplate(staging);
+    const io = new NodeIO();
+    await io.write(path.join(staging, 'raw-modules', 'hab.glb'), makeGridGlbDoc(14));
+    await fs.mkdir(path.join(staging, 'raw-modules', 'near'), { recursive: true });
+    await io.write(path.join(staging, 'raw-modules', 'near', 'hab-near.glb'), makeGridGlbDoc(20));
+    await fs.mkdir(path.join(staging, 'pois', 'outpost'), { recursive: true });
+    await fs.writeFile(
+      path.join(staging, 'pois', 'outpost', 'manifest.json'),
+      JSON.stringify({
+        id: 'outpost',
+        name: 'Outpost',
+        systemId: 'stanton',
+        origin: { x: 0, y: 0, z: 0 },
+        boundingRadiusMeters: 100,
+        modules: [{ id: 'm1', assetPath: 'hab.glb', nearPath: 'near/hab-near.glb', position: [0, 0, 0] }],
+      }),
+    );
+
+    await buildPack({ inputDir: staging, outputDir: out, tiers: 'pois', lods: true });
+    const manifest = JSON.parse(await fs.readFile(path.join(out, 'pois', 'outpost', 'manifest.json'), 'utf8'));
+    const [mod] = manifest.modules;
+    assert.match(mod.nearPath, /^modules\/[a-f0-9]{12}\.glb$/);
+    assert.notEqual(mod.nearPath, mod.assetPath);
+    assert.equal((await validatePack(out)).valid, true);
+
+    // The near model gets no LODs of its own: nothing is written that the manifest does not name.
+    const written = (await fs.readdir(path.join(out, 'modules'))).map((f) => `modules/${f}`);
+    const referenced = new Set([mod.assetPath, mod.nearPath, ...Object.values(mod.lodPaths)]);
+    assert.deepEqual(written.sort(), [...referenced].sort());
+
+    await fs.rm(path.join(out, mod.nearPath));
+    const val = await validatePack(out);
+    assert.match(val.errors.join('; '), /nearPath missing file/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

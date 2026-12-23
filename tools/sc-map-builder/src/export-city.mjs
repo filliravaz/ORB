@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EXPECTED_SKIP_REASONS, expandContainerTree } from './container-tree.mjs';
+import { openSocpak } from './socpak.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const EMBED_TEXTURES_SCRIPT = path.join(__dirname, 'embed-textures.mjs');
 
+// Matched against the file name only. Folder names are not content: a landing pad lives
+// in `surfaceop_ht_prop_a/` and must not be dropped because of that folder.
 const EXTERIOR_EXCLUDE_PATTERNS = [
   /(?:^|[/_-])int(?:$|[/_.-])/i,
   /interior/i,
@@ -24,6 +29,9 @@ const EXTERIOR_EXCLUDE_PATTERNS = [
   /occlusion/i,
   /(?:^|[/_-])iae(?:$|[/_.-])/i,
 ];
+
+// Folder names that really mean "not exterior content".
+const EXTERIOR_EXCLUDE_DIRS = [/(?:^|\/)interior(?:\/|$)/i, /(?:^|\/)loot(?:\/|$)/i];
 
 function roundFloat(n, decimals = 8) {
   const factor = 10 ** decimals;
@@ -155,7 +163,10 @@ export function isExteriorCityModule(socpakPath, options = {}) {
 
   const filename = path.posix.basename(normalized);
   for (const pat of EXTERIOR_EXCLUDE_PATTERNS) {
-    if (pat.test(filename) || pat.test(normalized)) return false;
+    if (pat.test(filename)) return false;
+  }
+  for (const pat of EXTERIOR_EXCLUDE_DIRS) {
+    if (pat.test(normalized)) return false;
   }
   return true;
 }
@@ -251,32 +262,105 @@ function runCommand(command, args, { label } = {}) {
   });
 }
 
-async function extractRootXml({ socpak, p4k, starbreaker, staging }) {
-  const stem = path.posix.basename(toPosix(socpak)).replace(/\.socpak$/i, '');
-  const outDir = path.join(staging, 'socpak-xml', stem);
-  await fs.mkdir(outDir, { recursive: true });
-  const regex = `(?i)${escapeRegex(stem)}\\.socpak$`;
-  console.log(`[xml] Extracting root XML for ${socpak} -> ${outDir}`);
-  await runCommand(
-    starbreaker,
-    ['p4k', 'extract', '--p4k', p4k, '-o', outDir, '--regex', regex],
-    { label: `starbreaker p4k extract ${socpak}` },
-  );
-  // Look for extracted .bin.xml or .xml under outDir
-  const stack = [outDir];
+/**
+ * Finds a container's own XML under `dir`: `<stem>.xml` (or `<stem>.bin.xml`), never an
+ * editor or entity file. Returns null when the container has no such file.
+ */
+async function findContainerXml(dir, stem) {
+  const want = [`${stem}.xml`, `${stem}.bin.xml`].map((n) => n.toLowerCase());
+  const stack = [dir];
   while (stack.length > 0) {
     const current = stack.pop();
-    const entries = await fs.readdir(current, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile() && /\.xml$/i.test(entry.name)) {
-        return full;
-      }
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && want.includes(entry.name.toLowerCase())) return full;
     }
   }
-  throw new Error(`No .xml file found after extracting ${socpak} into ${outDir}`);
+  return null;
+}
+
+/**
+ * Cache folder and archive regex for one container, keyed by its full path: the same
+ * file name exists in several folders.
+ */
+export function containerCacheKey(socpak) {
+  const full = toPosix(socpak).toLowerCase().replace(/^data\//, '');
+  const stem = path.posix.basename(toPosix(socpak)).replace(/\.socpak$/i, '');
+  const hash = createHash('sha1').update(full).digest('hex').slice(0, 8);
+  const body = full.replace(/\.socpak$/, '').split('/').map(escapeRegex).join('[\\\\/]');
+  return { stem, dir: `${stem}-${hash}`, regex: `(?i)(^|[\\\\/])${body}\\.socpak$` };
+}
+
+/**
+ * XML of a container, extracted from Data.p4k into staging/socpak-xml/<stem>-<hash>/ on first use.
+ * With `extract: false` (dry runs) only an existing extraction is used.
+ */
+async function readContainerXml(socpak, { p4k, starbreaker, staging, extract = true }) {
+  const { stem, dir, regex } = containerCacheKey(socpak);
+  const outDir = path.join(staging, 'socpak-xml', dir);
+  const cached = await findContainerXml(outDir, stem);
+  if (cached) return cached;
+
+  let archive = await findArchive(outDir, `${stem}.socpak`);
+  if (!archive) {
+    if (!extract) return null;
+    await fs.mkdir(outDir, { recursive: true });
+    console.log(`[xml] Extracting container ${stem} -> ${outDir}`);
+    await runCommand(
+      starbreaker,
+      ['p4k', 'extract', '--p4k', p4k, '-o', outDir, '--regex', regex],
+      { label: `starbreaker p4k extract ${stem}` },
+    );
+    archive = await findArchive(outDir, `${stem}.socpak`);
+    if (!archive) return null;
+  }
+
+  // starbreaker writes the .socpak archive itself; its XML lives inside the zip.
+  const want = [`${stem}.xml`, `${stem}.bin.xml`].map((n) => n.toLowerCase());
+  const entry = openSocpak(archive).find((e) => {
+    const name = e.name.toLowerCase();
+    return !/(^|\/)(entdata|metadata)\//.test(name) && want.includes(path.posix.basename(name));
+  });
+  if (!entry) return null;
+  const xmlPath = path.join(outDir, `${stem}.xml`);
+  await fs.writeFile(xmlPath, entry.data());
+  return xmlPath;
+}
+
+/** The extracted archive named exactly `fileName` (case-insensitive) under `dir`. */
+async function findArchive(dir, fileName) {
+  const want = fileName.toLowerCase();
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch {
+      continue; // missing folder: nothing extracted yet
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name.toLowerCase() === want) return full;
+    }
+  }
+  return null;
+}
+
+async function extractRootXml(args) {
+  const xml = await readContainerXml(args.socpak, args);
+  if (!xml) {
+    throw new Error(`No ${path.posix.basename(toPosix(args.socpak))} XML found after extraction into staging`);
+  }
+  return xml;
 }
 
 function parseArgs(argv, env = process.env) {
@@ -304,6 +388,8 @@ function parseArgs(argv, env = process.env) {
     excludeRegex: null,
     skipExisting: false,
     dryRun: false,
+    strictCoverage: false,
+    coverageOnly: false,
     help: false,
   };
 
@@ -323,6 +409,10 @@ function parseArgs(argv, env = process.env) {
       opts.dryRun = true;
     } else if (arg === '--skip-existing') {
       opts.skipExisting = true;
+    } else if (arg === '--strict-coverage') {
+      opts.strictCoverage = true;
+    } else if (arg === '--coverage-only') {
+      opts.coverageOnly = true;
     } else if (arg === '--xml') {
       opts.xml = readValue(arg, i++);
     } else if (arg.startsWith('--xml=')) {
@@ -444,7 +534,9 @@ Options:
   --include-regex <re>       Only include child .socpak paths matching regex
   --exclude-regex <re>       Exclude child .socpak paths matching regex
   --skip-existing            Reuse existing GLBs in staging/raw-modules/v1/
-  --dry-run                  Print plan without running starbreaker or writing manifest
+  --strict-coverage          Fail (before writing manifest.json) if any placement is dropped for an unexpected reason
+  --coverage-only            Walk the whole container tree (extracting XML) and write audit/<slug>/export-report.json; no GLBs or manifest
+  --dry-run                 Print plan without running starbreaker or writing manifest
   -h, --help                 Show this help
 `);
 }
@@ -501,28 +593,77 @@ export async function exportCity(opts) {
 
   const xmlText = await fs.readFile(xmlPath, 'utf8');
   const allRefs = parseCityChildRefs(xmlText);
-  const filteredRefs = allRefs.filter((r) =>
-    isExteriorCityModule(r.name, {
-      includeRegex: opts.includeRegex,
-      excludeRegex: opts.excludeRegex,
-    }),
-  );
+
+  // Placed geometry = the root container's own content + every child container below it,
+  // recursively (pads hold cargo pads, cargo pads hold freight elevators, ...). Each
+  // placement carries its world transform, composed down the tree.
+  const rootName = opts.socpak ? toPosix(opts.socpak) : null;
+  const xmlCache = new Map();
+  const loadChildRefs = async (name) => {
+    const key = toPosix(name).toLowerCase();
+    if (!xmlCache.has(key)) {
+      let refs = null;
+      try {
+        const file = await readContainerXml(name, {
+          p4k: opts.p4k,
+          starbreaker: opts.starbreaker,
+          staging: opts.staging,
+          extract: !opts.dryRun,
+        });
+        // A container without its own XML has no children. In a dry run an
+        // unextracted container is unknown, not empty.
+        refs = file ? parseCityChildRefs(await fs.readFile(file, 'utf8')) : opts.dryRun ? null : [];
+      } catch (err) {
+        console.warn(`[warn] Could not read child list of ${name}: ${err.message}`);
+        refs = null;
+      }
+      xmlCache.set(key, refs);
+    }
+    return xmlCache.get(key);
+  };
+  const tree = await expandContainerTree({
+    rootRefs: allRefs,
+    loadChildRefs,
+    isExterior: (name) =>
+      isExteriorCityModule(name, { includeRegex: opts.includeRegex, excludeRegex: opts.excludeRegex }),
+  });
+
+  const placements = [];
+  if (rootName) {
+    placements.push({
+      name: rootName,
+      socpakFilename: path.posix.basename(rootName),
+      slug: slugifyModuleId(rootName),
+      position: { x: 0, y: 0, z: 0 },
+      rotationQuat: [0, 0, 0, 1],
+      depth: 0,
+    });
+  }
+  placements.push(...tree.placements);
+  const skipped = [...tree.skipped];
+  const sourceTotal = tree.sourceRefs + (rootName ? 1 : 0);
 
   // Deduplicate unique .socpak filenames
   const uniqueByFilename = new Map();
-  for (const ref of filteredRefs) {
-    const key = ref.socpakFilename.toLowerCase();
+  for (const p of placements) {
+    const key = p.socpakFilename.toLowerCase();
     if (!uniqueByFilename.has(key)) {
-      uniqueByFilename.set(key, ref);
+      uniqueByFilename.set(key, p);
     }
   }
 
   let uniqueModules = [...uniqueByFilename.values()];
   if (opts.maxModules !== null && Number.isFinite(opts.maxModules) && opts.maxModules >= 0) {
+    const dropped = new Set(uniqueModules.slice(opts.maxModules).map((m) => m.socpakFilename.toLowerCase()));
+    for (const p of placements) {
+      if (dropped.has(p.socpakFilename.toLowerCase())) {
+        skipped.push({ name: p.name, socpakFilename: p.socpakFilename, depth: p.depth, reason: 'max-modules' });
+      }
+    }
     uniqueModules = uniqueModules.slice(0, opts.maxModules);
   }
   const allowedFilenames = new Set(uniqueModules.map((m) => m.socpakFilename.toLowerCase()));
-  const placedRefs = filteredRefs.filter((r) => allowedFilenames.has(r.socpakFilename.toLowerCase()));
+  const placedRefs = placements.filter((p) => allowedFilenames.has(p.socpakFilename.toLowerCase()));
 
   // Resolve origin metadata from --origin-xml, or existing manifest.json
   const manifestDir = path.join(opts.staging, 'pois', slug);
@@ -551,8 +692,35 @@ export async function exportCity(opts) {
 
   const rawModulesDir = path.join(opts.staging, 'raw-modules', 'v1');
   console.log(
-    `[city] ${opts.title}: ${allRefs.length} external refs -> ${filteredRefs.length} exterior refs -> ${placedRefs.length} placed instances (${uniqueModules.length} unique .socpak files)`,
+    `[city] ${opts.title}: ${allRefs.length} root child refs, ${sourceTotal} placements in the tree (root included) -> ${placedRefs.length} placed instances (${uniqueModules.length} unique .socpak files)`,
   );
+  for (const w of tree.warnings) {
+    console.warn(`[warn] ${w.name}: child list unreadable (${w.reason}); its children are not placed`);
+  }
+
+  if (opts.coverageOnly) {
+    // Audit: walk the whole tree (extracting containers as needed) and report what would be
+    // dropped, without exporting GLBs or writing a manifest.
+    const auditDir = path.join(opts.staging, 'audit', slug);
+    await fs.mkdir(auditDir, { recursive: true });
+    const coverage = {
+      rootIncluded: Boolean(rootName),
+      sourcePlacements: sourceTotal,
+      plannedPlacements: placedRefs.length,
+      uniqueGlbs: uniqueModules.length,
+      skippedByReason: skipped.reduce((acc, sk) => ((acc[sk.reason] = (acc[sk.reason] || 0) + 1), acc), {}),
+      skipped,
+      unexpected: [...skipped.filter((sk) => !EXPECTED_SKIP_REASONS.has(sk.reason)), ...tree.warnings],
+    };
+    const reportPath = path.join(auditDir, 'export-report.json');
+    await fs.writeFile(reportPath, `${JSON.stringify(coverage, null, 2)}\n`, 'utf8');
+    console.log(
+      `[audit] ${opts.poiId}: ${coverage.plannedPlacements} of ${coverage.sourcePlacements} source placements would export ` +
+        `(${uniqueModules.length} GLBs); skipped ${JSON.stringify(coverage.skippedByReason)}; ` +
+        `unexpected ${coverage.unexpected.length}; report: ${reportPath}`,
+    );
+    return { coverage, reportPath };
+  }
 
   if (opts.dryRun) {
     for (const mod of uniqueModules) {
@@ -576,6 +744,7 @@ export async function exportCity(opts) {
 
   const exportedGlbs = [];
   const failedFilenames = new Set();
+  const failureReasons = new Map();
 
   for (let i = 0; i < uniqueModules.length; i++) {
     const mod = uniqueModules[i];
@@ -617,6 +786,7 @@ export async function exportCity(opts) {
       if (size === 0) {
         console.warn(`[warn] Empty export for ${mod.socpakFilename}, skipping.`);
         failedFilenames.add(mod.socpakFilename.toLowerCase());
+        failureReasons.set(mod.socpakFilename.toLowerCase(), 'empty-export');
       } else {
         console.log(`  -> ${formatBytes(size)}`);
         exportedGlbs.push(outGlb);
@@ -624,6 +794,7 @@ export async function exportCity(opts) {
     } catch (err) {
       console.warn(`[warn] Failed to export ${mod.socpakFilename}: ${err.message}`);
       failedFilenames.add(mod.socpakFilename.toLowerCase());
+      failureReasons.set(mod.socpakFilename.toLowerCase(), 'export-failed');
     }
   }
 
@@ -650,17 +821,51 @@ export async function exportCity(opts) {
   }
 
   // Build manifest.json preserving exact verified origin & rotationQuat
+  // Coverage: every placement must end up exported or listed in `skipped` with a reason.
+  const exportedPlacements = placedRefs.filter((r) => !failedFilenames.has(r.socpakFilename.toLowerCase()));
+  for (const r of placedRefs) {
+    const key = r.socpakFilename.toLowerCase();
+    if (failedFilenames.has(key)) {
+      skipped.push({ name: r.name, socpakFilename: r.socpakFilename, depth: r.depth, reason: failureReasons.get(key) });
+    }
+  }
+  const unexpected = [...skipped.filter((s) => !EXPECTED_SKIP_REASONS.has(s.reason)), ...tree.warnings.map((w) => ({ name: w.name, reason: w.reason }))];
+  const coverage = {
+    rootIncluded: Boolean(rootName),
+    sourcePlacements: sourceTotal,
+    exportedPlacements: exportedPlacements.length,
+    uniqueExportedGlbs: uniqueModules.length - failedFilenames.size,
+    balanced: exportedPlacements.length + skipped.length === sourceTotal,
+    skippedByReason: skipped.reduce((acc, s) => ((acc[s.reason] = (acc[s.reason] || 0) + 1), acc), {}),
+    skipped,
+    unexpected,
+  };
+  const reportPath = path.join(manifestDir, 'export-report.json');
+  await fs.writeFile(reportPath, `${JSON.stringify(coverage, null, 2)}\n`, 'utf8');
+  console.log(
+    `[coverage] ${coverage.exportedPlacements} of ${coverage.sourcePlacements} source placements exported; ` +
+      `${skipped.length} skipped (${JSON.stringify(coverage.skippedByReason)}); report: ${reportPath}`,
+  );
+  if (!coverage.balanced) {
+    throw new Error('Coverage accounting is inconsistent: placements were neither exported nor reported as skipped');
+  }
+  if (unexpected.length > 0) {
+    const list = unexpected.map((u) => `${u.name} (${u.reason})`).join(', ');
+    console.warn(`[warn] ${unexpected.length} placement(s) dropped for unexpected reasons: ${list}`);
+    if (opts.strictCoverage) {
+      throw new Error(`strict coverage: ${unexpected.length} placement(s) dropped; see ${reportPath}`);
+    }
+  }
+
   const slugCounts = new Map();
-  const modules = placedRefs
-    .filter((r) => !failedFilenames.has(r.socpakFilename.toLowerCase()))
-    .map((ref, idx) => ({
-      id: buildModuleInstanceId(ref, idx, slugCounts),
-      assetPath: `v1/${ref.slug}.glb`,
-      position: [ref.position.x, ref.position.y, ref.position.z],
-      rotationQuat: ref.rotationQuat,
-      scale: 1,
-      category: opts.category,
-    }));
+  const modules = exportedPlacements.map((ref, idx) => ({
+    id: buildModuleInstanceId(ref, idx, slugCounts),
+    assetPath: `v1/${ref.slug}.glb`,
+    position: [ref.position.x, ref.position.y, ref.position.z],
+    rotationQuat: ref.rotationQuat,
+    scale: 1,
+    category: opts.category,
+  }));
 
   const origin = originMeta?.origin || existingManifest?.origin || { x: 0, y: 0, z: 0 };
   const rotationQuat =
