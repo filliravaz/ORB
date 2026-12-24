@@ -11,6 +11,7 @@
     "sc-map-builder": "./src/build-pack.mjs"
   },
   "scripts": {
+    "test": "node --test \"src/**/*.test.mjs\"",
     "extract": "node src/extract-starbreaker.mjs",
     "compile-universe": "node src/compile-universe.mjs",
     "build-pack": "node src/build-pack.mjs",

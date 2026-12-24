@@ -58,11 +58,43 @@ jobs:
           echo "Tag: $TAG | Version: $VERSION | Pre-release: $IS_PRE | Owner: $OWNER"
 
   # ---------------------------------------------------------------------------
+  # Tests: nothing is published unless these pass (the client job runs its own)
+  # ---------------------------------------------------------------------------
+  test:
+    name: Tests
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Server
+        run: dotnet test server/tests/Orb.Server.Tests
+
+      - name: Web
+        working-directory: web
+        run: npm ci && npm run lint && npm test
+
+      - name: Map builder
+        working-directory: tools/sc-map-builder
+        run: npm ci && npm test
+
+  # ---------------------------------------------------------------------------
   # 2. Build & push Docker images to GHCR (server & web)
   # ---------------------------------------------------------------------------
   docker:
     name: GHCR image (${{ matrix.component }})
-    needs: meta
+    needs: [meta, test, client]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -168,6 +200,10 @@ jobs:
         with:
           workspaces: client -> target
           key: ${{ matrix.os_label }}
+
+      - name: Test
+        working-directory: client
+        run: cargo test
 
       - name: Build release binary
         working-directory: client
