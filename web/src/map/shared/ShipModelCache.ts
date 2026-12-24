@@ -185,7 +185,19 @@ export function buildAsset(scene: THREE.Object3D, lengthM: number): ShipClassAss
     if (!mesh.isMesh || !mesh.geometry) return;
     const g = mesh.geometry.clone();
     for (const name of Object.keys(g.attributes)) {
-      if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
+      if (name !== 'position' && name !== 'normal') {
+        g.deleteAttribute(name);
+        continue;
+      }
+      // Packed integers would clip the metre values that the node matrix unpacks them to.
+      const src = g.attributes[name];
+      const out = new Float32Array(src.count * 3);
+      for (let i = 0; i < src.count; i++) {
+        out[i * 3] = src.getX(i);
+        out[i * 3 + 1] = src.getY(i);
+        out[i * 3 + 2] = src.getZ(i);
+      }
+      g.setAttribute(name, new THREE.BufferAttribute(out, 3));
     }
     g.applyMatrix4(mesh.matrixWorld);
     parts.push(g.index ? g.toNonIndexed() : g);

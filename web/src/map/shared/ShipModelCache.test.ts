@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { AssetRequestManager } from './AssetRequestManager.ts';
-import { MAX_SHIP_MODELS, ShipModelCache, type ShipClassAsset } from './ShipModelCache.ts';
+import { buildAsset, MAX_SHIP_MODELS, ShipModelCache, type ShipClassAsset } from './ShipModelCache.ts';
 
 const asset = (): ShipClassAsset => ({ geometry: new THREE.BufferGeometry(), edges: new THREE.BufferGeometry() });
 
@@ -50,4 +50,15 @@ test('ShipModelCache.dispose aborts its downloads', async () => {
   cache.dispose();
   assert.equal(await pending, null);
   assert.equal(signal?.aborted, true);
+});
+
+test('buildAsset keeps the shape of models with packed integer positions', () => {
+  const geometry = new THREE.BufferGeometry();
+  const packed = new Int16Array([-32767, 0, 0, 32767, 0, 0, 0, 16384, 0]);
+  geometry.setAttribute('position', new THREE.BufferAttribute(packed, 3, true));
+  const mesh = new THREE.Mesh(geometry);
+  mesh.scale.setScalar(40);
+  const built = buildAsset(mesh, 80);
+  const size = built?.geometry.boundingBox?.getSize(new THREE.Vector3());
+  assert.ok(size && Math.abs(size.y / size.x - 4) < 0.01, 'length stays four times the width');
 });
