@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildGroundPatch, groundAxis, poiFrameQuat, rotateByQuat, type GroundBody } from './groundPatch.ts';
+import type { GroundPatchReply, GroundPatchRequest } from './groundPatchWorker.ts';
 
 const flat: GroundBody = {
   radius: 1_000_000,
@@ -37,4 +38,50 @@ test('ground grid is finer around a distant structure than without it', () => {
   assert.ok(focused.every((v, i) => i === 0 || v > focused[i - 1]));
   assert.ok(gapAt(focused, -17_000) < 30);
   assert.ok(gapAt(groundAxis(30_000, 384), -17_000) > 200);
+});
+
+test('worker builds ground under a surface POI but not under one in orbit', async (t) => {
+  const radius = 1_000_000;
+  const files: Record<string, unknown> = {
+    'terrain/index.json': { bodies: { moon: { radius, json: 'terrain/moon.json', bin: 'terrain/moon.bin' } } },
+    'terrain/moon.json': {
+      scaleH: 100,
+      heightmap: { width: 4, height: 4, byteOffset: 0, byteLength: 32 },
+      splatMap: { width: 4, height: 4, byteOffset: 32, byteLength: 64 },
+    },
+    'universe/sys.json': { bodies: [{ id: 'moon', name: 'Moon' }] },
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = url.replace('http://pack/', '');
+    return path === 'terrain/moon.bin' ? new Response(new ArrayBuffer(96)) : Response.json(files[path]);
+  });
+  const scope = {} as {
+    onmessage: (e: { data: GroundPatchRequest }) => void;
+    postMessage: (reply: GroundPatchReply | null) => void;
+  };
+  const hadSelf = Object.getOwnPropertyDescriptor(globalThis, 'self');
+  Object.defineProperty(globalThis, 'self', { value: scope, configurable: true });
+  t.after(() => {
+    if (hadSelf) Object.defineProperty(globalThis, 'self', hadSelf);
+    else Reflect.deleteProperty(globalThis, 'self');
+  });
+  await import('./groundPatchWorker.ts');
+  const request = (distance: number) =>
+    new Promise<GroundPatchReply | null>((resolve) => {
+      scope.postMessage = resolve;
+      scope.onmessage({
+        data: {
+          baseUrl: 'http://pack',
+          systemId: 'sys',
+          bodyId: 'moon',
+          poi: { origin: { x: distance, y: 0, z: 0 }, pad: { radius: 100, apron: 100 } },
+          halfSizeMeters: 4_000,
+        },
+      });
+    });
+
+  assert.ok((await request(radius))?.patch);
+  assert.ok((await request(radius + 5_000))?.patch, 'slightly above the ground');
+  // Not assert.equal: printing a whole patch on failure takes minutes
+  assert.ok((await request(radius * 10)) === null, 'in orbit');
 });

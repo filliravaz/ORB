@@ -76,6 +76,11 @@ interface ParentBody {
 /** Highest altitude, as a fraction of the body radius, still counted as attached to the ground. */
 const MAX_SURFACE_ALTITUDE = 0.06;
 
+/** Whether a point this far from the body centre is on (or just above) the ground, not in orbit. */
+export function isNearSurface(distance: number, bodyRadius: number): boolean {
+  return distance <= bodyRadius * (1 + MAX_SURFACE_ALTITUDE);
+}
+
 /**
  * Where the POI lives. Packs without `frameType` are judged by altitude: categories alone put
  * asteroid bases and GrimHEX, which orbit a moon, on its ground.
@@ -92,5 +97,5 @@ export function poiFrameOf(
     poi.position.y - parent.position.y,
     poi.position.z - parent.position.z,
   );
-  return distance <= parent.radiusMeters * (1 + MAX_SURFACE_ALTITUDE) ? 'surface' : 'orbital';
+  return isNearSurface(distance, parent.radiusMeters) ? 'surface' : 'orbital';
 }
