@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsMode } from '../../store/viewStore';
+import { nightVisionUniform } from '../shared/nightVision.ts';
 import type {
   PlanetAtmoConfig,
   PlanetAtmoEntry,
@@ -19,7 +20,20 @@ import {
   isSurfacePoi,
   shouldShowSurfacePoi,
 } from './poiVisibility';
-import { resolveTerrainAssetUrl } from './groundedPoiHelpers';
+import { isGroundedSurfacePoi, resolveTerrainAssetUrl } from './groundedPoiHelpers';
+import { bodyRotationAngle, rotateAroundY } from './bodyRotation';
+import {
+  clearSolarBodies,
+  correctionForName,
+  registerSolarBody,
+  spinAngleDeg,
+  sunPositionForSystem,
+} from './solarTime';
+import {
+  parseSystemOverlay,
+  resolveDayHours,
+  type SystemOverlay,
+} from './bodyOverlays';
 import type {
   ExtendedCelestialBody,
   ExtendedPoiSummary,
@@ -67,10 +81,14 @@ interface OrbitRecord {
   yOffsetMeters: number;
 }
 
-interface BeltRecord {
-  data: ExtendedCelestialBody;
+export interface BeltRecord {
+  id: string;
+  name: string;
+  /** Parent body id (null when the belt orbits the star / has no body parent). */
+  parentId: string | null;
   worldPos: Float64Vec3;
   points: THREE.Points;
+  outerRadiusM: number;
 }
 
 const HOLO_VERTEX = /* glsl */ `
@@ -121,6 +139,7 @@ const HOLO_FRAGMENT = /* glsl */ `
     col += vec3(0.18, 0.32, 0.45) * uSelected * (0.4 + fresnel * 0.6);
 
     gl_FragColor = vec4(col, clamp(coreAlpha, 0.14, 0.94));
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;
@@ -137,7 +156,9 @@ const SURFACE_VERTEX = /* glsl */ `
     vUv = uv;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     vWorldNormal = normalize(mat3(modelMatrix) * normal);
-    vViewDir = normalize(-mvPos.xyz);
+    // World-space view direction so it matches vWorldNormal (a view-space V gave a wrong N·V,
+    // which clamped the rim term to 1 across the far hemisphere and painted a flat band).
+    vViewDir = normalize(cameraPosition - (modelMatrix * vec4(position, 1.0)).xyz);
     gl_Position = projectionMatrix * mvPos;
     #include <logdepthbuf_vertex>
   }
@@ -150,6 +171,7 @@ const SURFACE_FRAGMENT = /* glsl */ `
   uniform vec3 uColor;
   uniform vec3 uAtmoColor;
   uniform vec3 uSunDir;
+  uniform float uNightVision;
   uniform sampler2D uMap;
   uniform float uHasMap;
   uniform float uSelected;
@@ -158,30 +180,55 @@ const SURFACE_FRAGMENT = /* glsl */ `
   varying vec3 vViewDir;
   varying vec2 vUv;
 
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
   void main() {
     vec3 n = normalize(vWorldNormal);
-    float ndotl = dot(n, normalize(uSunDir));
-    float dayFactor = smoothstep(-0.18, 0.28, ndotl);
-    float diffuse = max(ndotl, 0.0);
+    vec3 L = normalize(uSunDir);
+    float ndotl = dot(n, L);
 
-    // Procedural fallback bands when no external texture is loaded
+    // Soft terminator: wrapped falloff across the day/night line (no hard cut)
+    float wrapL = clamp((ndotl + 0.2) / 1.2, 0.0, 1.0);
+    float term = wrapL * wrapL * (3.0 - 2.0 * wrapL);
+    float dayAmt = 0.55 * term + 0.45 * max(ndotl, 0.0);
+    dayAmt = mix(dayAmt, max(dayAmt, 0.62), uNightVision);
+
+    // Procedural fallback: banded, mottled surface when no texture is loaded
     float band = 0.5 + 0.5 * sin(vUv.y * 18.0 + sin(vUv.x * 12.0) * 0.65);
-    vec3 procColor = mix(uColor * 0.65, uColor * 1.15, band);
+    float mottle = valueNoise(vUv * vec2(64.0, 32.0)) * 0.6 + valueNoise(vUv * vec2(160.0, 80.0)) * 0.4;
+    vec3 procColor = uColor * mix(0.6, 1.1, band) * mix(0.85, 1.12, mottle);
     vec3 texColor = texture2D(uMap, vUv).rgb;
     vec3 albedo = mix(procColor, texColor, uHasMap);
 
-    // Day/night terminator with soft ambient nightside
-    vec3 lit = albedo * (0.14 + diffuse * 0.92);
+    // Dim cool nightside keeps the planet readable without a flat ambient wash
+    vec3 nightLight = albedo * vec3(0.42, 0.56, 0.86) * 0.05;
+    vec3 lit = nightLight + albedo * dayAmt * 0.95;
 
-    // Subtle Fresnel atmosphere rim so surface detail shines through
+    // Subtle atmospheric rim: brighter on the sunlit limb, nearly absent at night
     float ndotv = clamp(dot(n, normalize(vViewDir)), 0.0, 1.0);
-    float fresnel = pow(1.0 - ndotv, 3.6);
-    vec3 atmo = uAtmoColor * fresnel * (0.14 + 0.42 * dayFactor);
+    float rim = pow(1.0 - ndotv, 3.2);
+    vec3 atmo = uAtmoColor * rim * (0.05 + 0.28 * smoothstep(-0.1, 0.6, ndotl));
 
     // Subtle selection highlight rim
-    vec3 selRim = vec3(0.22, 0.74, 0.97) * fresnel * uSelected * 0.85;
+    vec3 selRim = vec3(0.22, 0.74, 0.97) * rim * uSelected * 0.85;
 
     gl_FragColor = vec4(lit + atmo + selRim, 1.0);
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;
@@ -222,6 +269,7 @@ const STAR_FRAGMENT = /* glsl */ `
     vec3 core = mix(uCoronaColor, vec3(1.0, 0.98, 0.90), pow(ndotv, 0.7));
     vec3 col = mix(uColor, core, 0.75) * pulse;
     gl_FragColor = vec4(col, 1.0);
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;
@@ -395,6 +443,7 @@ function buildTerrainDataTexture(
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
+  tex.anisotropy = TEXTURE_ANISOTROPY;
   tex.needsUpdate = true;
   return tex;
 }
@@ -445,6 +494,8 @@ function poiCategoryColor(category: string): number {
   return 0x7dd3fc;
 }
 
+// Requested anisotropy; three.js clamps it to the GPU maximum.
+const TEXTURE_ANISOTROPY = 8;
 const ATMO_VISIBLE_DIST_MULT = 28;
 const OCEAN_VISIBLE_DIST_MULT = 16;
 
@@ -457,6 +508,18 @@ export class CelestialLayer {
   private allPoisCache: PoiRecord[] | null = null;
   private orbits: OrbitRecord[] = [];
   private belts: BeltRecord[] = [];
+  private systemId = '';
+  private overlay: SystemOverlay | null = null;
+  private dayHoursByBody = new Map<string, number>();
+  private bodyAngles = new Map<string, number>();
+  // Surface POI offsets from their parent body centre; rotated with the body each frame.
+  private poiOffsets = new Map<string, Float64Vec3>();
+  // Sphere poles are local +Y, which is game +Z (north) in the Y-up frame; bodies spin about +Y.
+  // Body meshes: local +Y is the north pole and it stays on world +Y (game +Z), so no extra tilt.
+  private poleQuat = new THREE.Quaternion();
+  private spinQuat = new THREE.Quaternion();
+  // Game spin axis (SC +Z) in the builder's Y-up frame.
+  private readonly gameZAxis = new THREE.Vector3(0, 1, 0);
   private starWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
   private starGlowSprite: THREE.Sprite | null = null;
   private starGlowTexture: THREE.CanvasTexture | null = null;
@@ -473,7 +536,7 @@ export class CelestialLayer {
     1,
   );
 
-  private textureLoader = new THREE.TextureLoader();
+  private textureLoader = new THREE.TextureLoader().setCrossOrigin('anonymous');
   private textureCache = new Map<string, THREE.Texture>();
   private textureAbortController = new AbortController();
   private atmoConfig: PlanetAtmoConfig | null = null;
@@ -483,9 +546,10 @@ export class CelestialLayer {
   private terrainIndexBaseUrl: string | null = null;
   private terrainIndexPending = false;
   private sunDirScratch = new THREE.Vector3(1, 0, 0);
+  private sunPosScratch = { x: 0, y: 0, z: 0 };
 
   private assetBaseUrl = '/map-assets';
-  private graphicsMode: GraphicsMode = 'holo';
+  private graphicsMode: GraphicsMode = 'standard';
   private visibility: CelestialLayerVisibility = {
     orbits: true,
     pois: true,
@@ -496,6 +560,7 @@ export class CelestialLayer {
 
   constructor() {
     this.root.name = 'CelestialLayer';
+    this.fallbackTexture.colorSpace = THREE.SRGBColorSpace;
     this.fallbackTexture.needsUpdate = true;
     this.sharedPoiRingGeo.rotateX(-Math.PI / 2);
   }
@@ -510,6 +575,8 @@ export class CelestialLayer {
     this.graphicsMode = graphicsMode;
     this.starWorldPos = { x: 0, y: 0, z: 0 };
     this.systemBoundsRadiusMeters = 25_000_000_000;
+    this.systemId = system?.id ?? '';
+    this.overlay = null;
 
     if (!system) return;
 
@@ -554,6 +621,8 @@ export class CelestialLayer {
     }
 
     this.applyVisibility();
+    this.refreshDayHours();
+    this.ensureOverlayLoaded(system.id, this.assetBaseUrl);
 
     if (this.graphicsMode !== 'holo') {
       const preset = getQualityPreset(graphicsModeToPresetId(this.graphicsMode));
@@ -619,6 +688,9 @@ export class CelestialLayer {
   private applyVisibility(): void {
     for (const orbit of this.orbits) {
       orbit.line.visible = this.visibility.orbits;
+    }
+    for (const belt of this.belts) {
+      belt.points.visible = this.visibility.orbits;
     }
     for (const poi of this.pois.values()) {
       const allowed =
@@ -772,9 +844,9 @@ export class CelestialLayer {
 
     if (orbitRadius > 0) {
       const orbitMat = new THREE.LineBasicMaterial({
-        color: body.kind === 'moon' ? 0x64748b : 0x38bdf8,
+        color: body.kind === 'moon' ? 0x94a3b8 : 0x7dd3fc,
         transparent: true,
-        opacity: body.kind === 'moon' ? 0.22 : 0.28,
+        opacity: body.kind === 'moon' ? 0.12 : 0.17,
         depthWrite: false,
       });
       const orbitLine = new THREE.LineLoop(this.sharedCircleGeo, orbitMat);
@@ -799,22 +871,47 @@ export class CelestialLayer {
     const halfWidth = (body.radiusMeters || centerRadius * 0.08) * 0.5;
     const innerR = body.innerRadiusMeters ?? Math.max(1_000_000, centerRadius - halfWidth);
     const outerR = body.outerRadiusMeters ?? centerRadius + halfWidth;
+    this.addBelt(
+      body.id,
+      body.name || body.id,
+      parentPos,
+      innerR,
+      outerR,
+      (outerR - innerR) * 0.12,
+      1,
+      body.color ?? '#94a3b8',
+      body.parentId ?? null,
+    );
+  }
 
-    const count = 2400;
+  /** One Points draw call per belt. Positions are metres relative to the parent body centre. */
+  private addBelt(
+    id: string,
+    name: string,
+    parentPos: Float64Vec3,
+    innerR: number,
+    outerR: number,
+    heightM: number,
+    density: number,
+    colorHex: string,
+    parentId: string | null,
+  ): void {
+    const count = Math.round(Math.min(8000, Math.max(400, 2400 * density)));
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const rand = seededRandom(
-      body.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17),
+      id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17),
     );
-    const baseCol = new THREE.Color(body.color ?? '#94a3b8');
+    const baseCol = new THREE.Color(colorHex);
+    const inner2 = innerR * innerR;
+    const span2 = outerR * outerR - inner2;
 
     for (let i = 0; i < count; i++) {
       const angle = rand() * Math.PI * 2;
-      const r = innerR + (outerR - innerR) * (0.15 + 0.7 * rand() + 0.15 * rand());
-      const ySpread = (rand() - 0.5) * (outerR - innerR) * 0.12;
-      // Store normalized to centerRadius = 1; scaled by worldScale in update()
+      // sqrt keeps the particle density uniform across the annulus
+      const r = Math.sqrt(inner2 + span2 * rand());
       positions[i * 3] = Math.cos(angle) * r;
-      positions[i * 3 + 1] = ySpread;
+      positions[i * 3 + 1] = (rand() - 0.5) * heightM;
       positions[i * 3 + 2] = Math.sin(angle) * r;
 
       const shade = 0.6 + rand() * 0.6;
@@ -837,14 +934,23 @@ export class CelestialLayer {
     });
 
     const points = new THREE.Points(geo, mat);
-    points.name = `belt:${body.id}`;
+    points.name = `belt:${id}`;
     this.root.add(points);
 
     this.belts.push({
-      data: body,
+      id,
+      name,
+      parentId,
       worldPos: parentPos,
       points,
+      outerRadiusM: outerR,
     });
+  }
+
+  private disposeBelt(belt: BeltRecord): void {
+    belt.points.geometry.dispose();
+    (belt.points.material as THREE.Material).dispose();
+    this.root.remove(belt.points);
   }
 
   private addPoi(poi: ExtendedPoiSummary): void {
@@ -885,6 +991,14 @@ export class CelestialLayer {
     const visibleNow = this.visibility.pois && !isSurface;
     group.visible = visibleNow;
 
+    // Landing zones keep their orbital marker (not `isSurface`) but still ride the spinning body.
+    if (parentBody && isGroundedSurfacePoi(isSurface, poi.category, parentBody.data.kind)) {
+      this.poiOffsets.set(poi.id, {
+        x: worldPos.x - parentBody.worldPos.x,
+        y: worldPos.y - parentBody.worldPos.y,
+        z: worldPos.z - parentBody.worldPos.z,
+      });
+    }
     this.root.add(group);
     this.pois.set(poi.id, {
       data: poi,
@@ -927,6 +1041,7 @@ export class CelestialLayer {
         uColor: { value: baseColor.clone() },
         uAtmoColor: { value: atmoColor.clone() },
         uSunDir: { value: new THREE.Vector3(1, 0, 0) },
+        uNightVision: nightVisionUniform,
         uMap: { value: this.fallbackTexture },
         uHasMap: { value: 0 },
         uSelected: { value: 0 },
@@ -962,39 +1077,36 @@ export class CelestialLayer {
       return;
     }
 
+    // Single request: TextureLoader fetches the image directly (no ArrayBuffer/Blob round trip).
+    // Results are cached per URL; a result that arrives after a system change is cached but not applied.
     const signal = this.textureAbortController.signal;
-    sharedAssetRequestManager
-      .fetchArrayBuffer(url, { priority: 'low', signal })
-      .then((buffer) => {
-        if (signal.aborted) return;
-        const blobUrl = URL.createObjectURL(new Blob([buffer]));
-        this.textureLoader.load(
-          blobUrl,
-          (tex) => {
-            URL.revokeObjectURL(blobUrl);
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tex.wrapS = THREE.RepeatWrapping;
-            tex.wrapT = THREE.ClampToEdgeWrapping;
-            this.textureCache.set(url, tex);
-            if (
-              !signal.aborted &&
-              this.graphicsMode !== 'holo' &&
-              rec.shaderMat &&
-              rec.shaderMat.uniforms.uMap
-            ) {
-              rec.shaderMat.uniforms.uMap.value = tex;
-              rec.shaderMat.uniforms.uHasMap.value = 1;
-            }
-          },
-          undefined,
-          () => {
-            URL.revokeObjectURL(blobUrl);
-          },
-        );
-      })
-      .catch(() => {
-        // Aborted or missing texture falls back cleanly to procedural terminator shader
-      });
+    this.textureLoader.load(
+      url,
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.generateMipmaps = true;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.anisotropy = TEXTURE_ANISOTROPY;
+        tex.needsUpdate = true;
+        this.textureCache.set(url, tex);
+        if (
+          !signal.aborted &&
+          this.graphicsMode !== 'holo' &&
+          rec.shaderMat &&
+          rec.shaderMat.uniforms.uMap
+        ) {
+          rec.shaderMat.uniforms.uMap.value = tex;
+          rec.shaderMat.uniforms.uHasMap.value = 1;
+        }
+      },
+      undefined,
+      () => {
+        // Missing texture falls back cleanly to the procedural surface shader
+      },
+    );
   }
 
   private disposeBodyLayers(rec: CelestialBodyRecord): void {
@@ -1256,6 +1368,7 @@ export class CelestialLayer {
     elapsedSec: number,
     selectedKind: 'body' | 'poi' | 'pilot' | null,
     selectedId: string | null,
+    nowMs = Date.now(),
   ): void {
     for (const rec of this.bodies.values()) {
       const dx = rec.worldPos.x - cameraOrigin.x;
@@ -1274,7 +1387,7 @@ export class CelestialLayer {
 
       if (rec.pickMesh) {
         rec.pickMesh.scale.setScalar(finalRadius);
-        rec.pickMesh.rotation.y = elapsedSec * (isStar ? 0.04 : 0.08);
+        this.applyBodyOrientation(rec, nowMs);
       }
 
       if (isStar && this.starGlowSprite) {
@@ -1285,9 +1398,11 @@ export class CelestialLayer {
         rec.zoneMesh.scale.setScalar(finalRadius * 2.15);
       }
 
-      const sx = this.starWorldPos.x - rec.worldPos.x;
-      const sy = this.starWorldPos.y - rec.worldPos.y;
-      const sz = this.starWorldPos.z - rec.worldPos.z;
+      // Lighting uses the sun position (Stanton: offset from the star centre); orbits do not.
+      const sunPos = this.sunPos(this.sunPosScratch);
+      const sx = sunPos.x - rec.worldPos.x;
+      const sy = sunPos.y - rec.worldPos.y;
+      const sz = sunPos.z - rec.worldPos.z;
       const sLen = Math.hypot(sx, sy, sz) || 1;
       this.sunDirScratch.set(sx / sLen, sy / sLen, sz / sLen);
 
@@ -1345,10 +1460,17 @@ export class CelestialLayer {
         (belt.worldPos.z - cameraOrigin.z) * worldScale,
       );
       belt.points.scale.setScalar(worldScale);
-      belt.points.rotation.y = elapsedSec * 0.004;
     }
 
     for (const poi of this.pois.values()) {
+      // Surface POIs and landing zones ride with their body's spin; orbital POIs keep their positions.
+      const offset = this.poiOffsets.get(poi.data.id);
+      if (offset && poi.parentBody) {
+        const rot = rotateAroundY(offset, this.bodyAngles.get(poi.parentBody.data.id) ?? 0);
+        poi.worldPos.x = poi.parentBody.worldPos.x + rot.x;
+        poi.worldPos.y = poi.parentBody.worldPos.y + rot.y;
+        poi.worldPos.z = poi.parentBody.worldPos.z + rot.z;
+      }
       const isSelected = selectedKind === 'poi' && selectedId === poi.data.id;
       let visible = this.visibility.pois;
       if (visible && poi.isSurface) {
@@ -1394,6 +1516,104 @@ export class CelestialLayer {
     }
   }
 
+  /** Spin angle (radians) applied to a body at the last update; 0 for bodies that do not spin. */
+  public getBodySpinAngle(bodyId: string): number {
+    return this.bodyAngles.get(bodyId) ?? 0;
+  }
+
+  /** Spin angle (radians) at `nowMs`, independent of the last update. */
+  public spinAngleNow(bodyId: string, nowMs: number): number {
+    const rec = this.bodies.get(bodyId);
+    return rec ? this.spinAngleAt(rec, nowMs) : 0;
+  }
+
+  private spinAngleAt(rec: CelestialBodyRecord, nowMs: number): number {
+    const hours = this.dayHoursByBody.get(rec.data.id);
+    const correction = correctionForName(rec.data.name);
+    if (hours === undefined) return 0;
+    return correction !== undefined
+      ? (spinAngleDeg(hours, correction, nowMs) * Math.PI) / 180
+      : bodyRotationAngle(rec.data.radiusMeters, hours, nowMs);
+  }
+
+  private applyBodyOrientation(rec: CelestialBodyRecord, nowMs: number): void {
+    if (!rec.pickMesh) return;
+    const angle = this.spinAngleAt(rec, nowMs);
+    this.bodyAngles.set(rec.data.id, angle);
+    this.spinQuat.setFromAxisAngle(this.gameZAxis, angle);
+    rec.pickMesh.quaternion.multiplyQuaternions(this.spinQuat, this.poleQuat);
+  }
+
+  /** Sun position for lighting and local time (orbit geometry keeps using the star). */
+  private sunPos(out: Float64Vec3 = { x: 0, y: 0, z: 0 }): Float64Vec3 {
+    const s = sunPositionForSystem(this.systemId);
+    out.x = this.starWorldPos.x + s.x;
+    out.y = this.starWorldPos.y + s.y;
+    out.z = this.starWorldPos.z + s.z;
+    return out;
+  }
+
+  private refreshDayHours(): void {
+    this.dayHoursByBody.clear();
+    clearSolarBodies();
+    for (const rec of this.bodies.values()) {
+      if (rec.data.kind === 'star') continue;
+      const hours = resolveDayHours(this.overlay, rec.data.id, rec.data.name || rec.data.id);
+      if (hours !== null) this.dayHoursByBody.set(rec.data.id, hours);
+      if (hours !== null) {
+        registerSolarBody(rec.data.id, {
+          name: rec.data.name || rec.data.id,
+          position: rec.data.position,
+          radiusMeters: rec.data.radiusMeters,
+          dayHours: hours,
+          correctionDeg: correctionForName(rec.data.name) ?? 0,
+          sunPosition: this.sunPos(),
+        });
+      }
+    }
+  }
+
+  /** Optional overlay (rotation + belts). Missing file is fine: built-in defaults remain. */
+  private ensureOverlayLoaded(systemId: string, base: string): void {
+    if (!systemId) return;
+    const signal = this.textureAbortController.signal;
+    sharedAssetRequestManager
+      .fetchJson<unknown>(`${base}/overlays/${encodeURIComponent(systemId)}.json`, {
+        priority: 'low',
+        signal,
+      })
+      .then((raw) => {
+        if (signal.aborted || this.systemId !== systemId) return;
+        this.applyOverlay(parseSystemOverlay(raw));
+      })
+      .catch(() => {
+        // Optional asset: keep fallback rotation and universe belts
+      });
+  }
+
+  private applyOverlay(overlay: SystemOverlay): void {
+    this.overlay = overlay;
+    this.refreshDayHours();
+    if (overlay.belts.length === 0) return;
+    for (const belt of this.belts) this.disposeBelt(belt);
+    this.belts = [];
+    for (const spec of overlay.belts) {
+      const parent = this.bodies.get(spec.parentBodyId)?.worldPos ?? this.starWorldPos;
+      this.addBelt(
+        spec.id,
+        spec.name,
+        parent,
+        spec.innerRadiusM,
+        spec.outerRadiusM,
+        spec.heightM,
+        spec.density,
+        '#8b8178',
+        spec.parentBodyId || null,
+      );
+    }
+    this.applyVisibility();
+  }
+
   public getPickables(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const rec of this.bodies.values()) {
@@ -1415,6 +1635,15 @@ export class CelestialLayer {
 
   public getPoiRecord(id: string): PoiRecord | undefined {
     return this.pois.get(id);
+  }
+
+  /** Belt records for screen labels (visibility is read via areOrbitsVisible). */
+  public getBelts(): readonly BeltRecord[] {
+    return this.belts;
+  }
+
+  public areOrbitsVisible(): boolean {
+    return this.visibility.orbits;
   }
 
   public getAllBodies(): CelestialBodyRecord[] {
@@ -1477,11 +1706,13 @@ export class CelestialLayer {
     this.orbits = [];
 
     for (const belt of this.belts) {
-      belt.points.geometry.dispose();
-      (belt.points.material as THREE.Material).dispose();
-      this.root.remove(belt.points);
+      this.disposeBelt(belt);
     }
     this.belts = [];
+    this.dayHoursByBody.clear();
+    this.bodyAngles.clear();
+    this.poiOffsets.clear();
+    this.overlay = null;
 
     for (const poi of this.pois.values()) {
       (poi.pickMesh.material as THREE.Material).dispose();

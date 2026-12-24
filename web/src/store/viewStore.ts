@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { fetchAssetCatalog, getRuntimeConfig } from '../api/config';
 import type { MapAssetCatalog } from '../types/assets';
+import {
+  applyNightVision,
+  persistNightVision,
+  readPersistedNightVision,
+} from '../map/shared/nightVision';
 
 export type ActiveView = 'flat' | 'simple' | 'detailed' | 'users';
 export type AssetStatus = 'loading' | 'ready' | 'missing';
@@ -14,10 +19,13 @@ interface ViewState {
   assetBaseUrl: string;
   assetStatus: AssetStatus;
   graphicsMode: GraphicsMode;
+  nightVision: boolean;
   loadAssetCatalog: () => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   setActiveSystemId: (systemId: string) => void;
   setGraphicsMode: (mode: GraphicsMode) => void;
+  setNightVision: (on: boolean) => void;
+  toggleNightVision: () => void;
   openPoiInDetailedView: (poiId: string) => void;
 }
 
@@ -28,7 +36,8 @@ export const useViewStore = create<ViewState>((set, get) => ({
   assetCatalog: null,
   assetBaseUrl: '/map-assets',
   assetStatus: 'loading',
-  graphicsMode: 'holo',
+  graphicsMode: 'standard',
+  nightVision: readPersistedNightVision(),
 
   loadAssetCatalog: async () => {
     set({ assetStatus: 'loading' });
@@ -65,9 +74,20 @@ export const useViewStore = create<ViewState>((set, get) => ({
 
   setGraphicsMode: (graphicsMode) => set({ graphicsMode }),
 
+  setNightVision: (nightVision) => {
+    persistNightVision(nightVision);
+    applyNightVision(nightVision);
+    set({ nightVision });
+  },
+
+  toggleNightVision: () => get().setNightVision(!get().nightVision),
+
   openPoiInDetailedView: (poiId) =>
     set({
       activePoiId: poiId,
       activeView: 'detailed',
     }),
 }));
+
+// Apply the persisted night-vision state to the shared uniform at module load.
+applyNightVision(useViewStore.getState().nightVision);

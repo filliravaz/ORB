@@ -26,6 +26,22 @@ export function isSurfacePoi(
   return isSurfacePoiCategory(category);
 }
 
+/**
+ * Returns true when a POI's bounding sphere would project to fewer than `minPixelRadius` pixels.
+ * `pixelScale` is `viewportHeightPx / (2 * tan(fovRad / 2))`; `radiusMeters` and `distanceMeters`
+ * must share units. Independent of world scale, so it can be evaluated before scene transforms.
+ */
+export function isPoiTooSmallOnScreen(
+  radiusMeters: number,
+  distanceMeters: number,
+  pixelScale: number,
+  minPixelRadius: number,
+): boolean {
+  if (!(radiusMeters > 0)) return true;
+  const dist = Math.max(1e-3, distanceMeters);
+  return (radiusMeters * pixelScale) / dist < minPixelRadius;
+}
+
 export function shouldShowSurfacePoi(
   poiWorldPos: Vec3,
   bodyWorldPos: Vec3,

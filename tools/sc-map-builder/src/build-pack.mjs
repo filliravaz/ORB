@@ -582,6 +582,10 @@ export async function buildPack({
       MODEL_EXTS.has(path.extname(f).toLowerCase()),
     );
 
+    // For the LOD clean-up below: what an earlier build left here, and what the manifests name.
+    const modulesBefore = new Set(await walkFiles(path.join(outputRoot, 'modules')));
+    const referenced = new Set();
+
     for (const filePath of rawModuleFiles) {
       const rel = toPosix(path.relative(rawModulesDir, filePath));
       const base = path.posix.basename(rel).toLowerCase();
@@ -611,34 +615,24 @@ export async function buildPack({
       const outPoiRelDir = relFolder === '.' ? `pois/${manifest.id}` : `pois/${relFolder}`;
       const outManifestRel = `${outPoiRelDir}/manifest.json`;
 
-      for (const mod of manifest.modules) {
-        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
-          throw new Error(
-            `POI "${manifest.id ?? relFromPois}" contains a module without assetPath`,
-          );
-        }
-        const rawRef = mod.assetPath.replace(/\\/g, '/').replace(/^\.?\//, '');
+      /** Packs one model the manifest names and returns where it landed. */
+      const packRef = async (ref) => {
+        const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
         const lowerRef = rawRef.toLowerCase();
 
         if (modulePathMap.has(rawRef)) {
-          mod.assetPath = modulePathMap.get(rawRef);
-          const cached = optimizedByAssetPath.get(mod.assetPath);
-          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
-          continue;
+          const assetPath = modulePathMap.get(rawRef);
+          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
         }
         if (modulePathMap.has(lowerRef)) {
-          mod.assetPath = modulePathMap.get(lowerRef);
-          const cached = optimizedByAssetPath.get(mod.assetPath);
-          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
-          continue;
+          const assetPath = modulePathMap.get(lowerRef);
+          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
         }
 
         const baseName = path.posix.basename(lowerRef);
         if (basenameCounts.get(baseName) === 1 && basenameToAsset.has(baseName)) {
-          mod.assetPath = basenameToAsset.get(baseName);
-          const cached = optimizedByAssetPath.get(mod.assetPath);
-          if (cached?.lodPaths) mod.lodPaths = { ...cached.lodPaths };
-          continue;
+          const assetPath = basenameToAsset.get(baseName);
+          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
         }
 
         // Check direct staged file locations if not already in raw-modules/
@@ -657,7 +651,7 @@ export async function buildPack({
 
         if (!resolvedCandidate) {
           throw new Error(
-            `Missing module asset "${mod.assetPath}" referenced by POI "${manifest.id ?? relFromPois}"`,
+            `Missing module asset "${ref}" referenced by POI "${manifest.id ?? relFromPois}"`,
           );
         }
 
@@ -675,18 +669,28 @@ export async function buildPack({
               await fs.copyFile(resolvedCandidate, outModAbs);
             }
             registerModuleMapping(rawRef, rawRef);
-            mod.assetPath = rawRef;
+            return { assetPath: rawRef };
           } else {
-            const res = await optimizeAndTrack(resolvedCandidate, [rawRef]);
-            mod.assetPath = res.assetPath;
-            if (res.lodPaths) {
-              mod.lodPaths = { ...res.lodPaths };
-            }
+            return optimizeAndTrack(resolvedCandidate, [rawRef]);
           }
         } else {
           throw new Error(
-            `Unsupported module format "${ext}" for "${mod.assetPath}" in POI "${manifest.id}" (expected .glb or .gltf)`,
+            `Unsupported module format "${ext}" for "${ref}" in POI "${manifest.id}" (expected .glb or .gltf)`,
           );
+        }
+      };
+
+      for (const mod of manifest.modules) {
+        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
+          throw new Error(
+            `POI "${manifest.id ?? relFromPois}" contains a module without assetPath`,
+          );
+        }
+        const packed = await packRef(mod.assetPath);
+        mod.assetPath = packed.assetPath;
+        if (packed.lodPaths) mod.lodPaths = { ...packed.lodPaths };
+        if (typeof mod.nearPath === 'string' && mod.nearPath.trim()) {
+          mod.nearPath = (await packRef(mod.nearPath)).assetPath;
         }
       }
 
@@ -747,6 +751,12 @@ export async function buildPack({
         );
       }
 
+      for (const mod of manifest.modules) {
+        for (const ref of [mod.assetPath, mod.nearPath, ...Object.values(mod.lodPaths ?? {})]) {
+          referenced.add(ref);
+        }
+      }
+
       await writeJsonFile(path.join(outputRoot, outManifestRel), manifest);
       detailedPoiManifestById.set(manifest.id, outManifestRel);
       poiEntries.push({
@@ -757,6 +767,16 @@ export async function buildPack({
         hasDetailedModel: manifest.modules.length > 0,
       });
       stats.pois += 1;
+    }
+
+    // LODs are made before the manifests say which models they need, so near-only and unused
+    // models get some that nothing points at. Drop those this build added.
+    for (const { lodPaths } of optimizedByAbsPath.values()) {
+      for (const rel of [lodPaths?.mid, lodPaths?.far]) {
+        if (!rel || referenced.has(rel)) continue;
+        const abs = path.join(outputRoot, rel);
+        if (!modulesBefore.has(abs)) await fs.rm(abs, { force: true });
+      }
     }
 
     if (poiEntries.length > 0) {
@@ -998,6 +1018,14 @@ export async function validatePack(packDir) {
         );
       } else {
         summary.checkedFiles += 1;
+      }
+      if (mod.nearPath) {
+        const abs = path.join(root, mod.nearPath);
+        if (!isWithinDir(root, abs) || !(await exists(abs))) {
+          errors.push(`[${poiEntry.path}] module "${mod.id}" nearPath missing file "${mod.nearPath}"`);
+        } else {
+          summary.checkedFiles += 1;
+        }
       }
       if (mod.lodPaths) {
         for (const [lodKey, rel] of Object.entries(mod.lodPaths)) {

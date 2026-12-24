@@ -477,6 +477,9 @@ export function validatePoiManifest(data) {
       if (mod.category !== undefined && !isNonEmptyString(mod.category)) {
         errors.push(`${p}.category: expected non-empty string`);
       }
+      if (mod.nearPath !== undefined && !isSafeRelativePath(mod.nearPath)) {
+        errors.push(`${p}.nearPath: expected safe relative POSIX path`);
+      }
       if (mod.lodPaths !== undefined) {
         if (!isPlainObject(mod.lodPaths)) {
           errors.push(`${p}.lodPaths: expected object`);

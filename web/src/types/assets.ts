@@ -85,6 +85,8 @@ export interface PoiModuleInstance {
   scale?: [number, number, number] | number;
   lod?: 'holo' | 'low-res' | 'standard' | string;
   lodPaths?: PoiModuleLodPaths;
+  /** Sharper model swapped in while the camera is close (tactical view). */
+  nearPath?: string;
   boundingSphere?: BoundingSphereData;
   category?: string;
 }
@@ -142,9 +144,12 @@ export interface PlanetAtmoConfig {
 }
 
 export interface PoiManifest {
+  /** Triangles the POI needs to load whole, when more than the view's default. */
+  triangleBudget?: number;
   id: string;
   name: string;
   systemId: string;
+  parentBodyId?: string;
   referenceFrame?: string;
   origin: AssetVec3;
   rotationQuat?: [number, number, number, number];

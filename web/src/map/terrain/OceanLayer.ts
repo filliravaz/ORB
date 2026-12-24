@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { nightVisionUniform } from '../shared/nightVision.ts';
 import type { TerrainOceanConfig } from '../../types/assets.ts';
 
 function parseColor(
@@ -44,6 +45,7 @@ const OCEAN_FRAGMENT = /* glsl */ `
   uniform float uFogDensity;
   uniform float uFrozen;
   uniform vec3 uSunDir;
+  uniform float uNightVision;
 
   varying vec3 vWorldNormal;
   varying vec3 vViewDir;
@@ -76,9 +78,11 @@ const OCEAN_FRAGMENT = /* glsl */ `
 
     vec3 skyReflect = mix(vec3(0.05, 0.09, 0.16), vec3(0.42, 0.64, 0.92), dayFactor);
     vec3 lit = fogged * (0.06 + diffuse * 0.92) + skyReflect * fresnel * 0.55 + vec3(1.0, 0.97, 0.9) * spec;
+    lit = mix(lit, max(lit, fogged * 0.6 + vec3(0.02, 0.05, 0.07)), uNightVision);
 
     float alpha = uFrozen > 0.5 ? 0.96 : clamp(0.76 + fresnel * 0.24, 0.72, 0.98);
     gl_FragColor = vec4(lit, alpha);
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;
@@ -117,6 +121,7 @@ export class OceanLayer {
         uFogDensity: { value: fogDensity },
         uFrozen: { value: frozen },
         uSunDir: { value: new THREE.Vector3(1, 0, 0) },
+        uNightVision: nightVisionUniform,
       },
     });
 

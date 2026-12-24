@@ -1,13 +1,24 @@
 import * as THREE from 'three';
-import type { GraphicsMode } from '../../store/viewStore';
+import { useViewStore, type GraphicsMode } from '../../store/viewStore';
+import {
+  defaultOrbitOrientation,
+  orbitOrientation,
+  freeMoveDirection,
+  freeMoveSpeed,
+  rollOrientation,
+  withPolarAngle,
+} from '../shared/freeOrbit';
+import { OrbitKeyboard } from '../shared/orbitKeyboard';
 import type { CatalogPoiEntry, UniverseSystemData } from '../../types/assets';
 import { CelestialLayer } from './CelestialLayer';
 import {
   FleetStarmapLayer,
   type ProjectedLabel,
 } from './FleetStarmapLayer';
-import { computePoiFlyDistanceMeters } from './groundedPoiHelpers';
+import { computePoiFlyDistanceMeters, isGroundedSurfacePoi } from './groundedPoiHelpers';
+import { bodyFrameToWorld, isSpinningBodyKind } from './bodyFrame';
 import { GroundedWorldLayer } from './GroundedWorldLayer';
+import { enableMetreLogDepth } from './metreLogDepth';
 import {
   ReferenceFrameResolver,
   type Float64Vec3,
@@ -44,8 +55,7 @@ export interface StarmapEngineCallbacks {
 interface CameraBookmark {
   target: Float64Vec3;
   distanceMeters: number;
-  theta: number;
-  phi: number;
+  orientation: THREE.Quaternion;
   up: Float64Vec3;
   surfaceFrameActive: boolean;
   label: string;
@@ -54,51 +64,163 @@ interface CameraBookmark {
 const WORLD_SCALE = 1e-6; // 1 Three.js unit = 1,000 km (1e6 m)
 const MIN_DISTANCE_METERS = 150;
 const MAX_DISTANCE_METERS = 250_000_000_000;
-const MIN_PHI = 0.08;
-const MAX_PHI = Math.PI - 0.08;
-const SURFACE_MIN_PHI = 0.05;
-const SURFACE_MAX_PHI = Math.PI * 0.49;
 const SURFACE_FLY_PHI = Math.PI * 0.28; // ~40° elevation tilt above local horizon
 const GLOBAL_Y_UP = new THREE.Vector3(0, 1, 0);
 
-function createStarfield(): THREE.Points {
-  const count = 2600;
+const SKY_SPHERE_RADIUS = 2_000_000;
+const STAR_SHELL_RADIUS = 900_000;
+
+// Deterministic value noise over 3D directions (seamless on a sphere).
+function hash3(x: number, y: number, z: number, seed: number): number {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1274126177) ^ Math.imul(seed, 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
+}
+
+function valueNoise3(x: number, y: number, z: number, seed: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const zi = Math.floor(z);
+  const xf = x - xi;
+  const yf = y - yi;
+  const zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const w = zf * zf * (3 - 2 * zf);
+  let acc = 0;
+  for (let dz = 0; dz < 2; dz++) {
+    const wz = dz ? w : 1 - w;
+    for (let dy = 0; dy < 2; dy++) {
+      const wy = dy ? v : 1 - v;
+      for (let dx = 0; dx < 2; dx++) {
+        const wx = dx ? u : 1 - u;
+        acc += wx * wy * wz * hash3(xi + dx, yi + dy, zi + dz, seed);
+      }
+    }
+  }
+  return acc;
+}
+
+function fbm3(x: number, y: number, z: number, seed: number, octaves: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let f = 1;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * valueNoise3(x * f, y * f, z * f, seed + o * 17);
+    norm += amp;
+    amp *= 0.5;
+    f *= 2.03;
+  }
+  return sum / norm;
+}
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Bakes a soft nebula + faint galactic band into an equirect texture once.
+ * Runs only at scene construction; no per-frame cost.
+ */
+function createNebulaSkyTexture(): THREE.DataTexture {
+  const w = 512;
+  const h = 256;
+  const data = new Uint8Array(w * h * 4);
+  // Palette (sRGB 0..1): deep space base, violet and teal nebula tints
+  const baseR = 0.012, baseG = 0.024, baseB = 0.05;
+  const violetR = 0.36, violetG = 0.16, violetB = 0.58;
+  const tealR = 0.06, tealG = 0.36, tealB = 0.44;
+
+  for (let y = 0; y < h; y++) {
+    const lat = (0.5 - (y + 0.5) / h) * Math.PI;
+    const cl = Math.cos(lat);
+    const sl = Math.sin(lat);
+    for (let x = 0; x < w; x++) {
+      const lon = ((x + 0.5) / w) * Math.PI * 2;
+      const dx = cl * Math.cos(lon);
+      const dy = sl;
+      const dz = cl * Math.sin(lon);
+
+      // Domain-warped density for organic cloud shapes
+      const wx = fbm3(dx * 1.6, dy * 1.6, dz * 1.6, 3, 3) - 0.5;
+      const wy = fbm3(dx * 1.6 + 5.2, dy * 1.6, dz * 1.6, 7, 3) - 0.5;
+      const density = fbm3(
+        dx * 2.4 + wx * 1.4,
+        dy * 2.4 + wy * 1.4,
+        dz * 2.4,
+        11,
+        5,
+      );
+      const cloud = Math.pow(smoothstep01(0.44, 0.8, density), 1.7) * 0.55;
+      const tint = smoothstep01(0.35, 0.65, fbm3(dx * 1.1, dy * 1.1, dz * 1.1, 23, 3));
+
+      // Faint galactic band concentrated around the equator of the sky
+      const band = Math.exp(-(dy * dy) / 0.02) * 0.07;
+
+      const nr = violetR * (1 - tint) + tealR * tint;
+      const ng = violetG * (1 - tint) + tealG * tint;
+      const nb = violetB * (1 - tint) + tealB * tint;
+      const r = baseR + nr * cloud + 0.05 * band;
+      const g = baseG + ng * cloud + 0.07 * band;
+      const b = baseB + nb * cloud + 0.1 * band;
+
+      const o = (y * w + x) * 4;
+      data[o] = Math.round(Math.min(1, r) * 255);
+      data[o + 1] = Math.round(Math.min(1, g) * 255);
+      data[o + 2] = Math.round(Math.min(1, b) * 255);
+      data[o + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createStarBucket(
+  rand: () => number,
+  count: number,
+  sizePx: number,
+  opacity: number,
+  gain: number,
+): THREE.Points {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
 
-  let seed = 42091;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  const skyRadius = 900_000;
   for (let i = 0; i < count; i++) {
-    const u = rand();
-    const v = rand();
-    const theta = u * 2 * Math.PI;
-    const phi = Math.acos(2 * v - 1);
-    positions[i * 3] = skyRadius * Math.sin(phi) * Math.cos(theta);
-    positions[i * 3 + 1] = skyRadius * Math.cos(phi);
-    positions[i * 3 + 2] = skyRadius * Math.sin(phi) * Math.sin(theta);
+    const theta = rand() * 2 * Math.PI;
+    // ~35% of stars concentrate toward the galactic band (equator)
+    let yUnit = 2 * rand() - 1;
+    if (rand() < 0.35) yUnit *= 0.3;
+    const phi = Math.acos(yUnit);
+    positions[i * 3] = STAR_SHELL_RADIUS * Math.sin(phi) * Math.cos(theta);
+    positions[i * 3 + 1] = STAR_SHELL_RADIUS * Math.cos(phi);
+    positions[i * 3 + 2] = STAR_SHELL_RADIUS * Math.sin(phi) * Math.sin(theta);
 
+    // Heavy-tailed brightness: most stars dim, a few clearly bright
+    const r = rand();
+    const brightness = gain * (0.22 + 0.78 * r * r * r);
     const tint = rand();
-    const brightness = 0.45 + rand() * 0.55;
+    let cr = 0.9;
+    let cg = 0.93;
+    let cb = 0.98;
     if (tint < 0.25) {
-      // Cool blue-white
-      colors[i * 3] = 0.72 * brightness;
-      colors[i * 3 + 1] = 0.86 * brightness;
-      colors[i * 3 + 2] = 1.0 * brightness;
+      cr = 0.72; cg = 0.86; cb = 1.0; // cool blue-white
     } else if (tint > 0.85) {
-      // Warm pale amber
-      colors[i * 3] = 1.0 * brightness;
-      colors[i * 3 + 1] = 0.88 * brightness;
-      colors[i * 3 + 2] = 0.72 * brightness;
-    } else {
-      colors[i * 3] = 0.9 * brightness;
-      colors[i * 3 + 1] = 0.93 * brightness;
-      colors[i * 3 + 2] = 0.98 * brightness;
+      cr = 1.0; cg = 0.88; cb = 0.72; // warm pale amber
     }
+    colors[i * 3] = Math.min(1, cr * brightness);
+    colors[i * 3 + 1] = Math.min(1, cg * brightness);
+    colors[i * 3 + 2] = Math.min(1, cb * brightness);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -106,18 +228,59 @@ function createStarfield(): THREE.Points {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
   const mat = new THREE.PointsMaterial({
-    size: 1.5,
+    size: sizePx,
     sizeAttenuation: false,
     vertexColors: true,
     transparent: true,
-    opacity: 0.72,
+    opacity,
     depthWrite: false,
   });
-
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
-  points.name = 'BackgroundStarfield';
+  points.renderOrder = -1;
   return points;
+}
+
+/** Background: baked nebula sky sphere plus three star brightness/size buckets. Built once. */
+function createStarfield(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'BackgroundStarfield';
+
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(SKY_SPHERE_RADIUS, 48, 32),
+    new THREE.MeshBasicMaterial({
+      map: createNebulaSkyTexture(),
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+    }),
+  );
+  sky.name = 'NebulaSky';
+  sky.frustumCulled = false;
+  sky.renderOrder = -2;
+  group.add(sky);
+
+  let seed = 42091;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  group.add(createStarBucket(rand, 2200, 1.0, 0.55, 0.8));
+  group.add(createStarBucket(rand, 420, 1.7, 0.85, 1.0));
+  group.add(createStarBucket(rand, 36, 2.8, 1.0, 1.15));
+  return group;
+}
+
+function disposeBackdrop(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const mat = mesh.material as THREE.Material & { map?: THREE.Texture | null };
+    if (mat) {
+      mat.map?.dispose();
+      mat.dispose();
+    }
+  });
 }
 
 export class StarmapEngine {
@@ -125,7 +288,7 @@ export class StarmapEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private starfield: THREE.Points;
+  private starfield: THREE.Group;
   private resolver: ReferenceFrameResolver;
   private celestialLayer: CelestialLayer;
   private groundedWorldLayer: GroundedWorldLayer;
@@ -140,7 +303,10 @@ export class StarmapEngine {
     trails: true,
     zones: true,
   };
-  private graphicsMode: GraphicsMode = 'holo';
+  private graphicsMode: GraphicsMode = 'standard';
+  private readonly orbitKeys = new OrbitKeyboard();
+  private freeMoving = false;
+  private readonly freeMoveDir = new THREE.Vector3();
   private selection: StarmapSelection | null = null;
   private systemName = 'No System';
 
@@ -148,10 +314,13 @@ export class StarmapEngine {
   private target: Float64Vec3 = { x: 0, y: 0, z: 0 };
   private desiredTarget: Float64Vec3 = { x: 0, y: 0, z: 0 };
   private cameraOrigin: Float64Vec3 = { x: 0, y: 0, z: 0 };
-  private theta = Math.PI * 0.25;
-  private desiredTheta = Math.PI * 0.25;
-  private phi = Math.PI * 0.34;
-  private desiredPhi = Math.PI * 0.34;
+  // Unrestricted trackball orientation (camera relative to the local-up frame)
+  private orient = defaultOrbitOrientation();
+  private desiredOrient = defaultOrbitOrientation();
+  private camQuat = new THREE.Quaternion();
+  private readonly rideSpin = new THREE.Quaternion();
+  private readonly rideOldFrame = new THREE.Quaternion();
+  private readonly rideCarry = new THREE.Quaternion();
   private distanceMeters = 45_000_000_000;
   private desiredDistanceMeters = 45_000_000_000;
   private currentUp = new THREE.Vector3(0, 1, 0);
@@ -161,6 +330,7 @@ export class StarmapEngine {
   private localOffset = new THREE.Vector3();
   private targetLabel = 'System Origin';
   private followingPilotId: string | null = null;
+  private riddenSpin: { id: string; angle: number } | null = null;
   private history: CameraBookmark[] = [];
 
   // Pointer interaction state
@@ -195,6 +365,7 @@ export class StarmapEngine {
     this.container = container;
     this.callbacks = callbacks;
 
+    enableMetreLogDepth();
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       logarithmicDepthBuffer: true,
@@ -210,7 +381,7 @@ export class StarmapEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.add(new THREE.AmbientLight(0x88b4d8, 0.32));
+    this.scene.add(this.ambientLight);
 
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.00001, 5_000_000);
     this.camera.position.set(0, 0, 0);
@@ -222,6 +393,7 @@ export class StarmapEngine {
     this.celestialLayer = new CelestialLayer();
     this.groundedWorldLayer = new GroundedWorldLayer();
     this.fleetLayer = new FleetStarmapLayer(this.resolver);
+    this.fleetLayer.setSpinSource((id) => this.celestialLayer.getBodySpinAngle(id));
 
     this.scene.add(this.celestialLayer.root);
     this.scene.add(this.groundedWorldLayer.root);
@@ -331,8 +503,7 @@ export class StarmapEngine {
     this.followPilot(null);
     this.setGlobalUpFrame();
     const bounds = this.celestialLayer.getSystemBoundsRadiusMeters();
-    this.desiredTheta = Math.PI * 0.25;
-    this.desiredPhi = Math.PI * 0.34;
+    defaultOrbitOrientation(undefined, undefined, this.desiredOrient);
     this.flyTo({ x: 0, y: 0, z: 0 }, bounds * 1.85, `${this.systemName} Overview`, false);
   }
 
@@ -342,8 +513,7 @@ export class StarmapEngine {
     this.followPilot(null);
     this.desiredTarget = { ...prev.target };
     this.desiredDistanceMeters = prev.distanceMeters;
-    this.desiredTheta = prev.theta;
-    this.desiredPhi = prev.phi;
+    this.desiredOrient.copy(prev.orientation);
     this.desiredUp.set(prev.up.x, prev.up.y, prev.up.z).normalize();
     this.surfaceFrameActive = prev.surfaceFrameActive;
     this.targetLabel = prev.label;
@@ -418,7 +588,9 @@ export class StarmapEngine {
       poi.data.category,
     );
     const isBodySurfacePoi =
-      Boolean(poi.parentBody) && (poi.isSurface || hasDetailed);
+      poi.parentBody !== null &&
+      (hasDetailed ||
+        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind));
     if (isBodySurfacePoi && poi.parentBody) {
       const targetPos =
         this.groundedWorldLayer.getPoiGroundWorldPos(id) ?? poi.worldPos;
@@ -432,7 +604,7 @@ export class StarmapEngine {
         this.desiredUp.copy(GLOBAL_Y_UP);
       }
       this.surfaceFrameActive = true;
-      this.desiredPhi = SURFACE_FLY_PHI;
+      withPolarAngle(this.desiredOrient, SURFACE_FLY_PHI, this.desiredOrient);
       this.flyTo(targetPos, dist, poi.data.name, true);
     } else {
       this.setGlobalUpFrame();
@@ -466,8 +638,7 @@ export class StarmapEngine {
     this.history.push({
       target: { ...this.desiredTarget },
       distanceMeters: this.desiredDistanceMeters,
-      theta: this.desiredTheta,
-      phi: this.desiredPhi,
+      orientation: this.desiredOrient.clone(),
       up: { x: this.desiredUp.x, y: this.desiredUp.y, z: this.desiredUp.z },
       surfaceFrameActive: this.surfaceFrameActive,
       label: this.targetLabel,
@@ -475,6 +646,45 @@ export class StarmapEngine {
     if (this.history.length > 20) {
       this.history.shift();
     }
+  }
+
+  /**
+   * While the camera works close to a spinning body's surface, it rides with that body so the
+   * ground (buildings, markers) stays put on screen instead of sliding away underneath.
+   */
+  private rideBodySpin(epochMs: number): void {
+    let ride: { id: string; center: Float64Vec3; angle: number } | null = null;
+    for (const rec of this.celestialLayer.getAllBodies()) {
+      if (!isSpinningBodyKind(rec.data.kind)) continue;
+      const radius = rec.data.radiusMeters;
+      const altitude = Math.hypot(
+        this.desiredTarget.x - rec.worldPos.x,
+        this.desiredTarget.y - rec.worldPos.y,
+        this.desiredTarget.z - rec.worldPos.z,
+      ) - radius;
+      if (Math.abs(altitude) < radius * 0.1 && this.desiredDistanceMeters < radius * 0.5) {
+        const id = rec.data.id;
+        ride = { id, center: rec.worldPos, angle: this.celestialLayer.spinAngleNow(id, epochMs) };
+        break;
+      }
+    }
+    const last = this.riddenSpin;
+    this.riddenSpin = ride ? { id: ride.id, angle: ride.angle } : null;
+    if (!ride || last?.id !== ride.id) return;
+    const delta = ride.angle - last.angle;
+    if (delta === 0) return;
+
+    bodyFrameToWorld(this.target, ride.center, delta, this.target);
+    bodyFrameToWorld(this.desiredTarget, ride.center, delta, this.desiredTarget);
+    const spin = this.rideSpin.setFromAxisAngle(GLOBAL_Y_UP, delta);
+    // Rotate the whole camera frame: up vectors and the orientation expressed relative to them.
+    const oldFrame = this.rideOldFrame.setFromUnitVectors(GLOBAL_Y_UP, this.currentUp);
+    this.currentUp.applyQuaternion(spin);
+    this.desiredUp.applyQuaternion(spin);
+    const newFrame = this.rideCarry.setFromUnitVectors(GLOBAL_Y_UP, this.currentUp);
+    const carry = newFrame.invert().multiply(spin).multiply(oldFrame);
+    this.orient.premultiply(carry);
+    this.desiredOrient.premultiply(carry);
   }
 
   private tick = (nowMs: number): void => {
@@ -495,6 +705,11 @@ export class StarmapEngine {
       this.fpsAccumMs = 0;
     }
 
+    // One wall-clock sample per frame: camera and ground must use the identical spin angle, or
+    // the surface (hundreds of m/s) shakes against the camera by the gap between two samples.
+    const epochMs = Date.now();
+    this.rideBodySpin(epochMs);
+
     // If following a pilot, continuously track their interpolated Float64 position
     if (this.followingPilotId) {
       const pilotPos = this.fleetLayer.getPilotWorldPosition(this.followingPilotId);
@@ -505,13 +720,38 @@ export class StarmapEngine {
       }
     }
 
+    // Hold Q/E to roll about the view axis (frame-rate independent)
+    const rollAngle = this.orbitKeys.rollAngleFor(dtSec);
+    if (rollAngle !== 0) {
+      rollOrientation(this.desiredOrient, rollAngle, this.desiredOrient);
+    }
+
+    // Hold WASD/Space/Ctrl to fly the camera. The first frame of movement
+    // cancels follow-pilot and any fly-to still in progress.
+    const move = this.orbitKeys.moveIntent();
+    if (move.active) {
+      if (!this.freeMoving) {
+        this.freeMoving = true;
+        this.followPilot(null);
+        this.desiredTarget = { ...this.target };
+        this.desiredDistanceMeters = this.distanceMeters;
+        this.targetLabel = 'Free Camera';
+      }
+      freeMoveDirection(this.camQuat, move, this.freeMoveDir);
+      const step = freeMoveSpeed(this.distanceMeters, 50, move.fast) * dtSec;
+      this.desiredTarget.x += this.freeMoveDir.x * step;
+      this.desiredTarget.y += this.freeMoveDir.y * step;
+      this.desiredTarget.z += this.freeMoveDir.z * step;
+    } else {
+      this.freeMoving = false;
+    }
+
     // Exponentially damped spherical orbit/pan/zoom camera
     const damp = 1 - Math.exp(-9.5 * dtSec);
     this.target.x += (this.desiredTarget.x - this.target.x) * damp;
     this.target.y += (this.desiredTarget.y - this.target.y) * damp;
     this.target.z += (this.desiredTarget.z - this.target.z) * damp;
-    this.theta += (this.desiredTheta - this.theta) * damp;
-    this.phi += (this.desiredPhi - this.phi) * damp;
+    this.orient.slerp(this.desiredOrient, damp).normalize();
     this.distanceMeters += (this.desiredDistanceMeters - this.distanceMeters) * damp;
     this.currentUp.lerp(this.desiredUp, damp);
     if (this.currentUp.lengthSq() < 1e-6) {
@@ -521,12 +761,7 @@ export class StarmapEngine {
     }
 
     // Compute Double-Precision Float64 camera origin in local-up frame
-    const sinPhi = Math.sin(this.phi);
-    this.localOffset.set(
-      this.distanceMeters * sinPhi * Math.sin(this.theta),
-      this.distanceMeters * Math.cos(this.phi),
-      this.distanceMeters * sinPhi * Math.cos(this.theta),
-    );
+    this.localOffset.set(0, 0, this.distanceMeters).applyQuaternion(this.orient);
     this.frameQuat.setFromUnitVectors(GLOBAL_Y_UP, this.currentUp);
     this.localOffset.applyQuaternion(this.frameQuat);
     const offsetX = this.localOffset.x;
@@ -537,14 +772,12 @@ export class StarmapEngine {
     this.cameraOrigin.y = this.target.y + offsetY;
     this.cameraOrigin.z = this.target.z + offsetZ;
 
-    // Keep Three.js camera pinned at (0,0,0) with smooth local surface-normal up
-    this.camera.up.copy(this.currentUp);
+    // Keep Three.js camera pinned at (0,0,0). Orientation is composed directly
+    // from the frame and the free-orbit quaternion, so there is no lookAt pole.
+    this.camQuat.multiplyQuaternions(this.frameQuat, this.orient);
+    this.camera.quaternion.copy(this.camQuat);
+    this.camera.up.set(0, 1, 0).applyQuaternion(this.camQuat);
     this.camera.position.set(0, 0, 0);
-    this.camera.lookAt(
-      -offsetX * WORLD_SCALE,
-      -offsetY * WORLD_SCALE,
-      -offsetZ * WORLD_SCALE,
-    );
     this.camera.updateMatrixWorld();
 
     // Update celestial bodies & fleet markers relative to Float64 cameraOrigin
@@ -557,6 +790,7 @@ export class StarmapEngine {
       elapsedSec,
       selKind,
       selId,
+      epochMs,
     );
     this.groundedWorldLayer.update(
       this.cameraOrigin,
@@ -691,13 +925,7 @@ export class StarmapEngine {
     }
 
     if (this.pointerMode === 'orbit') {
-      const minPhi = this.surfaceFrameActive ? SURFACE_MIN_PHI : MIN_PHI;
-      const maxPhi = this.surfaceFrameActive ? SURFACE_MAX_PHI : MAX_PHI;
-      this.desiredTheta -= dx * 0.0055;
-      this.desiredPhi = Math.min(
-        Math.max(this.desiredPhi - dy * 0.0055, minPhi),
-        maxPhi,
-      );
+      orbitOrientation(this.desiredOrient, dx, dy, this.desiredOrient);
     } else if (this.pointerMode === 'pan') {
       this.followPilot(null);
       const panSpeed =
@@ -753,6 +981,10 @@ export class StarmapEngine {
     e.preventDefault();
   };
 
+  // Night vision lifts structure/ambient lighting; shader materials use the shared uniform.
+  private readonly ambientLight = new THREE.AmbientLight(0x88b4d8, 0.32);
+  private unsubNightVision: (() => void) | null = null;
+
   private onKeyDown = (e: KeyboardEvent): void => {
     const target = e.target as HTMLElement | null;
     if (
@@ -779,6 +1011,10 @@ export class StarmapEngine {
       case '5':
         this.resetCamera();
         break;
+      case 'n':
+      case 'N':
+        useViewStore.getState().toggleNightVision();
+        break;
       default:
         break;
     }
@@ -794,6 +1030,14 @@ export class StarmapEngine {
     el.addEventListener('wheel', this.onWheel, { passive: false });
     el.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
+    this.orbitKeys.attach(window);
+    const applyNight = (on: boolean) => {
+      this.ambientLight.intensity = on ? 0.9 : 0.32;
+    };
+    applyNight(useViewStore.getState().nightVision);
+    this.unsubNightVision = useViewStore.subscribe((st, prev) => {
+      if (st.nightVision !== prev.nightVision) applyNight(st.nightVision);
+    });
   }
 
   private unbindEvents(): void {
@@ -806,6 +1050,9 @@ export class StarmapEngine {
     el.removeEventListener('wheel', this.onWheel);
     el.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
+    this.orbitKeys.detach();
+    this.unsubNightVision?.();
+    this.unsubNightVision = null;
   }
 
   public dispose(): void {
@@ -818,8 +1065,7 @@ export class StarmapEngine {
     this.groundedWorldLayer.dispose();
     this.celestialLayer.dispose();
     this.fleetLayer.dispose();
-    this.starfield.geometry.dispose();
-    (this.starfield.material as THREE.Material).dispose();
+    disposeBackdrop(this.starfield);
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {

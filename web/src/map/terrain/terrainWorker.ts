@@ -469,6 +469,44 @@ function sampleLutRgba(
   out[2] = lut[off + 2];
 }
 
+/** RGB (0..255) from the `.ale` near/bedrock LUTs for one terrain vertex. */
+export function lutTerrainColor(
+  heightMeters: number,
+  latAbs: number,
+  upDot: number,
+  luts: TerrainLutInput,
+  eco: TerrainEcoParams | null | undefined,
+  frozenOcean: boolean,
+): [number, number, number] {
+  const lutSize = luts.size ?? 128;
+  const scaleH = eco?.scaleH ?? 4000;
+  const elevNorm = Math.min(1, Math.max(0, (heightMeters + (eco?.negOff ?? 0) * scaleH) / Math.max(1, scaleH)));
+  const tempU = Math.min(1, Math.max(0, 1 - latAbs * 0.7 - elevNorm * 0.3));
+  const humV = Math.min(1, Math.max(0, 1 - elevNorm * 0.65));
+  const nearRgb: [number, number, number] = [0, 0, 0];
+  const bedRgb: [number, number, number] = [0, 0, 0];
+  sampleLutRgba(luts.nearColorGloss as Uint8Array, lutSize, tempU, humV, nearRgb);
+  sampleLutRgba(luts.bedrockColorGloss as Uint8Array, lutSize, tempU, humV, bedRgb);
+  const slope = 1 - Math.min(1, Math.max(0, upDot));
+  const cutoff = eco?.bedrockSlopeCutoff ?? 0.293;
+  const rockMix = smoothstep(cutoff * 0.6, cutoff * 1.4, slope);
+  const rgb: [number, number, number] = [
+    nearRgb[0] + (bedRgb[0] - nearRgb[0]) * rockMix,
+    nearRgb[1] + (bedRgb[1] - nearRgb[1]) * rockMix,
+    nearRgb[2] + (bedRgb[2] - nearRgb[2]) * rockMix,
+  ];
+  if (frozenOcean) {
+    const iceMix =
+      (1 - smoothstep(0.26, 0.31, elevNorm)) * (1 - smoothstep(cutoff * 0.2, cutoff * 0.85, slope));
+    if (iceMix > 0) {
+      rgb[0] += (208 - rgb[0]) * iceMix;
+      rgb[1] += (226 - rgb[1]) * iceMix;
+      rgb[2] += (244 - rgb[2]) * iceMix;
+    }
+  }
+  return rgb;
+}
+
 function modBlendWeight(
   px: number,
   py: number,
@@ -888,35 +926,14 @@ export function generateTerrainTile(req: TerrainTileRequest): TerrainTileResult 
         const nearLut = activeLuts?.nearColorGloss;
         const bedLut = activeLuts?.bedrockColorGloss;
         if (nearLut && bedLut) {
-          const lutSize = activeLuts?.size ?? 128;
-          const elevNorm = Math.min(1, Math.max(0, (ringH[ri] + (activeEcoParams?.negOff ?? 0) * (activeEcoParams?.scaleH ?? 4000)) / Math.max(1, activeEcoParams?.scaleH ?? 4000)));
-          const tempU = Math.min(1, Math.max(0, 1 - ringLat[ri] * 0.7 - elevNorm * 0.3));
-          const humV = Math.min(1, Math.max(0, 1 - elevNorm * 0.65));
-          const nearRgb: [number, number, number] = [0, 0, 0];
-          const bedRgb: [number, number, number] = [0, 0, 0];
-          sampleLutRgba(nearLut, lutSize, tempU, humV, nearRgb);
-          sampleLutRgba(bedLut, lutSize, tempU, humV, bedRgb);
           const wx = ringPosX[ri] + ox;
           const wy = ringPosY[ri] + oy;
           const wz = ringPosZ[ri] + oz;
           const wLen = Math.hypot(wx, wy, wz) || 1;
           const upDot = (nrmX[vi] * wx + nrmY[vi] * wy + nrmZ[vi] * wz) / wLen;
-          const slope = 1 - Math.min(1, Math.max(0, upDot));
-          const cutoff = activeEcoParams?.bedrockSlopeCutoff ?? 0.293;
-          const rockMix = smoothstep(cutoff * 0.6, cutoff * 1.4, slope);
-          let rCol = nearRgb[0] + (bedRgb[0] - nearRgb[0]) * rockMix;
-          let gCol = nearRgb[1] + (bedRgb[1] - nearRgb[1]) * rockMix;
-          let bCol = nearRgb[2] + (bedRgb[2] - nearRgb[2]) * rockMix;
-          if (activeFrozenOcean) {
-            const iceElev = 1 - smoothstep(0.26, 0.31, elevNorm);
-            const iceFlat = 1 - smoothstep(cutoff * 0.2, cutoff * 0.85, slope);
-            const iceMix = iceElev * iceFlat;
-            if (iceMix > 0) {
-              rCol += (208 - rCol) * iceMix;
-              gCol += (226 - gCol) * iceMix;
-              bCol += (244 - bCol) * iceMix;
-            }
-          }
+          const [rCol, gCol, bCol] = lutTerrainColor(
+            ringH[ri], ringLat[ri], upDot, activeLuts, activeEcoParams, activeFrozenOcean,
+          );
           colors[vi * 4] = Math.round(rCol);
           colors[vi * 4 + 1] = Math.round(gCol);
           colors[vi * 4 + 2] = Math.round(bCol);
@@ -980,6 +997,8 @@ if (isWorkerContext) {
       initWorkerBody(msg);
       return;
     }
+    // Other workers import this module for its math; their messages are not tile requests
+    if (!msg || !('face' in msg)) return;
     const result = generateTerrainTile(msg as TerrainTileRequest);
     const transfer: Transferable[] = [
       result.posQ.buffer,

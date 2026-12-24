@@ -234,7 +234,7 @@ const ATMO_FRAGMENT = /* glsl */ `
     float g2 = uMieG * uMieG;
     float phaseM = 0.07957747155 * (1.0 - g2) / pow(max(0.001, 1.0 + g2 - 2.0 * uMieG * mu), 1.5);
 
-    const int STEPS = 3;
+    const int STEPS = 8;
     float dt = (tEnd - tStart) / float(STEPS);
     vec3 accum = vec3(0.0);
     vec3 optDepth = vec3(0.0);
@@ -266,7 +266,10 @@ const ATMO_FRAGMENT = /* glsl */ `
     float camAlt = max(0.0, length(ro) - uPlanetRadius);
     float insideFade = pow(smoothstep(atmoThick * 0.04, atmoThick * 0.9, camAlt), 1.6);
     vec3 color = (accum * uSunColor * 0.45 + uNightSky * (1.0 - dayWeight) * 0.12) * insideFade;
-    gl_FragColor = vec4(min(color, vec3(0.85)), 1.0);
+    // Soft highlight rolloff instead of a hard clamp (keeps bright limb glow from banding)
+    color = vec3(1.0) - exp(-color * 1.6);
+    gl_FragColor = vec4(color, 1.0);
+    #include <colorspace_fragment>
     #include <logdepthbuf_fragment>
   }
 `;

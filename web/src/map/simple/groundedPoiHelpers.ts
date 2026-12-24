@@ -269,3 +269,18 @@ export function resolveTerrainAssetUrl(baseUrl: string, rawPath: string): string
   }
   return `${base}/terrain/${trimmed}`;
 }
+
+/**
+ * Level ground under a small outpost. The game flattens terrain to the container origin
+ * there and our heightmaps do not, which leaves buildings floating or buried.
+ * Null for anything that is not an outpost, or is too big to be one flat pad.
+ */
+export function outpostPad(
+  modules: ReadonlyArray<{ position: readonly number[]; category?: string }> | undefined,
+): { radius: number; apron: number } | null {
+  if (!modules?.length || modules.some((m) => (m.category ?? '').toLowerCase() !== 'outpost')) {
+    return null;
+  }
+  const reach = Math.max(...modules.map((m) => Math.hypot(m.position[0], m.position[2])));
+  return reach > 600 ? null : { radius: reach + 80, apron: 150 };
+}

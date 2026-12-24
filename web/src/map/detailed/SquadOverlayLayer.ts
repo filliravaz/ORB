@@ -6,6 +6,20 @@ import {
 import { useFleetStore, type PilotState } from '../../store/fleetStore';
 import type { AssetVec3 } from '../../types/assets';
 import type { ActorHealthDto, AlertDto } from '../../types/telemetry';
+import { ShipModelCache, type ShipClassAsset } from '../shared/ShipModelCache.ts';
+import {
+  assignSpreadIndices,
+  isZeroCoords,
+  markerKindFor,
+  shipClassKey,
+  spreadOffset,
+} from '../shared/playerMarkers.ts';
+
+/** Tactical ship markers are scaled up from the star-map size so they read at POI zoom. */
+const TACTICAL_SHIP_SCALE = 2.5;
+/** Spacing (metres) between approximate players sharing the POI origin. */
+const APPROX_SPREAD_METERS = 12;
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 export type PilotTacticalStatus = 'healthy' | 'injured' | 'critical';
 
@@ -46,6 +60,12 @@ interface PilotVisualEntry {
   metaEl: HTMLSpanElement;
   badgeEl: HTMLSpanElement;
   lastRenderedTagKey: string;
+  arrowMesh: THREE.Mesh;
+  shipMesh: THREE.Mesh;
+  shipRim: THREE.LineSegments;
+  shipGeomRef: THREE.BufferGeometry | null;
+  /** Telemetry sent zero coordinates: the marker is approximate and spread around the POI origin. */
+  approximate: boolean;
 }
 
 export function getInjuredLimbs(health: ActorHealthDto | null): string[] {
@@ -132,6 +152,12 @@ export class SquadOverlayLayer {
   private readonly entries = new Map<string, PilotVisualEntry>();
   private poiOrigin: AssetVec3 = { x: 0, y: 0, z: 0 };
   private elapsedSec = 0;
+  private readonly shipModels = new ShipModelCache();
+  private readonly shipRequested = new Set<string>();
+  private readonly emptyGeo = new THREE.BufferGeometry();
+  private readonly arrowGeom: THREE.ConeGeometry;
+  private spreadDirty = true;
+  private readonly spreadIdx = new Map<string, number>();
 
   // Shared geometries across all pilot markers
   private readonly beaconGeom: THREE.OctahedronGeometry;
@@ -174,6 +200,9 @@ export class SquadOverlayLayer {
 
     this.groundDotGeom = new THREE.RingGeometry(0.18, 0.42, 16);
     this.groundDotGeom.rotateX(-Math.PI / 2);
+
+    // On-foot / EVA arrow: cone with its tip along +Y (the marker's forward axis)
+    this.arrowGeom = new THREE.ConeGeometry(0.45, 1.3, 10);
   }
 
   setPoiOrigin(origin: AssetVec3): void {
@@ -210,6 +239,16 @@ export class SquadOverlayLayer {
       }
     }
 
+    if (this.spreadDirty) {
+      this.spreadDirty = false;
+      const entries: Array<{ id: string; anchorKey: string }> = [];
+      for (const e of this.entries.values()) {
+        if (e.approximate && e.hasInitializedPos) entries.push({ id: e.pilotId, anchorKey: 'poi' });
+      }
+      this.spreadIdx.clear();
+      for (const [id, idx] of assignSpreadIndices(entries)) this.spreadIdx.set(id, idx);
+    }
+
     for (const pilot of Object.values(pilots)) {
       let entry = this.entries.get(pilot.pilotId);
       if (!entry) {
@@ -227,7 +266,14 @@ export class SquadOverlayLayer {
       }
 
       if (!entry.hasInitializedPos || sample.ts !== entry.lastSampleServerTs) {
-        toLocalMeters(sample.coords, this.poiOrigin, this.tmpTargetPos);
+        entry.approximate = isZeroCoords(sample.coords);
+        if (entry.approximate) {
+          // No full position yet: anchor at the POI origin (spread below)
+          this.tmpTargetPos.set(0, 0, 0);
+        } else {
+          toLocalMeters(sample.coords, this.poiOrigin, this.tmpTargetPos);
+        }
+        this.spreadDirty = true;
         const jumped =
           entry.hasInitializedPos &&
           (sample.ts < entry.lastSampleServerTs ||
@@ -254,6 +300,14 @@ export class SquadOverlayLayer {
           ? Math.max(0, Math.min(1, (nowPerfMs - entry.interpStartMs) / entry.interpDurationMs))
           : 1;
       entry.smoothedPos.lerpVectors(entry.prevPos, entry.targetPos, t);
+      if (entry.approximate) {
+        const idx = this.spreadIdx.get(pilot.pilotId) ?? 0;
+        if (idx > 0) {
+          const off = spreadOffset(idx, APPROX_SPREAD_METERS);
+          entry.smoothedPos.x += off.x;
+          entry.smoothedPos.z += off.y;
+        }
+      }
 
       entry.group.visible = true;
       entry.group.position.copy(entry.smoothedPos);
@@ -310,6 +364,27 @@ export class SquadOverlayLayer {
         entry.aimPivot.visible = false;
       }
 
+      // Marker: ship model when seated in a known class, otherwise an arrow (replaces the beacon)
+      const kind = markerKindFor(pilot.status?.locomotion, pilot.status?.shipClass);
+      const asset = kind === 'ship' ? this.shipAssetFor(pilot.status?.shipClass ?? '') : null;
+      entry.beaconMesh.visible = false;
+      entry.shipMesh.visible = asset !== null;
+      entry.arrowMesh.visible = asset === null;
+      if (asset) {
+        if (entry.shipGeomRef !== asset.geometry) {
+          entry.shipMesh.geometry = asset.geometry;
+          entry.shipRim.geometry = asset.edges;
+          entry.shipGeomRef = asset.geometry;
+        }
+        entry.shipMesh.material = this.shipModels.material(entry.beaconMat.color.getHex());
+      }
+      // Orient by the aim heading (already normalised above when available)
+      if (aim && this.tmpAimDir.lengthSq() > 0.0001) {
+        this.tmpQuat.setFromUnitVectors(UP_AXIS, this.tmpAimDir);
+        entry.shipMesh.quaternion.copy(this.tmpQuat);
+        entry.arrowMesh.quaternion.copy(this.tmpQuat);
+      }
+
       // Vertical elevation drop-line from avatar to ground plane (y = 0)
       const posAttr = entry.dropLineGeom.attributes
         .position as THREE.BufferAttribute;
@@ -355,6 +430,22 @@ export class SquadOverlayLayer {
     this.sosRingGeom.dispose();
     this.aimConeGeom.dispose();
     this.groundDotGeom.dispose();
+    this.arrowGeom.dispose();
+    this.shipModels.dispose();
+    this.emptyGeo.dispose();
+  }
+
+  /** Returns the ship asset when loaded, null while loading or unavailable; requests it once. */
+  private shipAssetFor(shipClass: string): ShipClassAsset | null {
+    if (!shipClass) return null;
+    const cached = this.shipModels.peek(shipClass);
+    if (cached !== undefined) return cached;
+    const key = shipClassKey(shipClass);
+    if (!this.shipRequested.has(key)) {
+      this.shipRequested.add(key);
+      void this.shipModels.request(shipClass);
+    }
+    return null;
   }
 
   private createEntry(pilotId: string): PilotVisualEntry {
@@ -371,6 +462,19 @@ export class SquadOverlayLayer {
     const beaconMesh = new THREE.Mesh(this.beaconGeom, beaconMat);
     beaconMesh.renderOrder = 6;
     group.add(beaconMesh);
+
+    const arrowMesh = new THREE.Mesh(this.arrowGeom, beaconMat);
+    arrowMesh.position.y = 1.25;
+    arrowMesh.visible = false;
+    group.add(arrowMesh);
+
+    const shipMesh = new THREE.Mesh(this.emptyGeo, this.shipModels.material(0x38bdf8));
+    shipMesh.position.y = 1.25;
+    shipMesh.scale.setScalar(TACTICAL_SHIP_SCALE);
+    shipMesh.visible = false;
+    const shipRim = new THREE.LineSegments(this.emptyGeo, this.shipModels.rim);
+    shipMesh.add(shipRim);
+    group.add(shipMesh);
 
     const baseRingMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(STATUS_HEX.healthy),
@@ -516,6 +620,11 @@ export class SquadOverlayLayer {
       metaEl,
       badgeEl,
       lastRenderedTagKey: '',
+      arrowMesh,
+      shipMesh,
+      shipRim,
+      shipGeomRef: null,
+      approximate: false,
     };
   }
 
@@ -569,11 +678,11 @@ export class SquadOverlayLayer {
       badgeText = `INJ:${injuredLimbs.slice(0, 2).join(',')}`;
     }
 
-    const tagKey = `${pilot.callsign}|${hpText}|${elevText}|${status}|${isSelected}|${badgeText}`;
+    const tagKey = `${pilot.callsign}|${hpText}|${elevText}|${status}|${isSelected}|${badgeText}|${entry.approximate}`;
     if (tagKey !== entry.lastRenderedTagKey) {
       entry.lastRenderedTagKey = tagKey;
       entry.callsignEl.textContent = pilot.callsign;
-      entry.metaEl.textContent = `HP ${hpText} · ${elevText}`;
+      entry.metaEl.textContent = `HP ${hpText} · ${elevText}${entry.approximate ? ' · approx.' : ''}`;
 
       if (badgeText) {
         entry.badgeEl.textContent = badgeText;
@@ -607,7 +716,9 @@ export class SquadOverlayLayer {
   }
 
   private removeEntry(entry: PilotVisualEntry): void {
+    this.spreadDirty = true;
     this.rootGroup.remove(entry.group, entry.dropLine, entry.groundDotMesh);
+    // Ship geometry, rim and colour materials are shared through ShipModelCache: not disposed here.
     entry.beaconMat.dispose();
     entry.baseRingMat.dispose();
     entry.selectedRingMat.dispose();
