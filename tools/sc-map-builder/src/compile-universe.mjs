@@ -130,7 +130,8 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
  * @param {Map<string, string>} args.loc
  * @param {string[]} [args.systemIds]  systems of the pack, to resolve gate targets
  * @param {(bodyId: string) => Promise<boolean>} [args.hasTexture]
- * @returns {Promise<{ data: object, coverage: object }>}
+ * @returns {Promise<{ data: object, coverage: object, layouts: Map<string, { node: object, rotationQuat: number[] }> }>}
+ *   layouts: the container of each POI by id, for the model export (`export-pois.mjs`)
  */
 export async function compileSystem({
   system,
@@ -146,7 +147,7 @@ export async function compileSystem({
   const bodies = [];
   const pois = [];
   const usedIds = new Set();
-  const poiSources = []; // parallel to `pois`: { recordId, label }
+  const poiSources = []; // parallel to `pois`: { recordId, label, layout }
   const coverage = {
     totalContainers: 0,
     bodies: 0,
@@ -176,7 +177,8 @@ export async function compileSystem({
   };
 
   /** Adds the container as a POI. False when nothing says it is a place. */
-  const addPoi = ({ attrs }, record, position, parent) => {
+  const addPoi = (node, record, { position, rotationQuat }, parent) => {
+    const { attrs } = node;
     const entityName = attrs.entityName ?? '';
     const icon = record?.value.navIcon;
     const match = classifyPoi({ recordName: record?.name, entityName, navIcon: icon });
@@ -235,7 +237,7 @@ export async function compileSystem({
       // No field means the game's star map knows the place; without a record we rely on its name.
       ...(match?.procedural ? { confidence: 'procedural' } : record ? {} : { confidence: 'inferred' }),
     });
-    poiSources.push({ recordId: record?.id, label: match?.label ?? humanize(record.name) });
+    poiSources.push({ recordId: record?.id, label: match?.label ?? humanize(record.name), layout: { node, rotationQuat } });
     coverage.mapped += 1;
     coverage.byType[poiType] = (coverage.byType[poiType] ?? 0) + 1;
     if (record?.value.hideInStarmap) coverage.hiddenInGame += 1;
@@ -301,7 +303,7 @@ export async function compileSystem({
     }
 
     const world = composeFrame(frames.places, local);
-    if (addPoi(node, record, world.position, parent)) {
+    if (addPoi(node, record, world, parent)) {
       const inside = countAll(children);
       coverage.totalContainers += inside;
       coverage.insideMappedPlace += inside;
@@ -336,6 +338,7 @@ export async function compileSystem({
   return {
     data: { id: system.id, name: system.name, scaleUnitMeters: 1000, ...(star ? { star } : {}), bodies, pois },
     coverage,
+    layouts: new Map(pois.map((poi, i) => [poi.id, poiSources[i].layout])),
   };
 }
 
@@ -412,14 +415,10 @@ async function readFirst(files, read = (f) => fs.readFile(f, 'utf8')) {
   return null;
 }
 
-/** Container list of a system or body: already unpacked under `socpak-xml/`, or inside its .socpak. */
+/** Container list of a system or body: from its .socpak, or already unpacked under `socpak-xml/`. */
 async function readContainerXml(staging, systemId, name) {
-  const unpacked = await readFirst([
-    path.join(staging, 'socpak-xml', `${name}.xml`),
-    path.join(staging, 'socpak-xml', 'bodies-decoded', `${name}.xml`),
-  ]);
-  if (unpacked !== null) return unpacked;
-  return readFirst(
+  // The .socpak first: a new extraction replaces it, while an unpacked copy can be from an older patch.
+  const packed = await readFirst(
     P4K_DIRS.map((dir) => path.join(staging, dir, 'Data/ObjectContainers/PU/system', systemId, `${name}.socpak`)),
     async (file) => {
       const entry = openSocpak(file).find((e) => e.name.toLowerCase() === `${name}.xml`);
@@ -427,6 +426,11 @@ async function readContainerXml(staging, systemId, name) {
       return entry.data().toString('utf8');
     },
   );
+  if (packed !== null) return packed;
+  return readFirst([
+    path.join(staging, 'socpak-xml', `${name}.xml`),
+    path.join(staging, 'socpak-xml', 'bodies-decoded', `${name}.xml`),
+  ]);
 }
 
 async function loadRecords(staging) {
@@ -454,7 +458,8 @@ async function loadRecords(staging) {
   throw new Error(`No star map records found under ${staging} (looked in ${DCB_DIRS.join(', ')})`);
 }
 
-export async function compileUniverse({ staging, output, reportCoverage }) {
+/** Compiles every system found in a staging folder: `[{ system, data, coverage, layouts }]`. */
+export async function compileStaging(staging) {
   const { records, quantumTypes } = await loadRecords(staging);
   const locText = await readFirst(
     P4K_DIRS.map((dir) => path.join(staging, dir, 'Data/Localization/english/global.ini')),
@@ -470,20 +475,31 @@ export async function compileUniverse({ staging, output, reportCoverage }) {
   }
   if (inputs.length === 0) throw new Error(`No system containers found under ${staging}`);
 
+  const compiled = [];
+  for (const { system, systemXml } of inputs) {
+    compiled.push({
+      system,
+      ...(await compileSystem({
+        system,
+        systemXml,
+        loadBodyXml: (bodyId) => readContainerXml(staging, system.id, bodyId),
+        records,
+        quantumTypes,
+        loc,
+        systemIds: inputs.map((i) => i.system.id),
+        hasTexture: (id) => fs.access(path.join(staging, 'planets', `${id}.png`)).then(() => true, () => false),
+      })),
+    });
+  }
+  return compiled;
+}
+
+export async function compileUniverse({ staging, output, reportCoverage }) {
+  const compiled = await compileStaging(staging);
   const outDir = path.join(output, 'universe');
   await fs.mkdir(outDir, { recursive: true });
   const coverages = [];
-  for (const { system, systemXml } of inputs) {
-    const { data, coverage } = await compileSystem({
-      system,
-      systemXml,
-      loadBodyXml: (bodyId) => readContainerXml(staging, system.id, bodyId),
-      records,
-      quantumTypes,
-      loc,
-      systemIds: inputs.map((i) => i.system.id),
-      hasTexture: (id) => fs.access(path.join(staging, 'planets', `${id}.png`)).then(() => true, () => false),
-    });
+  for (const { system, data, coverage } of compiled) {
     await fs.writeFile(path.join(outDir, `${system.id}.json`), JSON.stringify(data), 'utf8');
     coverages.push({ systemId: system.id, coverage });
     console.log(`[ok] universe/${system.id}.json: ${data.bodies.length} bodies, ${data.pois.length} POIs`);

@@ -137,6 +137,26 @@ It reads, from the staging folder, the `starmap` DataForge records, `global.ini`
 
 ---
 
+### Models for Every POI (`export-pois.mjs`)
+
+Exports the 3D models of the whole universe. Places share most of their containers (about 3,900 places use 4,000 models), so each is exported once and every manifest points at the shared copy. Needs `sharp`.
+
+```powershell
+# Every container, about 4 GB
+& $starbreaker p4k extract --p4k $p4k -o C:\orb-staging\p4k --regex '(?i)^Data\\ObjectContainers\\.*\.socpak$'
+
+node src/export-pois.mjs --staging C:\orb-staging --p4k $p4k --starbreaker $starbreaker --skip ..\..\map-assets\catalog.json
+node src/build-pack.mjs --input C:\orb-staging --output C:\orb-staging\pack --textures low
+```
+
+- Takes hours. It can be stopped and restarted: finished models are kept in `export-cache/<game build>-lod<N>/`, and failures are listed in `failed.json` there (delete the file to try them again). A game patch or another `--lod` starts a new folder; delete the old ones to free space.
+- `--skip` leaves out the POIs a pack already has, `--only <regex>` picks POIs by id. Build into that same pack: `build-pack.mjs` keeps the POIs and systems that a run does not rebuild. To drop places, build into an empty folder.
+- Interiors, loot, props and gas clouds are left out. Models get one flat colour per surface, so each is one draw call.
+
+Pyro and Nyx I have no orbit picture in the game files. `bake-planet-textures.mjs` makes an approximate one from the climate and height maps and the terrain pack.
+
+---
+
 ### POI Container Export & Coverage (`export-city.mjs`)
 
 A POI root `.socpak` is exported as its own geometry plus every child container below it, recursively (for example a landing pad holds a cargo pad, which holds a freight elevator). Child containers the exterior filter rejects (interiors, loot, lighting, ...) are not placed, but their children are still explored.
