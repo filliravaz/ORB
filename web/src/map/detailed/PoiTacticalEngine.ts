@@ -250,8 +250,11 @@ export class PoiTacticalEngine {
 
   loadSyntheticBunker(): void {
     this.cancelLoad();
+    this.clearActivePoi();
+    this.assetLoader.evictUnusedModules(new Set());
     this.callbacks.onError?.(null);
     this.callbacks.onLoadingChange?.(false);
+    this.callbacks.onLoadProgress?.(null);
     const result = buildSyntheticTacticalBunker();
     this.mountLoadedPoi(result);
   }
@@ -534,6 +537,7 @@ export class PoiTacticalEngine {
         disposeTacticalRoot(result.group);
         return;
       }
+      this.assetLoader.evictUnusedModules(new Set(result.moduleUrls ?? []));
       this.mountLoadedPoi(result);
     } catch (err) {
       if (this.disposed || gen !== this.loadGeneration) return;

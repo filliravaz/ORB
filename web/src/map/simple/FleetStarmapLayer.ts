@@ -117,6 +117,8 @@ interface PilotVisual {
   lastTrailHeadZ: number;
   prevPos: Float64Vec3;
   targetPos: Float64Vec3;
+  /** Interpolated position without the spread of approximate markers. */
+  pathPos: Float64Vec3;
   renderPos: Float64Vec3;
   hasPosition: boolean;
   lastSampleServerTs: number;
@@ -245,18 +247,25 @@ export class FleetStarmapLayer {
         if (!visual.hasPosition || latestTs !== visual.lastSampleServerTs) {
           const resolved = this.resolver.resolve(latestPos);
           if (resolved) {
-            visual.approximate = isZeroCoords(latestPos.coords);
-            visual.anchorKey = `${resolved.parentBodyId ?? ''}|${resolved.resolvedFrame}`;
+            const approximate = isZeroCoords(latestPos.coords);
+            const anchorKey = `${resolved.parentBodyId ?? ''}|${resolved.resolvedFrame}`;
+            // An approximate marker sits on its anchor: gliding to the next one would be made up.
+            const reanchored =
+              approximate !== visual.approximate ||
+              (approximate && anchorKey !== visual.anchorKey);
+            visual.approximate = approximate;
+            visual.anchorKey = anchorKey;
             visual.headingDeg = latestPos.aimDirection ? latestPos.aimDirection.headingDeg : null;
             this.spreadDirty = true;
             const jumped =
               visual.hasPosition &&
-              (latestTs < visual.lastSampleServerTs ||
+              (reanchored ||
+                latestTs < visual.lastSampleServerTs ||
                 latestTs - visual.lastSampleServerTs > 5000);
             if (!visual.hasPosition || jumped) {
               visual.prevPos = { x: resolved.x, y: resolved.y, z: resolved.z };
               visual.targetPos = { x: resolved.x, y: resolved.y, z: resolved.z };
-              visual.renderPos = { x: resolved.x, y: resolved.y, z: resolved.z };
+              visual.pathPos = { x: resolved.x, y: resolved.y, z: resolved.z };
               visual.hasPosition = true;
               visual.interpStartMs = nowPerfMs;
               visual.interpDurationMs = 0;
@@ -269,8 +278,8 @@ export class FleetStarmapLayer {
               visual.trailDirty = true;
             } else {
               const dtServer = latestTs - visual.lastSampleServerTs;
-              visual.prevPos = { ...visual.renderPos };
-              visual.prevRef = this.referenceAtWorld(visual.targetRef, visual.renderPos);
+              visual.prevPos = { ...visual.pathPos };
+              visual.prevRef = this.referenceAtWorld(visual.targetRef, visual.pathPos);
               visual.targetPos = { x: resolved.x, y: resolved.y, z: resolved.z };
               visual.targetRef = resolved.bodyFixed ?? null;
               visual.interpDurationMs = Math.min(Math.max(dtServer, 120), 600);
@@ -304,7 +313,8 @@ export class FleetStarmapLayer {
               const az = latestPos.aimDirection.z;
               const aLen = Math.hypot(ax, ay, az);
               if (aLen > 0.0001) {
-                visual.aimDir.set(ax / aLen, ay / aLen, az / aLen);
+                // Game axes are Z-up, the scene is Y-up
+                visual.aimDir.set(ax / aLen, az / aLen, -ay / aLen);
               }
             } else {
               const vx = visual.targetPos.x - visual.prevPos.x;
@@ -333,9 +343,12 @@ export class FleetStarmapLayer {
       const t = Math.max(0, Math.min(rawT, 1.15));
       const prevW = this.sampleWorld(visual.prevPos, visual.prevRef, this.scratchPrev);
       const targW = this.sampleWorld(visual.targetPos, visual.targetRef, this.scratchTarget);
-      visual.renderPos.x = prevW.x + (targW.x - prevW.x) * t;
-      visual.renderPos.y = prevW.y + (targW.y - prevW.y) * t;
-      visual.renderPos.z = prevW.z + (targW.z - prevW.z) * t;
+      visual.pathPos.x = prevW.x + (targW.x - prevW.x) * t;
+      visual.pathPos.y = prevW.y + (targW.y - prevW.y) * t;
+      visual.pathPos.z = prevW.z + (targW.z - prevW.z) * t;
+      visual.renderPos.x = visual.pathPos.x;
+      visual.renderPos.y = visual.pathPos.y;
+      visual.renderPos.z = visual.pathPos.z;
 
       // Approximate players sharing an anchor are spread out tangentially (body spin frame).
       if (visual.approximate) {
@@ -406,8 +419,8 @@ export class FleetStarmapLayer {
         visual.chevronMesh.visible = true;
       }
 
-      // Orient along the surface heading (ships on a body) or the aim direction
-      const useHeading = kind === 'ship' && visual.headingDeg !== null && visual.targetRef !== null;
+      // Orient along the surface heading (on a body) or the aim direction
+      const useHeading = visual.headingDeg !== null && visual.targetRef !== null;
       if (useHeading && visual.targetRef) {
         const c = visual.targetRef.center;
         const up = {
@@ -865,6 +878,7 @@ export class FleetStarmapLayer {
       lastTrailHeadZ: NaN,
       prevPos: { x: 0, y: 0, z: 0 },
       targetPos: { x: 0, y: 0, z: 0 },
+      pathPos: { x: 0, y: 0, z: 0 },
       renderPos: { x: 0, y: 0, z: 0 },
       hasPosition: false,
       lastSampleServerTs: 0,
@@ -889,12 +903,18 @@ export class FleetStarmapLayer {
     this.root.remove(visual.trailLine);
   }
 
-  public dispose(): void {
-    this.shipModels.dispose();
-    this.emptyGeo.dispose();    for (const visual of this.visuals.values()) {
+  /** Drops all markers: their positions and trails belong to the system that was shown. */
+  public reset(): void {
+    for (const visual of this.visuals.values()) {
       this.disposePilotVisual(visual);
     }
     this.visuals.clear();
+  }
+
+  public dispose(): void {
+    this.reset();
+    this.shipModels.dispose();
+    this.emptyGeo.dispose();
     this.chevronGeo.dispose();
     this.crimeHaloGeo.dispose();
     this.sosRingGeo.dispose();

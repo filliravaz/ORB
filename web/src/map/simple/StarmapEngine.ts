@@ -450,6 +450,7 @@ export class StarmapEngine {
   ): void {
     this.systemName = system?.name || system?.id || 'No System';
     this.resolver.setSystem(system);
+    this.fleetLayer.reset();
     this.groundedWorldLayer.setAssetBaseUrl(assetBaseUrl);
     this.groundedWorldLayer.clearSystem();
     this.groundedWorldLayer.setStarWorldPos(
@@ -673,6 +674,7 @@ export class StarmapEngine {
   public focusPilot(pilotId: string, label?: string): void {
     const pos = this.fleetLayer.getPilotWorldPosition(pilotId);
     if (!pos) return;
+    if (this.followingPilotId !== pilotId) this.followPilot(null);
     this.setGlobalUpFrame();
     this.flyTo(pos, Math.min(this.desiredDistanceMeters, 12_000_000), label || 'Pilot', true);
   }

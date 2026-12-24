@@ -1,11 +1,8 @@
 import * as THREE from 'three';
-import {
-  getActiveSosCallsigns,
-  isSosAlert,
-} from '../../components/flat/telemetryHelpers';
+import { getActiveSosCallsigns } from '../../components/flat/telemetryHelpers';
 import { useFleetStore, type PilotState } from '../../store/fleetStore';
 import type { AssetVec3 } from '../../types/assets';
-import type { ActorHealthDto, AlertDto } from '../../types/telemetry';
+import type { ActorHealthDto } from '../../types/telemetry';
 import { ShipModelCache } from '../shared/ShipModelCache.ts';
 import {
   assignSpreadIndices,
@@ -49,6 +46,8 @@ interface PilotVisualEntry {
   groundDotMat: THREE.MeshBasicMaterial;
   prevPos: THREE.Vector3;
   targetPos: THREE.Vector3;
+  /** Interpolated position without the spread of approximate markers. */
+  pathPos: THREE.Vector3;
   smoothedPos: THREE.Vector3;
   hasInitializedPos: boolean;
   lastSampleServerTs: number;
@@ -106,17 +105,6 @@ export function classifyPilotStatus(pilot: PilotState): PilotTacticalStatus {
   }
 
   return 'healthy';
-}
-
-export function hasActiveSosAlert(
-  pilot: PilotState,
-  alerts: AlertDto[],
-): boolean {
-  const lowerCallsign = pilot.callsign.trim().toLowerCase();
-  return alerts.some(
-    (alert) =>
-      alert.sender.trim().toLowerCase() === lowerCallsign && isSosAlert(alert),
-  );
 }
 
 function toLocalMeters(
@@ -263,6 +251,7 @@ export class SquadOverlayLayer {
       }
 
       if (!entry.hasInitializedPos || sample.ts !== entry.lastSampleServerTs) {
+        const wasApproximate = entry.approximate;
         entry.approximate = isZeroCoords(sample.coords);
         if (entry.approximate) {
           // No full position yet: anchor at the POI origin (spread below)
@@ -273,18 +262,19 @@ export class SquadOverlayLayer {
         this.spreadDirty = true;
         const jumped =
           entry.hasInitializedPos &&
-          (sample.ts < entry.lastSampleServerTs ||
+          (entry.approximate !== wasApproximate ||
+            sample.ts < entry.lastSampleServerTs ||
             sample.ts - entry.lastSampleServerTs > 5000);
         if (!entry.hasInitializedPos || jumped) {
           entry.prevPos.copy(this.tmpTargetPos);
           entry.targetPos.copy(this.tmpTargetPos);
-          entry.smoothedPos.copy(this.tmpTargetPos);
+          entry.pathPos.copy(this.tmpTargetPos);
           entry.hasInitializedPos = true;
           entry.interpStartMs = nowPerfMs;
           entry.interpDurationMs = 0;
         } else {
           const dtServer = sample.ts - entry.lastSampleServerTs;
-          entry.prevPos.copy(entry.smoothedPos);
+          entry.prevPos.copy(entry.pathPos);
           entry.targetPos.copy(this.tmpTargetPos);
           entry.interpDurationMs = Math.min(Math.max(dtServer, 120), 600);
           entry.interpStartMs = nowPerfMs;
@@ -296,7 +286,8 @@ export class SquadOverlayLayer {
         entry.interpDurationMs > 0
           ? Math.max(0, Math.min(1, (nowPerfMs - entry.interpStartMs) / entry.interpDurationMs))
           : 1;
-      entry.smoothedPos.lerpVectors(entry.prevPos, entry.targetPos, t);
+      entry.pathPos.lerpVectors(entry.prevPos, entry.targetPos, t);
+      entry.smoothedPos.copy(entry.pathPos);
       if (entry.approximate) {
         const idx = this.spreadIdx.get(pilot.pilotId) ?? 0;
         if (idx > 0) {
@@ -590,6 +581,7 @@ export class SquadOverlayLayer {
       groundDotMat,
       prevPos: new THREE.Vector3(),
       targetPos: new THREE.Vector3(),
+      pathPos: new THREE.Vector3(),
       smoothedPos: new THREE.Vector3(),
       hasInitializedPos: false,
       lastSampleServerTs: 0,
