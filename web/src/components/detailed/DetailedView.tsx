@@ -759,11 +759,7 @@ export function DetailedView() {
                           className="h-2 w-2 rounded-sm"
                           style={{ backgroundColor: OVERLAY_COLORS[kind] }}
                         />
-                        {kind === 'kill'
-                          ? 'Kill'
-                          : kind === 'restricted'
-                            ? 'Restricted'
-                            : 'Armistice'}
+                        {kind === 'kill' ? 'Kill' : OVERLAY_LABELS[kind]}
                       </span>
                     ))}
                 </div>

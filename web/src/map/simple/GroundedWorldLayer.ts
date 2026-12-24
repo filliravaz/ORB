@@ -398,8 +398,11 @@ export class GroundedWorldLayer {
 
   private rebuildTerrainForPreset(): void {
     if (!this.activeBodyId || !this.terrainDataReady) return;
-    const preset = this.getActivePreset();
-    this.activeTerrainSegments = preset.terrainSegments;
+    this.resetTileTree();
+  }
+
+  /** Drops every tile, including in-flight ones, and rebuilds the quadtree for the active preset. */
+  private resetTileTree(): void {
     this.terrainWorkerEpoch += 1;
     for (const id of Array.from(this.tiles.keys())) {
       this.removeTileMesh(id);
@@ -408,6 +411,8 @@ export class GroundedWorldLayer {
     if (this.quadtree) {
       this.quadtree.dispose();
     }
+    const preset = this.getActivePreset();
+    this.activeTerrainSegments = preset.terrainSegments;
     this.quadtree = this.createQuadtreeForPreset(this.activeBodyRadiusMeters, preset);
     this.terrainRootTilesReady = false;
   }
@@ -987,18 +992,7 @@ export class GroundedWorldLayer {
     this.postInitBodyToWorker(this.worker, this.activeBodyRadiusMeters);
     this.terrainWorkerInitMods = nextMods;
     // Drop in-flight tiles that were built with the previous mods
-    this.terrainWorkerEpoch += 1;
-    for (const id of Array.from(this.tiles.keys())) {
-      this.removeTileMesh(id);
-    }
-    this.pendingTileIds.clear();
-    if (this.quadtree) {
-      this.quadtree.dispose();
-    }
-    const preset = this.getActivePreset();
-    this.activeTerrainSegments = preset.terrainSegments;
-    this.quadtree = this.createQuadtreeForPreset(this.activeBodyRadiusMeters, preset);
-    this.terrainRootTilesReady = false;
+    this.resetTileTree();
     for (const rec of this.managedPois.values()) {
       rec.groundedBodyId = null;
     }
@@ -1414,13 +1408,11 @@ export class GroundedWorldLayer {
         rec.detail.update(rec.result.group.worldToLocal(this.detailCamScratch.set(0, 0, 0)));
       }
 
-      if (anyReadyVisible) {
-        const sx = this.starWorldPos.x - targetPos.x;
-        const sy = this.starWorldPos.y - targetPos.y;
-        const sz = this.starWorldPos.z - targetPos.z;
-        const sLen = Math.hypot(sx, sy, sz) || 1;
-        this.poiSunLight.position.set(sx / sLen, sy / sLen, sz / sLen);
-      }
+      const sx = this.starWorldPos.x - targetPos.x;
+      const sy = this.starWorldPos.y - targetPos.y;
+      const sz = this.starWorldPos.z - targetPos.z;
+      const sLen = Math.hypot(sx, sy, sz) || 1;
+      this.poiSunLight.position.set(sx / sLen, sy / sLen, sz / sLen);
     }
 
     // Remove POIs from previous systems
@@ -1629,8 +1621,11 @@ export class GroundedWorldLayer {
     return rec;
   }
 
+  /** Null without near models, so the frame loop skips the matrix walk for that POI. */
   private createDetail(poi: LoadedPoiResult) {
-    return streamedPoiDetail(this.poiLoader, poi.manifest.modules ?? [], this.assetBaseUrl);
+    const modules = poi.manifest.modules ?? [];
+    if (!modules.some((m) => m.nearPath)) return null;
+    return streamedPoiDetail(this.poiLoader, modules, this.assetBaseUrl);
   }
 
   private reloadPoiForPreset(
@@ -1665,7 +1660,7 @@ export class GroundedWorldLayer {
         rec.detail = this.createDetail(loaded);
         for (const batch of [...loaded.group.children] as THREE.Group[]) {
           // Boxes must be in the POI's metres, so register before it goes under the scaled holder.
-          rec.detail.register(batch);
+          rec.detail?.register(batch);
         }
         const oldHolder = rec.holder;
         const holder = new THREE.Group();

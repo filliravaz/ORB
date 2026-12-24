@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { useFleetStore } from '../../store/fleetStore';
-import { useViewStore } from '../../store/viewStore';
+import { useViewStore, watchNightVision } from '../../store/viewStore';
 import type { PoiManifest, PoiModuleInstance } from '../../types/assets';
 import { detectFloorPresets } from './detectFloorPresets';
-import { OrbitKeyboard } from '../shared/orbitKeyboard';
+import { OrbitKeyboard, isTextEntryTarget } from '../shared/orbitKeyboard';
 import { freeMoveDirection, freeMoveSpeed } from '../shared/freeOrbit';
 import {
   HeightSliceController,
@@ -91,8 +91,7 @@ export class PoiTacticalEngine {
   private readonly tacticalHemi = new THREE.HemisphereLight('#7dd3fc', '#0f172a', 0.6);
   private unsubNightVision: (() => void) | null = null;
   private readonly onNightKey = (e: KeyboardEvent): void => {
-    const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (isTextEntryTarget(e.target)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'n' || e.key === 'N') useViewStore.getState().toggleNightVision();
   };
@@ -232,13 +231,9 @@ export class PoiTacticalEngine {
     this.controls.target.set(0, 0, 0);
     this.orbitKeys.attach(window);
     window.addEventListener('keydown', this.onNightKey);
-    const applyNight = (on: boolean) => {
+    this.unsubNightVision = watchNightVision((on) => {
       this.tacticalAmbient.intensity = on ? 1.35 : 0.72;
       this.tacticalHemi.intensity = on ? 1.0 : 0.6;
-    };
-    applyNight(useViewStore.getState().nightVision);
-    this.unsubNightVision = useViewStore.subscribe((st, prev) => {
-      if (st.nightVision !== prev.nightVision) applyNight(st.nightVision);
     });
     // Trackball's built-in A/S/D rotate keys would fight free movement
     this.controls.keys = ['', '', ''];

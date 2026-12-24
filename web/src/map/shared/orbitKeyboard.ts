@@ -27,7 +27,7 @@ const MOVE_LETTER_CODES = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyC']);
 const CTRL_CODES = ['ControlLeft', 'ControlRight'] as const;
 const SHIFT_CODES = ['ShiftLeft', 'ShiftRight'] as const;
 
-function isTextEntryTarget(target: EventTarget | null): boolean {
+export function isTextEntryTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
   return (

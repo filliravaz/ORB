@@ -11,7 +11,7 @@ import {
   type Vec3,
   type ZoneKind,
   type ZoneSpec,
-} from './tacticalOverlayModel';
+} from './tacticalOverlayModel.ts';
 
 /** `trespass` is a display category: restricted zones tagged as trespass areas. */
 export type OverlayKind = 'lifts' | ZoneKind | 'trespass';
@@ -104,7 +104,6 @@ export class TacticalOverlayLayer {
   // Rebuilt per POI; released in releaseOwned().
   private ownedGeometries: THREE.BufferGeometry[] = [];
   private ownedMeshes: THREE.InstancedMesh[] = [];
-  private ownedLines: THREE.LineSegments[] = [];
 
   private data: TacticalOverlayData = EMPTY_OVERLAY_DATA;
   private killZones: ZoneSpec[] = [];
@@ -253,17 +252,16 @@ export class TacticalOverlayLayer {
         const lines = new THREE.LineSegments(geom, this.lineMats[kind]);
         lines.frustumCulled = false;
         lines.renderOrder = 3;
-        this.ownedLines.push(lines);
         this.groups[kind].add(lines);
       }
       const bucket = fills[kind];
       if (bucket) {
         const mat = this.fillMats[kind]!;
         if (bucket.boxes.length > 0) {
-          this.addInstanced(kind, this.unitBox, mat, bucket.boxes, true);
+          this.addInstanced(kind, this.unitBox, mat, bucket.boxes);
         }
         if (bucket.spheres.length > 0) {
-          this.addInstanced(kind, this.unitSphere, mat, bucket.spheres, true);
+          this.addInstanced(kind, this.unitSphere, mat, bucket.spheres);
         }
       }
     }
@@ -289,7 +287,6 @@ export class TacticalOverlayLayer {
     unit: THREE.BufferGeometry,
     mat: THREE.Material,
     zones: ZoneSpec[],
-    isBox: boolean,
   ): void {
     const mesh = new THREE.InstancedMesh(unit, mat, zones.length);
     for (let i = 0; i < zones.length; i++) {
@@ -300,7 +297,7 @@ export class TacticalOverlayLayer {
       } else {
         scratchQuat.identity();
       }
-      if (isBox) {
+      if (z.shape === 'box') {
         scratchScale.set(z.halfExtents.x * 2, z.halfExtents.y * 2, z.halfExtents.z * 2);
       } else {
         scratchScale.setScalar(z.radius);
@@ -329,14 +326,9 @@ export class TacticalOverlayLayer {
 
   private releaseOwned(): void {
     for (const kind of OVERLAY_KINDS) this.groups[kind].clear();
-    for (const mesh of this.ownedMeshes) {
-      mesh.dispose();
-      mesh.removeFromParent();
-    }
-    for (const line of this.ownedLines) line.removeFromParent();
+    for (const mesh of this.ownedMeshes) mesh.dispose();
     for (const g of this.ownedGeometries) g.dispose();
     this.ownedMeshes = [];
-    this.ownedLines = [];
     this.ownedGeometries = [];
   }
 }

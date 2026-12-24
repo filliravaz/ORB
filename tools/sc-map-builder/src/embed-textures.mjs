@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { loadOptionalSharp } from './optimize-glb.mjs';
+import { escapeRegex } from './socpak.mjs';
 
 const DEFAULT_CACHE_DIR = path.join(os.tmpdir(), 'orb-sc-texture-cache');
 const DEFAULT_MAX_RES = 512;
@@ -16,10 +17,6 @@ function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
-
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function toPosix(p) {

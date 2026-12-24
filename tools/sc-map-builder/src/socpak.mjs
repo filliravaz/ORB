@@ -2,6 +2,11 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 
+export const escapeRegex = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Regex body matching an archive path with either separator; the caller adds the anchors. */
+export const p4kPathPattern = (p) => p.split('/').map(escapeRegex).join('[\\\\/]');
+
 /** Returns [{ name, data() }] for a zip buffer (stored or deflate). Names use '/'. */
 export function readZip(buf) {
   let e = buf.length - 22;

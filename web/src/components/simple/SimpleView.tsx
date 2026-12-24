@@ -23,6 +23,7 @@ import { StarmapInspector } from './StarmapInspector';
 import { StarmapLabelLayer } from './StarmapLabelLayer';
 import { StarmapLeftPanel } from './StarmapLeftPanel';
 import { CONDENSED_FONT, KEY_CAP, PANEL } from './starmapStyles';
+import { isTextEntryTarget } from '../../map/shared/orbitKeyboard';
 
 const DEFAULT_LAYERS: StarmapLayerToggles = {
   orbits: true,
@@ -36,17 +37,6 @@ const DEFAULT_LAYERS: StarmapLayerToggles = {
 const LEFT_OPEN_PX = 312;
 const LEFT_COLLAPSED_PX = 56;
 const RIGHT_PX = 296;
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  return Boolean(
-    el &&
-      (el.tagName === 'INPUT' ||
-        el.tagName === 'TEXTAREA' ||
-        el.tagName === 'SELECT' ||
-        el.isContentEditable),
-  );
-}
 
 export function SimpleView() {
   const {
@@ -333,7 +323,7 @@ export function SimpleView() {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== 'h' && e.key !== 'H') return;
-      if (isTypingTarget(e.target)) return;
+      if (isTextEntryTarget(e.target)) return;
       setUiHidden((v) => !v);
     };
     window.addEventListener('keydown', onKey);
@@ -514,7 +504,6 @@ export function SimpleView() {
                 onFlyBody={flyBody}
                 onFlyPoi={flyPoi}
                 onOpenPoiDetailed={openPoiInDetailedView}
-                onOpenDefaultDetailed={openPoiInDetailedView}
               />
             </div>
           </div>

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EXPECTED_SKIP_REASONS, expandContainerTree } from './container-tree.mjs';
 import { openSocpak } from './socpak.mjs';
+import { p4kPathPattern } from './socpak.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -212,9 +213,14 @@ export function findOriginInXml(
   };
 }
 
-function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+const countByReason = (skipped) =>
+  skipped.reduce((acc, s) => ((acc[s.reason] = (acc[s.reason] || 0) + 1), acc), {});
+
+/** Dropped placements and unreadable child lists that a clean export should not have. */
+const unexpectedDrops = (skipped, warnings) => [
+  ...skipped.filter((s) => !EXPECTED_SKIP_REASONS.has(s.reason)),
+  ...warnings,
+];
 
 async function exists(filePath) {
   try {
@@ -267,7 +273,12 @@ function runCommand(command, args, { label } = {}) {
  * editor or entity file. Returns null when the container has no such file.
  */
 async function findContainerXml(dir, stem) {
-  const want = [`${stem}.xml`, `${stem}.bin.xml`].map((n) => n.toLowerCase());
+  return findFile(dir, [`${stem}.xml`, `${stem}.bin.xml`]);
+}
+
+/** The first file under `dir` named (case-insensitively) as one of `names`. */
+async function findFile(dir, names) {
+  const want = names.map((n) => n.toLowerCase());
   const stack = [dir];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -275,7 +286,7 @@ async function findContainerXml(dir, stem) {
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch {
-      continue;
+      continue; // missing folder: nothing extracted yet
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
@@ -294,7 +305,7 @@ export function containerCacheKey(socpak) {
   const full = toPosix(socpak).toLowerCase().replace(/^data\//, '');
   const stem = path.posix.basename(toPosix(socpak)).replace(/\.socpak$/i, '');
   const hash = createHash('sha1').update(full).digest('hex').slice(0, 8);
-  const body = full.replace(/\.socpak$/, '').split('/').map(escapeRegex).join('[\\\\/]');
+  const body = p4kPathPattern(full.replace(/\.socpak$/, ''));
   return { stem, dir: `${stem}-${hash}`, regex: `(?i)(^|[\\\\/])${body}\\.socpak$` };
 }
 
@@ -308,7 +319,7 @@ async function readContainerXml(socpak, { p4k, starbreaker, staging, extract = t
   const cached = await findContainerXml(outDir, stem);
   if (cached) return cached;
 
-  let archive = await findArchive(outDir, `${stem}.socpak`);
+  let archive = await findFile(outDir, [`${stem}.socpak`]);
   if (!archive) {
     if (!extract) return null;
     await fs.mkdir(outDir, { recursive: true });
@@ -318,7 +329,7 @@ async function readContainerXml(socpak, { p4k, starbreaker, staging, extract = t
       ['p4k', 'extract', '--p4k', p4k, '-o', outDir, '--regex', regex],
       { label: `starbreaker p4k extract ${stem}` },
     );
-    archive = await findArchive(outDir, `${stem}.socpak`);
+    archive = await findFile(outDir, [`${stem}.socpak`]);
     if (!archive) return null;
   }
 
@@ -332,27 +343,6 @@ async function readContainerXml(socpak, { p4k, starbreaker, staging, extract = t
   const xmlPath = path.join(outDir, `${stem}.xml`);
   await fs.writeFile(xmlPath, entry.data());
   return xmlPath;
-}
-
-/** The extracted archive named exactly `fileName` (case-insensitive) under `dir`. */
-async function findArchive(dir, fileName) {
-  const want = fileName.toLowerCase();
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.readdir(current, { withFileTypes: true });
-    } catch {
-      continue; // missing folder: nothing extracted yet
-    }
-    for (const entry of entries) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile() && entry.name.toLowerCase() === want) return full;
-    }
-  }
-  return null;
 }
 
 async function extractRootXml(args) {
@@ -708,9 +698,9 @@ export async function exportCity(opts) {
       sourcePlacements: sourceTotal,
       plannedPlacements: placedRefs.length,
       uniqueGlbs: uniqueModules.length,
-      skippedByReason: skipped.reduce((acc, sk) => ((acc[sk.reason] = (acc[sk.reason] || 0) + 1), acc), {}),
+      skippedByReason: countByReason(skipped),
       skipped,
-      unexpected: [...skipped.filter((sk) => !EXPECTED_SKIP_REASONS.has(sk.reason)), ...tree.warnings],
+      unexpected: unexpectedDrops(skipped, tree.warnings),
     };
     const reportPath = path.join(auditDir, 'export-report.json');
     await fs.writeFile(reportPath, `${JSON.stringify(coverage, null, 2)}\n`, 'utf8');
@@ -829,14 +819,14 @@ export async function exportCity(opts) {
       skipped.push({ name: r.name, socpakFilename: r.socpakFilename, depth: r.depth, reason: failureReasons.get(key) });
     }
   }
-  const unexpected = [...skipped.filter((s) => !EXPECTED_SKIP_REASONS.has(s.reason)), ...tree.warnings.map((w) => ({ name: w.name, reason: w.reason }))];
+  const unexpected = unexpectedDrops(skipped, tree.warnings);
   const coverage = {
     rootIncluded: Boolean(rootName),
     sourcePlacements: sourceTotal,
     exportedPlacements: exportedPlacements.length,
     uniqueExportedGlbs: uniqueModules.length - failedFilenames.size,
     balanced: exportedPlacements.length + skipped.length === sourceTotal,
-    skippedByReason: skipped.reduce((acc, s) => ((acc[s.reason] = (acc[s.reason] || 0) + 1), acc), {}),
+    skippedByReason: countByReason(skipped),
     skipped,
     unexpected,
   };

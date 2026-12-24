@@ -516,8 +516,6 @@ export class CelestialLayer {
   private poiOffsets = new Map<string, Float64Vec3>();
   // Sphere poles are local +Y, which is game +Z (north) in the Y-up frame; bodies spin about +Y.
   // Body meshes: local +Y is the north pole and it stays on world +Y (game +Z), so no extra tilt.
-  private poleQuat = new THREE.Quaternion();
-  private spinQuat = new THREE.Quaternion();
   // Game spin axis (SC +Z) in the builder's Y-up frame.
   private readonly gameZAxis = new THREE.Vector3(0, 1, 0);
   private starWorldPos: Float64Vec3 = { x: 0, y: 0, z: 0 };
@@ -1540,8 +1538,7 @@ export class CelestialLayer {
     if (!rec.pickMesh) return;
     const angle = this.spinAngleAt(rec, nowMs);
     this.bodyAngles.set(rec.data.id, angle);
-    this.spinQuat.setFromAxisAngle(this.gameZAxis, angle);
-    rec.pickMesh.quaternion.multiplyQuaternions(this.spinQuat, this.poleQuat);
+    rec.pickMesh.quaternion.setFromAxisAngle(this.gameZAxis, angle);
   }
 
   /** Sun position for lighting and local time (orbit geometry keeps using the star). */
@@ -1559,8 +1556,8 @@ export class CelestialLayer {
     for (const rec of this.bodies.values()) {
       if (rec.data.kind === 'star') continue;
       const hours = resolveDayHours(this.overlay, rec.data.id, rec.data.name || rec.data.id);
-      if (hours !== null) this.dayHoursByBody.set(rec.data.id, hours);
       if (hours !== null) {
+        this.dayHoursByBody.set(rec.data.id, hours);
         registerSolarBody(rec.data.id, {
           name: rec.data.name || rec.data.id,
           position: rec.data.position,

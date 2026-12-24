@@ -53,17 +53,15 @@ interface FrameLookupEntry {
   normalizedKey: string;
   compactKey: string;
   /** Spin-frame anchor: centre of the spinning body and the anchor's offset from that centre. */
-  bodyFixedCenter: Float64Vec3 | null;
-  bodyFixedAnchorLocal: Float64Vec3 | null;
-  bodyFixedBodyId: string | null;
+  bodyFixed: BodyFixedRef | null;
 }
 
 function makeBodyFixed(entry: FrameLookupEntry, lx: number, ly: number, lz: number): BodyFixedRef | null {
-  if (!entry.bodyFixedCenter || !entry.bodyFixedBodyId || !entry.bodyFixedAnchorLocal) return null;
-  const a = entry.bodyFixedAnchorLocal;
+  if (!entry.bodyFixed) return null;
+  const { bodyId, center, local: a } = entry.bodyFixed;
   return {
-    bodyId: entry.bodyFixedBodyId,
-    center: { ...entry.bodyFixedCenter },
+    bodyId,
+    center: { ...center },
     local: { x: a.x + lx, y: a.y + ly, z: a.z + lz },
   };
 }
@@ -89,7 +87,6 @@ export class ReferenceFrameResolver {
   private compactMap = new Map<string, FrameLookupEntry>();
   private allEntries: FrameLookupEntry[] = [];
   private rootKeys = new Set<string>();
-  private bodyKindById = new Map<string, string>();
 
   constructor(system?: UniverseSystemData | null) {
     this.setSystem(system ?? null);
@@ -101,7 +98,6 @@ export class ReferenceFrameResolver {
     this.compactMap.clear();
     this.allEntries = [];
     this.rootKeys.clear();
-    this.bodyKindById.clear();
 
     if (!system) return;
 
@@ -131,10 +127,6 @@ export class ReferenceFrameResolver {
     }
 
     for (const body of bodies) {
-      this.bodyKindById.set(body.id, body.kind ?? '');
-    }
-
-    for (const body of bodies) {
       const origin: Float64Vec3 = {
         x: Number(body.position?.x ?? 0),
         y: Number(body.position?.y ?? 0),
@@ -157,9 +149,7 @@ export class ReferenceFrameResolver {
           label: body.name || body.id,
           bodyId: body.id,
           poiId: null,
-          bodyFixedCenter: spins ? origin : null,
-          bodyFixedAnchorLocal: spins ? { x: 0, y: 0, z: 0 } : null,
-          bodyFixedBodyId: spins ? body.id : null,
+          bodyFixed: spins ? { bodyId: body.id, center: origin, local: { x: 0, y: 0, z: 0 } } : null,
         });
       }
     }
@@ -183,8 +173,8 @@ export class ReferenceFrameResolver {
 
       // Surface POIs are body-fixed: their offset from the parent body centre is in the spin frame.
       const parentId = poi.parentBodyId ?? null;
-      const parentKind = parentId ? this.bodyKindById.get(parentId) : undefined;
       const parent = parentId ? bodies.find((b) => b.id === parentId) : undefined;
+      const parentKind = parent ? (parent.kind ?? '') : undefined;
       const surface = parent !== undefined &&
         isGroundedSurfacePoi(isSurfacePoi(poi.category, parentKind), poi.category, parentKind);
       const bodyCenter: Float64Vec3 | null = parent
@@ -205,9 +195,10 @@ export class ReferenceFrameResolver {
           label: poi.name || poi.id,
           bodyId: parentId,
           poiId: poi.id,
-          bodyFixedCenter: anchorLocal ? bodyCenter : null,
-          bodyFixedAnchorLocal: anchorLocal,
-          bodyFixedBodyId: anchorLocal ? parentId : null,
+          bodyFixed:
+            anchorLocal && bodyCenter && parentId
+              ? { bodyId: parentId, center: bodyCenter, local: anchorLocal }
+              : null,
         });
       }
     }
