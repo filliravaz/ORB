@@ -65,11 +65,11 @@ export function normalizeFsPath(p) {
   return path.resolve(p).replace(/\\/g, '/').toLowerCase();
 }
 
-/** Throws if the target path is inside the read-only game install. */
+/** Throws if the target path is inside the read-only game install (any channel). */
 export function assertNotGameData(targetPath) {
   const target = normalizeFsPath(targetPath);
-  const live = normalizeFsPath(LIVE_ROOT);
-  if (target === live || target.startsWith(`${live}/`)) {
+  const install = normalizeFsPath(path.join(LIVE_ROOT, '../..'));
+  if (target === install || target.startsWith(`${install}/`)) {
     throw new Error(`refusing to write under read-only game data: ${targetPath}`);
   }
 }
@@ -92,12 +92,6 @@ export function rotateVec(q, v) {
 export function bodyToPoiLocal(bodyPoint, origin, rotationQuat) {
   const d = { x: bodyPoint.x - origin.x, y: bodyPoint.y - origin.y, z: bodyPoint.z - origin.z };
   return rotateVec(quatConj(rotationQuat), d);
-}
-
-/** POI root frame point -> body frame (origin + R * local). */
-export function poiLocalToBody(local, origin, rotationQuat) {
-  const r = rotateVec(rotationQuat, local);
-  return { x: origin.x + r.x, y: origin.y + r.y, z: origin.z + r.z };
 }
 
 // ---------- parsers ----------

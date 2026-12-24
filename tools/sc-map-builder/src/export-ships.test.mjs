@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { buildGroups, mergeIndex, parseArgs, weldPositions } from './export-ships.mjs';
+import { buildGroups, mergeIndex, parseArgs, runProcess, weldPositions } from './export-ships.mjs';
 
 test('buildGroups shares one job per geometry and skips noise', () => {
   const v = (name, geom) => ({ name, geom, movement: 'Spaceship' });
@@ -35,4 +38,16 @@ test('mergeIndex keeps ships a run did not replace', () => {
   const results = [{ file: 'c', aliases: ['c'], lengthM: 3 }];
   assert.deepEqual(Object.keys(mergeIndex(old, results, { partial: true })), ['a', 'b', 'c']);
   assert.deepEqual(Object.keys(mergeIndex(old, results, { failedFiles: new Set(['b']) })), ['b', 'c']);
+});
+
+test('runProcess writes the output of a program to a file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orb-ships-'));
+  try {
+    const stdoutFile = path.join(dir, 'dump.json');
+    const { code } = await runProcess(process.execPath, ['-e', 'process.stdout.write("{}")'], { stdoutFile });
+    assert.equal(code, 0);
+    assert.equal(await fs.readFile(stdoutFile, 'utf8'), '{}');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
