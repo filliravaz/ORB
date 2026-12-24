@@ -71,7 +71,7 @@ pub fn parse_hotkey(spec: &str) -> Option<HotkeySpec> {
     }
 
     let upper = key_part.to_ascii_uppercase();
-    let key = if let Some(rest) = upper.strip_prefix('F') {
+    let key = if let Some(rest) = upper.strip_prefix('F').filter(|r| !r.is_empty()) {
         let n: u8 = rest.parse().ok()?;
         if !(1..=12).contains(&n) {
             return None;
