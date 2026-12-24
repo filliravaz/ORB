@@ -30,3 +30,11 @@ export function updateUserCallsign(
     },
   );
 }
+
+/** Signs the user out everywhere and cancels their client tokens for good. */
+export function revokeUserAccess(userId: string): Promise<AdminUserDto> {
+  return apiFetch<AdminUserDto>(
+    `/api/users/${encodeURIComponent(userId)}/revoke-access`,
+    { method: 'POST' },
+  );
+}
