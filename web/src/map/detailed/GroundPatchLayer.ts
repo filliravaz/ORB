@@ -88,6 +88,8 @@ export class GroundPatchLayer {
         boxSize: [1, 1, 1],
         morph: 0,
         tileOrigin: patch.tileOrigin,
+        originAltitude: patch.originAltitude,
+        heightRange: patch.heightRange,
         // Fixed key light, matching the tactical rig
         sunDir: new THREE.Vector3(55, 85, 45).normalize(),
         nearColor: water ? sea : colors.near,

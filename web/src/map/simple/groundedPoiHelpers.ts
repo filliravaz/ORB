@@ -1,4 +1,5 @@
 import type { CatalogPoiEntry } from '../../types/assets.ts';
+import type { TerrainModRect } from '../terrain/terrainWorker.ts';
 import type { Float64Vec3 } from './ReferenceFrameResolver.ts';
 
 export const DEFAULT_POI_STREAM_RADIUS_METERS = 60_000;
@@ -139,21 +140,6 @@ export function computePoiFlyDistanceMeters(
 }
 
 /**
- * Determines whether a POI should be grounded onto its parent body's terrain
- * (including major planetary `landingZone` hubs like New Babbage, which are
- * excluded from `isSurfacePoi` so their orbital markers stay visible).
- */
-export function isGroundedSurfacePoi(
-  isSurface: boolean,
-  category: string | undefined,
-  parentBodyKind: string | undefined,
-): boolean {
-  if (parentBodyKind !== 'planet' && parentBodyKind !== 'moon') return false;
-  if (isSurface) return true;
-  return (category ?? '').trim().toLowerCase() === 'landingzone';
-}
-
-/**
  * Checks whether a manifest-level `rotationQuat` `[x, y, z, w]` is actually in
  * Three.js Y-up planet-body space (its rotated `+Y` axis agrees with the outward
  * surface normal). Prevents raw SC Z-up quaternions from flipping facilities underground.
@@ -193,6 +179,31 @@ export function computeModuleGroundShiftMeters(
 ): number {
   const desiredPivotDist = bodyRadiusMeters + terrainHeightMeters + pivotAboveBottomMeters;
   return desiredPivotDist - modulePivotDistMeters;
+}
+
+/** Mods that are in only one of the two lists: the ground changes around these. */
+export function changedTerrainMods(prev: TerrainModRect[], next: TerrainModRect[]): TerrainModRect[] {
+  const key = (m: TerrainModRect) => [...m.center, m.radius, m.targetHeight, m.falloff].join();
+  const before = new Set(prev.map(key));
+  const after = new Set(next.map(key));
+  return [...prev.filter((m) => !after.has(key(m))), ...next.filter((m) => !before.has(key(m)))];
+}
+
+/** Whether a mod can reach a tile, given the tile's bounding sphere in body-fixed metres. */
+export function terrainModTouchesTile(
+  mod: TerrainModRect,
+  bodyRadiusMeters: number,
+  tileCenter: { x: number; y: number; z: number },
+  tileRadiusMeters: number,
+): boolean {
+  // Mods are measured on the body sphere, so compare there and ignore how high the tile is.
+  const s = bodyRadiusMeters / (Math.hypot(tileCenter.x, tileCenter.y, tileCenter.z) || 1);
+  const gap = Math.hypot(
+    tileCenter.x * s - mod.center[0],
+    tileCenter.y * s - mod.center[1],
+    tileCenter.z * s - mod.center[2],
+  );
+  return gap <= mod.radius + tileRadiusMeters * Math.max(1, s) * 1.02;
 }
 
 export interface PoiFlatteningBasin {

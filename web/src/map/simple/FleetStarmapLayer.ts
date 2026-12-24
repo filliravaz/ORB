@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { getActiveSosCallsigns } from '../../components/flat/telemetryHelpers';
 import { useFleetStore } from '../../store/fleetStore';
-import type { CelestialLayer } from './CelestialLayer';
+import {
+  LabelCandidateGrid,
+  poiLabelScore,
+} from '../../components/simple/labelDeclutter.ts';
+import type { PoiType } from '../../types/assets';
+import { POI_TYPE_INFO } from '../shared/poiTaxonomy.ts';
+import type { CelestialLayer, PoiRecord } from './CelestialLayer';
 import type {
   Float64Vec3,
   ReferenceFrameResolver,
@@ -32,10 +38,30 @@ export interface ProjectedLabel {
   y: number;
   color: string;
   selected: boolean;
+  hovered: boolean;
+  /**
+   * Whether the label was on screen last frame. The label layer overwrites it with what it placed
+   * this frame, and it comes back on the next one so labels do not flicker.
+   */
+  shown: boolean;
+  /** POI labels only. */
+  poiType?: PoiType;
+  quantumTarget?: boolean;
   hasSos?: boolean;
   crimeStat?: number;
   /** Belt labels only: true when the ring orbits a planet/moon rather than the star. */
   moonRing?: boolean;
+}
+
+/** POI labels handed to the label layer per frame; it places far fewer. */
+const MAX_POI_LABEL_CANDIDATES = 200;
+
+function poiSublabel({ data, type, gate }: PoiRecord): string {
+  const { label } = POI_TYPE_INFO[type];
+  if (!gate) return label;
+  const state = gate === 'unknown' ? '' : ` · ${gate}`;
+  const exit = data.gateTargetSystemId ? ` → ${data.gateTargetSystemId.toUpperCase()}` : '';
+  return `${label}${state}${exit}`;
 }
 
 /** Belt ring must span at least this many pixels across before its label is shown. */
@@ -130,13 +156,18 @@ export class FleetStarmapLayer {
   private tmpProj = new THREE.Vector3();
   private readonly beltCenter = new THREE.Vector3();
   private readonly beltSample = { x: 0, y: 0, z: 0 };
+  private readonly viewScratch = { x: 0, y: 0, z: 0 };
   private tmpScreen = { x: 0, y: 0 };
 
   // Per-frame reuse: active pilot ids, SOS senders (recomputed only when alerts change), label colors
   private readonly activeIds = new Set<string>();
   private sosAlertsRef: unknown = null;
   private sosSenders: Set<string> = new Set();
-  private readonly poiColorCache = new Map<number, string>();
+
+  // Label selection: last frame's labels carry back which of them were placed
+  private lastLabels: ProjectedLabel[] = [];
+  private readonly shownLabelIds = new Set<string>();
+  private readonly poiCandidates = new LabelCandidateGrid<PoiRecord>(MAX_POI_LABEL_CANDIDATES);
 
   constructor(resolver: ReferenceFrameResolver) {
     this.resolver = resolver;
@@ -487,35 +518,28 @@ export class FleetStarmapLayer {
     showPois: boolean,
     selectedKind: 'body' | 'poi' | 'pilot' | null,
     selectedId: string | null,
+    hovered: { kind: string; id: string } | null,
   ): ProjectedLabel[] {
+    const shownIds = this.shownLabelIds;
+    shownIds.clear();
+    for (const label of this.lastLabels) if (label.shown) shownIds.add(label.id);
+    this.lastLabels = [];
+
     if (!showLabels || viewportWidth <= 0 || viewportHeight <= 0) {
       return [];
     }
 
     const labels: ProjectedLabel[] = [];
+    this.lastLabels = labels;
+    const isHovered = (kind: ProjectedLabel['kind'], id: string) =>
+      hovered !== null && hovered.kind === kind && hovered.id === id;
     const margin = 64;
 
     const projectPoint = (worldPos: Float64Vec3): boolean => {
-      this.tmpProj.set(
-        (worldPos.x - cameraOrigin.x) * worldScale,
-        (worldPos.y - cameraOrigin.y) * worldScale,
-        (worldPos.z - cameraOrigin.z) * worldScale,
-      );
-      this.tmpProj.project(camera);
-      if (this.tmpProj.z < -1 || this.tmpProj.z > 1) return false;
-      const sx = (this.tmpProj.x * 0.5 + 0.5) * viewportWidth;
-      const sy = (-this.tmpProj.y * 0.5 + 0.5) * viewportHeight;
-      if (
-        sx < -margin ||
-        sx > viewportWidth + margin ||
-        sy < -margin ||
-        sy > viewportHeight + margin
-      ) {
-        return false;
-      }
-      this.tmpScreen.x = sx;
-      this.tmpScreen.y = sy;
-      return true;
+      this.viewScratch.x = (worldPos.x - cameraOrigin.x) * worldScale;
+      this.viewScratch.y = (worldPos.y - cameraOrigin.y) * worldScale;
+      this.viewScratch.z = (worldPos.z - cameraOrigin.z) * worldScale;
+      return this.projectView(this.viewScratch, camera, viewportWidth, viewportHeight, margin);
     };
 
     for (const rec of celestialLayer.getAllBodies()) {
@@ -529,6 +553,8 @@ export class FleetStarmapLayer {
         y: this.tmpScreen.y,
         color: rec.data.kind === 'star' ? '#fbbf24' : '#94a3b8',
         selected: selectedKind === 'body' && selectedId === rec.data.id,
+        hovered: isHovered('body', rec.data.id),
+        shown: shownIds.has(rec.data.id),
       });
     }
 
@@ -581,30 +607,44 @@ export class FleetStarmapLayer {
           y: bestY,
           color: '#cbd5e1',
           selected: false,
+          hovered: false,
+          shown: shownIds.has(`belt:${belt.id}`),
           moonRing,
         });
       }
     }
 
     if (showPois) {
-      for (const poi of celestialLayer.getAllPois()) {
-        if (!poi.visibleNow) continue;
-        if (!projectPoint(poi.worldPos)) continue;
-        const hex = poi.color.getHex();
-        let color = this.poiColorCache.get(hex);
-        if (color === undefined) {
-          color = `#${poi.color.getHexString()}`;
-          this.poiColorCache.set(hex, color);
-        }
+      // Thousands of POIs can be visible: score them all, build labels only for the best ones.
+      const candidates = this.poiCandidates;
+      candidates.begin(viewportWidth, viewportHeight, margin);
+      for (const poi of celestialLayer.getVisiblePois()) {
+        if (!this.projectView(poi.view, camera, viewportWidth, viewportHeight, margin)) continue;
+        const { id, quantumTarget } = poi.data;
+        const score = poiLabelScore(
+          poi.type,
+          quantumTarget === true,
+          selectedKind === 'poi' && selectedId === id,
+          isHovered('poi', id),
+          shownIds.has(id),
+        );
+        candidates.add(poi, this.tmpScreen.x, this.tmpScreen.y, score);
+      }
+      for (const { item: poi, x, y } of candidates.best()) {
+        const { id, name, quantumTarget } = poi.data;
         labels.push({
-          id: poi.data.id,
+          id,
           kind: 'poi',
-          label: poi.data.name,
-          sublabel: poi.data.category,
-          x: this.tmpScreen.x,
-          y: this.tmpScreen.y,
-          color,
-          selected: selectedKind === 'poi' && selectedId === poi.data.id,
+          label: name,
+          sublabel: poiSublabel(poi),
+          x,
+          y,
+          color: poi.cssColor,
+          selected: selectedKind === 'poi' && selectedId === id,
+          hovered: isHovered('poi', id),
+          shown: shownIds.has(id),
+          poiType: poi.type,
+          quantumTarget,
         });
       }
     }
@@ -631,12 +671,32 @@ export class FleetStarmapLayer {
               ? '#f59e0b'
               : '#38bdf8',
         selected: isSelected,
+        hovered: isHovered('pilot', visual.pilotId),
+        shown: shownIds.has(visual.pilotId),
         hasSos: visual.hasSos,
         crimeStat: visual.crimeStat,
       });
     }
 
     return labels;
+  }
+
+  /** Projects a camera-relative point to pixels in `tmpScreen`; false when off screen. */
+  private projectView(
+    view: { x: number; y: number; z: number },
+    camera: THREE.PerspectiveCamera,
+    width: number,
+    height: number,
+    margin: number,
+  ): boolean {
+    const p = this.tmpProj.set(view.x, view.y, view.z).project(camera);
+    if (p.z < -1 || p.z > 1) return false;
+    const sx = (p.x * 0.5 + 0.5) * width;
+    const sy = (-p.y * 0.5 + 0.5) * height;
+    if (sx < -margin || sx > width + margin || sy < -margin || sy > height + margin) return false;
+    this.tmpScreen.x = sx;
+    this.tmpScreen.y = sy;
+    return true;
   }
 
   /** Supplies the current spin angle (radians) of a body id; used to place body-fixed pilots. */

@@ -2,6 +2,7 @@ import { useEffect, useState, type MutableRefObject } from 'react';
 import { EyeOff, RotateCcw, Undo2 } from 'lucide-react';
 import type { StarmapHudStats } from '../../map/simple/StarmapEngine';
 import type { GraphicsMode } from '../../store/viewStore';
+import { SurveyModeControl } from '../detailed/SurveyModeControl';
 import { NightVisionButton } from '../NightVisionButton';
 import { formatDistanceMeters } from './starmapModel';
 import { CONDENSED_FONT, KEY_CAP, PANEL } from './starmapStyles';
@@ -71,7 +72,9 @@ export function StarmapBottomBar({
         </button>
       </div>
 
-      <div className="pointer-events-auto flex items-center gap-2">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+        {/* Holo draws no terrain */}
+        <SurveyModeControl disabled={graphicsMode === 'holo'} />
         <NightVisionButton />
         <div className={`${PANEL} flex items-center gap-0.5 p-0.5`}>
           {GRAPHICS_MODES.map((m) => {

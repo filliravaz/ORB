@@ -5,45 +5,52 @@ import {
   worldToBodyFrame,
   type FrameVec3,
 } from './bodyFrame.ts';
-import type { GraphicsMode } from '../../store/viewStore';
+import type { GraphicsMode } from '../../store/viewStore.ts';
 import type {
   CatalogPoiEntry,
   TerrainBodyEntry,
   TerrainPackIndex,
-} from '../../types/assets';
+} from '../../types/assets.ts';
 import {
   PoiAssetLoader,
   STARMAP_POI_BUDGET,
   type LoadedPoiResult,
-} from '../detailed/PoiAssetLoader';
-import { streamedPoiDetail } from '../detailed/PoiDetailSwapper';
-import { sharedAssetRequestManager } from '../shared/AssetRequestManager';
+} from '../detailed/PoiAssetLoader.ts';
+import {
+  countDrawnTriangles,
+  planPoiResidency,
+  poiDownloadOrder,
+  type PoiResidencyCandidate,
+} from '../detailed/poiTriangleCap.ts';
+import { NEAR_MAX_TRIANGLES, streamedPoiDetail } from '../detailed/PoiDetailSwapper.ts';
+import { sharedAssetRequestManager } from '../shared/AssetRequestManager.ts';
 import {
   getQualityPreset,
   graphicsModeToPresetId,
   type QualityPreset,
   type QualityPresetId,
-} from '../shared/qualityPresets';
+} from '../shared/qualityPresets.ts';
 import {
   buildTileIndices,
   QuadtreeController,
-} from '../terrain/QuadtreeController';
+} from '../terrain/QuadtreeController.ts';
 import {
   buildTerrainTileGeometry,
   createTerrainMaterial,
   updateTerrainMaterialUniforms,
-} from '../terrain/TerrainMaterial';
+} from '../terrain/TerrainMaterial.ts';
 import {
   extractBodyExtras,
   extractHeightmapU16,
   terrainBodyColors,
   type TerrainBodyMeta,
-} from '../terrain/terrainBodyData';
+} from '../terrain/terrainBodyData.ts';
 import {
+  parseTileKey,
   tileKeyId,
   type TileKey,
   type Vec3Tuple,
-} from '../terrain/cubeSphere';
+} from '../terrain/cubeSphere.ts';
 import {
   sampleHeightmapAtDir,
   sampleModifiedTerrainHeightAtDir,
@@ -56,28 +63,29 @@ import {
   type TerrainSplatInput,
   type TerrainTileRequest,
   type TerrainTileResult,
-} from '../terrain/terrainWorker';
-import type { CelestialBodyRecord, CelestialLayer } from './CelestialLayer';
+} from '../terrain/terrainWorker.ts';
+import type { CelestialBodyRecord, CelestialLayer } from './CelestialLayer.ts';
 import {
+  changedTerrainMods,
   computeModuleGroundShiftMeters,
   computePoiFlatteningBasin,
   outpostPad,
   computeSurfacePlacement,
   DEFAULT_POI_STREAM_RADIUS_METERS,
-  isGroundedSurfacePoi,
   matchCatalogPoi,
   MAX_DETAILED_POI_RENDER_RADIUS_METERS,
   resolveTerrainAssetUrl,
   shouldStreamDetailedPoi,
   shouldUseManifestRotationQuat,
-} from './groundedPoiHelpers';
+  terrainModTouchesTile,
+} from './groundedPoiHelpers.ts';
 import {
   buildPoiTransitGroup,
   isValidPoiTransitData,
   resolvePoiTransitUrl,
-} from './poiTransit';
+} from './poiTransit.ts';
 import { isPoiTooSmallOnScreen } from './poiVisibility.ts';
-import type { Float64Vec3 } from './ReferenceFrameResolver';
+import type { Float64Vec3 } from './ReferenceFrameResolver.ts';
 
 
 interface TerrainTileRecord {
@@ -96,6 +104,13 @@ interface ManagedPoiRecord {
   presetId: QualityPresetId;
   state: 'loading' | 'ready' | 'error';
   abortController: AbortController;
+  /** The stream has ended: nothing left to abort. */
+  complete: boolean;
+  /** Triangles drawn by the streamed modules, near models excluded. */
+  triangles: number;
+  /** Live rank of this POI's downloads, see `poiDownloadOrder`. */
+  downloadOrder: number;
+  lastWantedMs: number;
   result: LoadedPoiResult | null;
   holder: THREE.Group | null;
   /** Sharp close-up models, swapped in like in the tactical view. */
@@ -124,6 +139,11 @@ const TERRAIN_ENTER_RATIO = 3.5;
 const TERRAIN_EXIT_RATIO = 4.2;
 const MAX_PENDING_TILES = 6;
 const POI_EVICT_RADIUS_METERS = 140_000;
+/** Caps for all loaded POIs together. One POI alone never exceeds it: see `poiTriangleCap`. */
+export const STARMAP_MAX_TRIANGLES = STARMAP_POI_BUDGET.maxTriangles * 8;
+export const STARMAP_MAX_POIS = 32;
+/** microTech's oceans are ice: its terrain is never below the datum. */
+const FROZEN_OCEAN_BODY_ID = 'stanton4';
 const Y_UP = new THREE.Vector3(0, 1, 0);
 const ROOT_TILE_IDS: readonly string[] = [0, 1, 2, 3, 4, 5].map((f) => `${f}:0:0:0`);
 /** POIs whose bounding sphere projects below this many pixels are hidden (selected ones stay). */
@@ -216,7 +236,7 @@ function synthesizePoiFlatteningMods(
   for (const poi of celestialLayer.getAllPois()) {
     if (
       poi.parentBody?.data.id !== bodyId ||
-      !isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+      !poi.grounded
     ) {
       continue;
     }
@@ -305,6 +325,11 @@ export class GroundedWorldLayer {
 
   private readonly poiLoader = new PoiAssetLoader(sharedAssetRequestManager);
   private readonly managedPois = new Map<string, ManagedPoiRecord>();
+  /** Triangles of each POI when last loaded, so one that does not fit is not downloaded again. */
+  private readonly knownTriangles = new Map<string, number>();
+  private readonly residency: PoiResidencyCandidate[] = [];
+  private readonly orderScratch: Float64Vec3 = { x: 0, y: 0, z: 0 };
+  private modulesNeedEviction = false;
 
   private assetBaseUrl = '/map-assets';
   private graphicsMode: GraphicsMode = 'holo';
@@ -345,6 +370,8 @@ export class GroundedWorldLayer {
   private worker: Worker | null = null;
   private readonly tiles = new Map<string, TerrainTileRecord>();
   private readonly pendingTileIds = new Set<string>();
+  /** Tiles built with outdated flattening; each stays on screen until its replacement arrives. */
+  private readonly staleTileIds = new Set<string>();
   private readonly sharedIndicesBySegments = new Map<number, Uint16Array | Uint32Array>();
   private activeTerrainSegments = 96;
   private sunDirScratch = new THREE.Vector3(1, 0, 0);
@@ -445,6 +472,8 @@ export class GroundedWorldLayer {
   public setGraphicsMode(mode: GraphicsMode): void {
     if (this.graphicsMode === mode) return;
     this.graphicsMode = mode;
+    // Another preset loads other LODs
+    this.knownTriangles.clear();
     if (mode === 'holo') {
       this.clearActiveTerrain();
       this.clearPois();
@@ -472,6 +501,7 @@ export class GroundedWorldLayer {
   public clearSystem(): void {
     this.clearActiveTerrain();
     this.clearPois();
+    this.knownTriangles.clear();
   }
 
   private getCachedCatalogPoiMatch(poi: { id: string; name: string }): CatalogPoiEntry | null {
@@ -535,6 +565,8 @@ export class GroundedWorldLayer {
     selectedKind: 'body' | 'poi' | 'pilot' | null,
     selectedId: string | null,
     poisVisible: boolean,
+    /** Unit view direction in world space; without it only distance ranks downloads. */
+    viewDir?: Float64Vec3,
   ): void {
     if (this.graphicsMode === 'holo') {
       this.poiSunLight.visible = false;
@@ -562,6 +594,8 @@ export class GroundedWorldLayer {
       selectedId,
       poisVisible,
       pixelScale,
+      nowMs,
+      viewDir,
     );
   }
 
@@ -640,6 +674,10 @@ export class GroundedWorldLayer {
       const id = tileKeyId(key);
       if (this.tiles.has(id) || this.pendingTileIds.has(id)) continue;
       this.requestTile(key, id);
+    }
+    for (const id of this.staleTileIds) {
+      if (this.pendingTileIds.size >= MAX_PENDING_TILES) break;
+      if (!this.pendingTileIds.has(id)) this.requestTile(parseTileKey(id), id);
     }
 
     let rootReadyCount = 0;
@@ -934,7 +972,7 @@ export class GroundedWorldLayer {
       maxHeight,
       hemi: this.activeHemi,
       mods: this.activeMods,
-      frozenOcean: this.activeBodyId === 'stanton4',
+      frozenOcean: this.activeBodyId === FROZEN_OCEAN_BODY_ID,
     };
     if (this.activeSplat) {
       const copy = this.activeSplat.data.slice();
@@ -988,11 +1026,23 @@ export class GroundedWorldLayer {
     );
     if (sameTerrainMods(this.activeMods, nextMods)) return;
 
+    const changed = changedTerrainMods(this.activeMods, nextMods);
     this.activeMods = nextMods;
-    this.postInitBodyToWorker(this.worker, this.activeBodyRadiusMeters);
+    this.worker.postMessage({ t: 'setMods', mods: nextMods });
     this.terrainWorkerInitMods = nextMods;
-    // Drop in-flight tiles that were built with the previous mods
-    this.resetTileTree();
+    // Drop in-flight tiles built with the previous mods; the quadtree asks for them again
+    this.terrainWorkerEpoch += 1;
+    this.pendingTileIds.clear();
+    // Rebuild only the tiles the change reaches, so the rest of the ground never blinks
+    const center = new THREE.Vector3();
+    for (const tile of this.tiles.values()) {
+      const sphere = tile.mesh.geometry.boundingSphere;
+      if (!sphere) continue;
+      center.set(...tile.origin).add(sphere.center);
+      if (changed.some((m) => terrainModTouchesTile(m, this.activeBodyRadiusMeters, center, sphere.radius))) {
+        this.staleTileIds.add(tile.id);
+      }
+    }
     for (const rec of this.managedPois.values()) {
       rec.groundedBodyId = null;
     }
@@ -1028,6 +1078,8 @@ export class GroundedWorldLayer {
 
     this.pendingTileIds.delete(id);
     if (!this.quadtree || !this.activeBodyColors) return;
+    // Evicted while in flight: a mesh added now would have no owner and block the tile's next request
+    if (!this.quadtree.getTileState(id)) return;
 
     const sharedIndices = this.getSharedIndices(this.activeTerrainSegments);
     // Discard stale tile results produced for a different segment resolution
@@ -1036,8 +1088,9 @@ export class GroundedWorldLayer {
       return;
     }
 
-    // Ignore if already present
-    if (this.tiles.has(id)) {
+    if (this.staleTileIds.has(id)) {
+      this.removeTileMesh(id);
+    } else if (this.tiles.has(id)) {
       this.quadtree.markTileReady(id, performance.now());
       return;
     }
@@ -1065,6 +1118,10 @@ export class GroundedWorldLayer {
       farColor: this.activeBodyColors.far,
       bedrockColor: this.activeBodyColors.bedrock,
       useVertexColors: true,
+      heightRange: this.activeHeightmap && [
+        this.activeHeightmap.heightBias ?? 0,
+        (this.activeHeightmap.heightBias ?? 0) + this.activeHeightmap.heightScale,
+      ],
     });
 
     const mesh = new THREE.Mesh(geometry, material);
@@ -1085,6 +1142,7 @@ export class GroundedWorldLayer {
   }
 
   private removeTileMesh(id: string): void {
+    this.staleTileIds.delete(id);
     const rec = this.tiles.get(id);
     if (!rec) return;
     this.terrainGroup.remove(rec.mesh);
@@ -1168,12 +1226,17 @@ export class GroundedWorldLayer {
     selectedId: string | null,
     poisVisible: boolean,
     pixelScale: number,
+    nowMs: number,
+    viewDir?: Float64Vec3,
   ): void {
     if (!poisVisible || this.catalogPois.length === 0) {
       this.poiSunLight.visible = false;
       for (const rec of this.managedPois.values()) {
         if (rec.holder) rec.holder.visible = false;
+        // Nothing is drawn, so stop downloading; deleting while iterating a Map is safe
+        if (!rec.complete) this.disposeManagedPoi(rec.poiId);
       }
+      this.evictUnusedPoiModules();
       return;
     }
 
@@ -1181,6 +1244,9 @@ export class GroundedWorldLayer {
     const seenIds = this.seenPoiIds;
     seenIds.clear();
     const activePreset = this.getActivePreset();
+    const allowed = this.planPois(cameraOrigin, celestialLayer, selectedKind, selectedId, nowMs, viewDir);
+    let nearTriangles = 0;
+    for (const rec of this.managedPois.values()) nearTriangles += rec.detail?.triangles() ?? 0;
 
     for (const poi of celestialLayer.getAllPois()) {
       const entry = this.getCachedCatalogPoiMatch(poi.data);
@@ -1201,19 +1267,19 @@ export class GroundedWorldLayer {
           isSelected,
           DEFAULT_POI_STREAM_RADIUS_METERS,
           MAX_DETAILED_POI_RENDER_RADIUS_METERS,
-        )
+        ) &&
+        allowed.has(poi.data.id)
       ) {
         if (!rec) {
           rec = this.startLoadingPoi(poi.data.id, entry, activePreset, distMeters);
+          this.rankDownloads(rec, poi.worldPos, cameraOrigin, viewDir);
+          rec.lastWantedMs = nowMs;
         } else if (
           rec.presetId !== activePreset.id &&
           rec.reloadingPresetId !== activePreset.id
         ) {
           this.reloadPoiForPreset(rec, activePreset, distMeters);
         }
-      } else if (rec && distMeters > POI_EVICT_RADIUS_METERS) {
-        this.disposeManagedPoi(poi.data.id);
-        continue;
       }
 
       if (!rec || rec.state !== 'ready' || !rec.holder) continue;
@@ -1243,7 +1309,7 @@ export class GroundedWorldLayer {
         this.activeTerrainAbort &&
         this.activeBodyId === poi.parentBody.data.id &&
         !this.terrainRootTilesReady &&
-        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind)
+        poi.grounded
       ) {
         rec.holder.visible = false;
         continue;
@@ -1254,10 +1320,7 @@ export class GroundedWorldLayer {
 
       // Grounded placement runs in the parent body's spin frame (heightmap, manifest and cache are
       // body-fixed); the result is converted back to world space below.
-      const grounded = Boolean(
-        poi.parentBody &&
-          isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind),
-      );
+      const grounded = Boolean(poi.parentBody && poi.grounded);
       const spinAngle =
         grounded && poi.parentBody ? celestialLayer.getBodySpinAngle(poi.parentBody.data.id) : 0;
       const framePos =
@@ -1298,27 +1361,19 @@ export class GroundedWorldLayer {
           );
           const manifestOrigin = rec.result?.manifest.origin;
           const originAltitude = this.usesManifestAltitude(poi.parentBody.data.id);
-          const groundOffsetMeters =
+          // Seat it on the drawn ground, whatever altitude the universe file gives it: adding the
+          // ground height to that altitude would count the relief twice.
+          const groundRadius =
             originAltitude && manifestOrigin
-              ? Math.hypot(manifestOrigin.x, manifestOrigin.y, manifestOrigin.z) -
-                basePlacement.distanceFromCenterMeters
+              ? Math.hypot(manifestOrigin.x, manifestOrigin.y, manifestOrigin.z)
               : this.activeBodyId === poi.parentBody.data.id && this.activeHeightmap
-                ? sampleModifiedTerrainHeightAtDir(
-                    this.activeHeightmap,
-                    [
-                      basePlacement.radialDir.x,
-                      basePlacement.radialDir.y,
-                      basePlacement.radialDir.z,
-                    ],
-                    poi.parentBody.data.radiusMeters,
-                    this.activeHemi,
-                    this.activeMods,
-                    this.activeSplat,
-                    this.activeRandomOffset,
-                    this.activeEcoTiles,
-                    this.activeEcoParams,
-                  )
-                : 0;
+                ? this.sampleGroundRadius(this.activeHeightmap, [
+                    basePlacement.radialDir.x,
+                    basePlacement.radialDir.y,
+                    basePlacement.radialDir.z,
+                  ])
+                : basePlacement.distanceFromCenterMeters;
+          const groundOffsetMeters = groundRadius - basePlacement.distanceFromCenterMeters;
           const placement =
             groundOffsetMeters !== 0
               ? computeSurfacePlacement(
@@ -1358,11 +1413,9 @@ export class GroundedWorldLayer {
           };
         }
 
-        // Preserve shared rigid parent-frame alignment for multi-module POIs whose
-        // manifest rotationQuat matches the body normal; only shift modules independently
-        // when using a fallback frame or single-module outpost.
-        const preserveRigidFrame =
-          usingManifestFrame && (rec.result?.manifest.modules?.length ?? 0) > 1;
+        // Only a single-module POI is seated by its own bottom. Streamed batches hold every
+        // instance of one model, so shifting them one by one would pull roofs down to the ground.
+        const preserveRigidFrame = (rec.result?.manifest.modules?.length ?? 0) > 1;
         if (
           !preserveRigidFrame &&
           !(rec.result?.manifest.origin && this.usesManifestAltitude(poi.parentBody.data.id)) &&
@@ -1375,7 +1428,6 @@ export class GroundedWorldLayer {
             rec,
             targetPos,
             poi.parentBody.worldPos,
-            poi.parentBody.data.radiusMeters,
           );
           rec.groundedBodyId = this.activeBodyId;
         }
@@ -1405,7 +1457,12 @@ export class GroundedWorldLayer {
       if (rec.detail && rec.result) {
         // The star map camera sits at the origin; the swapper wants it in the POI's metres.
         rec.holder.updateMatrixWorld(true);
-        rec.detail.update(rec.result.group.worldToLocal(this.detailCamScratch.set(0, 0, 0)));
+        rec.detail.update(
+          rec.result.group.worldToLocal(this.detailCamScratch.set(0, 0, 0)),
+          nowMs,
+          // Near models share one budget: what the other POIs already show is taken off
+          NEAR_MAX_TRIANGLES - nearTriangles + rec.detail.triangles(),
+        );
       }
 
       const sx = this.starWorldPos.x - targetPos.x;
@@ -1423,6 +1480,7 @@ export class GroundedWorldLayer {
       }
     }
 
+    this.evictUnusedPoiModules();
     this.poiSunLight.visible = anyReadyVisible;
   }
 
@@ -1435,11 +1493,30 @@ export class GroundedWorldLayer {
     return this.activeBodyId !== bodyId || !this.terrainDataReady || this.activeHasEcoTiles;
   }
 
+  /**
+   * Distance from the body centre to the drawn ground. Uses the terrain pack's radius, like the
+   * tiles do: the universe file's radius differs by up to 800 m on some moons.
+   */
+  private sampleGroundRadius(heightmap: TerrainHeightmapInput, dir: Vec3Tuple): number {
+    const height = sampleModifiedTerrainHeightAtDir(
+      heightmap,
+      dir,
+      this.activeBodyRadiusMeters,
+      this.activeHemi,
+      this.activeMods,
+      this.activeSplat,
+      this.activeRandomOffset,
+      this.activeEcoTiles,
+      this.activeEcoParams,
+    );
+    const frozen = this.activeBodyId === FROZEN_OCEAN_BODY_ID;
+    return this.activeBodyRadiusMeters + (frozen ? Math.max(0, height) : height);
+  }
+
   private groundPoiModulesToTerrain(
     rec: ManagedPoiRecord,
     poiSurfacePos: Float64Vec3,
     bodyWorldPos: Float64Vec3,
-    bodyRadiusMeters: number,
   ): void {
     if (!rec.holder || !rec.result || !this.activeHeightmap) return;
     const rootGroup = rec.result.group;
@@ -1489,26 +1566,73 @@ export class GroundedWorldLayer {
       const py = relOriginY + tmpWorld.y;
       const pz = relOriginZ + tmpWorld.z;
       const dist = Math.hypot(px, py, pz) || 1;
-      const modTerrainH = sampleModifiedTerrainHeightAtDir(
-        this.activeHeightmap,
-        [px / dist, py / dist, pz / dist],
-        bodyRadiusMeters,
-        this.activeHemi,
-        this.activeMods,
-        this.activeSplat,
-        this.activeRandomOffset,
-        this.activeEcoTiles,
-        this.activeEcoParams,
-      );
-      const shift = computeModuleGroundShiftMeters(
-        dist,
-        bodyRadiusMeters,
-        modTerrainH,
-        pivotAboveBottom,
-      );
+      const groundRadius = this.sampleGroundRadius(this.activeHeightmap, [px / dist, py / dist, pz / dist]);
+      const shift = computeModuleGroundShiftMeters(dist, groundRadius, 0, pivotAboveBottom);
       child.position.y = basePos.y + shift;
       child.updateMatrixWorld(true);
     }
+  }
+
+  private rankDownloads(
+    rec: ManagedPoiRecord,
+    worldPos: Float64Vec3,
+    cameraOrigin: Float64Vec3,
+    viewDir?: Float64Vec3,
+  ): void {
+    this.orderScratch.x = worldPos.x - cameraOrigin.x;
+    this.orderScratch.y = worldPos.y - cameraOrigin.y;
+    this.orderScratch.z = worldPos.z - cameraOrigin.z;
+    rec.downloadOrder = poiDownloadOrder(this.orderScratch, viewDir);
+  }
+
+  /**
+   * Applies the caps shared by all POIs: aborts downloads that went out of drawing range, drops
+   * what does not fit, and returns the ids that may be loaded.
+   */
+  private planPois(
+    cameraOrigin: Float64Vec3,
+    celestialLayer: CelestialLayer,
+    selectedKind: 'body' | 'poi' | 'pilot' | null,
+    selectedId: string | null,
+    nowMs: number,
+    viewDir?: Float64Vec3,
+  ): Set<string> {
+    const candidates = this.residency;
+    candidates.length = 0;
+    for (const poi of celestialLayer.getAllPois()) {
+      const id = poi.data.id;
+      const distanceMeters = Math.hypot(
+        poi.worldPos.x - cameraOrigin.x,
+        poi.worldPos.y - cameraOrigin.y,
+        poi.worldPos.z - cameraOrigin.z,
+      );
+      const rec = this.managedPois.get(id);
+      const wanted = distanceMeters <= MAX_DETAILED_POI_RENDER_RADIUS_METERS;
+      if (!wanted && !rec) continue;
+      if (!this.getCachedCatalogPoiMatch(poi.data)) continue;
+      if (rec) {
+        if (!wanted && (!rec.complete || distanceMeters > POI_EVICT_RADIUS_METERS)) {
+          this.disposeManagedPoi(id);
+          continue;
+        }
+        if (wanted) rec.lastWantedMs = nowMs;
+        this.rankDownloads(rec, poi.worldPos, cameraOrigin, viewDir);
+      }
+      candidates.push({
+        id,
+        wanted,
+        selected: selectedKind === 'poi' && selectedId === id,
+        loaded: rec !== undefined,
+        distanceMeters,
+        lastWantedMs: rec?.lastWantedMs ?? nowMs,
+        triangles: Math.max(rec?.triangles ?? 0, this.knownTriangles.get(id) ?? 0),
+      });
+    }
+    const allowed = planPoiResidency(candidates, STARMAP_MAX_TRIANGLES, STARMAP_MAX_POIS);
+    for (const c of candidates) {
+      if (c.loaded && !allowed.has(c.id)) this.disposeManagedPoi(c.id);
+    }
+    return allowed;
   }
 
   private buildPoiLoadOptions(preset: QualityPreset, distMeters: number) {
@@ -1533,6 +1657,10 @@ export class GroundedWorldLayer {
       presetId: preset.id,
       state: 'loading',
       abortController,
+      complete: false,
+      triangles: 0,
+      downloadOrder: 0,
+      lastWantedMs: 0,
       result: null,
       holder: null,
       detail: null,
@@ -1551,6 +1679,7 @@ export class GroundedWorldLayer {
       .fetchJson<unknown>(transitUrl, {
         priority: 'low',
         signal: transitAbort.signal,
+        order: () => rec.downloadOrder,
       })
       .then((raw) => {
         if (transitAbort.signal.aborted || this.managedPois.get(poiId) !== rec) return;
@@ -1574,6 +1703,7 @@ export class GroundedWorldLayer {
         this.buildPoiLoadOptions(preset, distMeters),
         {
           budget: STARMAP_POI_BUDGET,
+          order: () => rec.downloadOrder,
           sink: {
             // The POI shows as soon as its manifest is known; modules are appended as they stream in
             onManifest: (partial) => {
@@ -1594,6 +1724,8 @@ export class GroundedWorldLayer {
               rec.holder = holder;
               rec.detail = this.createDetail(partial);
               rec.state = 'ready';
+              // Its footprint is known now, so the ground under it can be levelled
+              this.needsModRefresh = true;
             },
             onBatch: (batch) => {
               if (
@@ -1604,6 +1736,8 @@ export class GroundedWorldLayer {
                 disposeObjectSubtree(batch);
                 return;
               }
+              rec.triangles += countDrawnTriangles(batch);
+              this.knownTriangles.set(poiId, Math.max(rec.triangles, this.knownTriangles.get(poiId) ?? 0));
               rec.detail?.register(batch);
               rec.result.group.add(batch);
               // New modules need grounding against the terrain too
@@ -1612,13 +1746,23 @@ export class GroundedWorldLayer {
           },
         },
       )
-      .catch(() => {
-        if (this.managedPois.get(poiId) === rec) {
-          rec.state = 'error';
-        }
-      });
+      .then(
+        () => this.finishPoiStream(rec, abortController),
+        () => {
+          if (!rec.holder) rec.state = 'error';
+          this.finishPoiStream(rec, abortController);
+        },
+      );
 
     return rec;
+  }
+
+  private finishPoiStream(rec: ManagedPoiRecord, abortController: AbortController): void {
+    // Dropped, or being reloaded for another preset
+    if (this.managedPois.get(rec.poiId) !== rec || rec.abortController !== abortController) return;
+    rec.complete = true;
+    // The measured footprint of an outpost only settles once all of it has arrived
+    this.needsModRefresh = true;
   }
 
   /** Null without near models, so the frame loop skips the matrix walk for that POI. */
@@ -1637,6 +1781,7 @@ export class GroundedWorldLayer {
     const abortController = new AbortController();
     rec.abortController = abortController;
     rec.reloadingPresetId = preset.id;
+    rec.complete = false;
 
     this.poiLoader
       .loadFromHttp(
@@ -1645,7 +1790,7 @@ export class GroundedWorldLayer {
         rec.catalogEntry.path,
         abortController.signal,
         this.buildPoiLoadOptions(preset, distMeters),
-        { budget: STARMAP_POI_BUDGET },
+        { budget: STARMAP_POI_BUDGET, order: () => rec.downloadOrder },
       )
       .then((loaded) => {
         if (
@@ -1658,6 +1803,8 @@ export class GroundedWorldLayer {
         }
         rec.detail?.reset();
         rec.detail = this.createDetail(loaded);
+        rec.triangles = countDrawnTriangles(loaded.group);
+        this.knownTriangles.set(rec.poiId, rec.triangles);
         for (const batch of [...loaded.group.children] as THREE.Group[]) {
           // Boxes must be in the POI's metres, so register before it goes under the scaled holder.
           rec.detail?.register(batch);
@@ -1685,19 +1832,25 @@ export class GroundedWorldLayer {
         rec.groundedBodyId = null;
         rec.cachedPlacement = null;
         rec.state = 'ready';
-        this.evictUnusedPoiModules();
+        this.finishPoiStream(rec, abortController);
+        this.modulesNeedEviction = true;
       })
       .catch(() => {
         if (
           this.managedPois.get(rec.poiId) === rec &&
           rec.abortController === abortController
         ) {
+          // Keep the old model and do not retry every frame
+          rec.presetId = preset.id;
           rec.reloadingPresetId = null;
+          rec.complete = true;
         }
       });
   }
 
+  /** Frees models no POI uses. Waits while a manifest is on its way: it may need some of them. */
   private evictUnusedPoiModules(): void {
+    if (!this.modulesNeedEviction) return;
     const keepUrls = new Set<string>();
     for (const rec of this.managedPois.values()) {
       if (rec.state === 'loading' || rec.reloadingPresetId !== null) {
@@ -1708,11 +1861,13 @@ export class GroundedWorldLayer {
           keepUrls.add(url);
         }
       }
+      for (const url of rec.detail?.urls() ?? []) keepUrls.add(url);
     }
+    this.modulesNeedEviction = false;
     this.poiLoader.evictUnusedModules(keepUrls);
   }
 
-  private disposeManagedPoi(poiId: string, evictCache = true): void {
+  private disposeManagedPoi(poiId: string): void {
     const rec = this.managedPois.get(poiId);
     if (!rec) return;
     rec.abortController.abort();
@@ -1730,14 +1885,12 @@ export class GroundedWorldLayer {
       rec.transitGroup = null;
     }
     this.managedPois.delete(poiId);
-    if (evictCache) {
-      this.evictUnusedPoiModules();
-    }
+    this.modulesNeedEviction = true;
   }
 
   private clearPois(): void {
     for (const poiId of Array.from(this.managedPois.keys())) {
-      this.disposeManagedPoi(poiId, false);
+      this.disposeManagedPoi(poiId);
     }
     this.poiLoader.clearCache();
     this.poiSunLight.visible = false;

@@ -2,14 +2,17 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
-import { AssetRequestManager, sharedAssetRequestManager } from './AssetRequestManager';
-import { parseShipIndex, shipClassKey, type ShipClassEntry } from './playerMarkers';
+import { type AssetRequestManager, sharedAssetRequestManager } from './AssetRequestManager.ts';
+import { parseShipIndex, shipClassKey, type ShipClassEntry } from './playerMarkers.ts';
 
 export const SHIP_ASSET_BASE = '/map-assets/ships';
 /** Length (units) a reference 30 m ship takes in the marker scene; other classes scale from it. */
 export const SHIP_MARKER_LENGTH = 1.8;
 const SHIP_REFERENCE_LENGTH_M = 30;
 const RIM_ANGLE_DEG = 28;
+/** Models kept on the GPU. Markers ask every frame, so a class unused for a while is off screen. */
+export const MAX_SHIP_MODELS = 32;
+const SHIP_IDLE_MS = 5_000;
 
 export interface ShipClassAsset {
   /** Flat merged mesh: longest axis on +Y (forward), centred on its own bounds. Shared by all markers. */
@@ -19,8 +22,8 @@ export interface ShipClassAsset {
 }
 
 /**
- * Lazily loads ship class models from `/map-assets/ships`. Each class is fetched and parsed at most
- * once; geometry is shared across markers. Missing or broken assets resolve to `null` so callers can
+ * Lazily loads ship class models from `/map-assets/ships`. A class is fetched and parsed once while
+ * it stays among the `MAX_SHIP_MODELS` most recently used; geometry is shared across markers. Missing or broken assets resolve to `null` so callers can
  * fall back to the arrow marker.
  */
 export class ShipModelCache {
@@ -36,6 +39,8 @@ export class ShipModelCache {
     opacity: 0.9,
     depthWrite: false,
   });
+  private readonly lastUsed = new Map<string, number>();
+  private readonly abort = new AbortController();
   private disposed = false;
 
   private readonly baseUrl: string;
@@ -55,8 +60,9 @@ export class ShipModelCache {
   }
 
   /** The asset when loaded, else `null`; starts the load if the class is not yet known. */
-  getOrRequest(shipClass: string): ShipClassAsset | null {
+  getOrRequest(shipClass: string, now = performance.now()): ShipClassAsset | null {
     if (!shipClass) return null;
+    this.lastUsed.set(shipClassKey(shipClass), now);
     const cached = this.peek(shipClass);
     if (cached !== undefined) return cached;
     void this.request(shipClass);
@@ -78,11 +84,27 @@ export class ShipModelCache {
           return null;
         }
         this.ready.set(key, asset);
+        this.evictIdle(key);
         return asset;
       });
       this.pending.set(key, p);
     }
     return p;
+  }
+
+  /** Frees the longest unused models over the limit; models still being drawn are never freed. */
+  private evictIdle(keep: string, now = performance.now()): void {
+    const loaded = [...this.ready].filter(([, asset]) => asset !== null);
+    const idle = loaded
+      .map(([key, asset]) => ({ key, asset, used: this.lastUsed.get(key) ?? 0 }))
+      .filter(({ key, used }) => key !== keep && now - used > SHIP_IDLE_MS)
+      .sort((a, b) => a.used - b.used);
+    for (const { key, asset } of idle.slice(0, Math.max(0, loaded.length - MAX_SHIP_MODELS))) {
+      asset?.geometry.dispose();
+      asset?.edges.dispose();
+      this.ready.delete(key);
+      this.lastUsed.delete(key);
+    }
   }
 
   /** Flat colour material shared by every marker of the same colour. */
@@ -107,6 +129,7 @@ export class ShipModelCache {
 
   dispose(): void {
     this.disposed = true;
+    this.abort.abort();
     for (const asset of this.ready.values()) {
       asset?.geometry.dispose();
       asset?.edges.dispose();
@@ -120,7 +143,7 @@ export class ShipModelCache {
   private getIndex(): Promise<Map<string, ShipClassEntry>> {
     if (!this.index) {
       this.index = this.requests
-        .fetchJson<unknown>(`${this.baseUrl}/index.json`, { priority: 'low' })
+        .fetchJson<unknown>(`${this.baseUrl}/index.json`, { priority: 'low', signal: this.abort.signal })
         .then((raw) => parseShipIndex(raw))
         .catch(() => new Map<string, ShipClassEntry>());
     }
@@ -142,6 +165,7 @@ export class ShipModelCache {
     try {
       const buffer = await this.requests.fetchArrayBuffer(`${this.baseUrl}/${entry.file}`, {
         priority: 'low',
+        signal: this.abort.signal,
       });
       await this.ensureDecoder();
       const gltf = await this.loader.parseAsync(buffer, '');

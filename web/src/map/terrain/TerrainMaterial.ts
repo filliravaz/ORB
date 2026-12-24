@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { nightVisionUniform } from '../shared/nightVision.ts';
+import {
+  HEIGHT_RAMP,
+  SLOPE_RAMP,
+  surveyModeUniform,
+  type RampStop,
+} from '../shared/surveyMode.ts';
 
 export const MAX_TERRAIN_HOLES = 32;
 
@@ -19,6 +25,26 @@ export interface TerrainMaterialUniformPatch {
   humidity?: number;
   useVertexColors?: boolean;
   holes?: ReadonlyArray<readonly [number, number, number, number]>;
+  /** Altitude of `tileOrigin` above the body radius, in metres. */
+  originAltitude?: number;
+  /** Lowest and highest altitude of the body in metres, for the height survey ramp. */
+  heightRange?: readonly [number, number];
+}
+
+const glslFloat = (x: number): string => x.toFixed(5);
+
+/** GLSL function mapping a value to linear RGB through the ramp stops. */
+function glslRamp(name: string, stops: readonly RampStop[]): string {
+  const rgb = (hex: string): string => {
+    const c = new THREE.Color(hex);
+    return `vec3(${glslFloat(c.r)}, ${glslFloat(c.g)}, ${glslFloat(c.b)})`;
+  };
+  const steps = stops.slice(1).map((stop, i) => {
+    const from = glslFloat(stops[i].at);
+    const span = glslFloat(stop.at - stops[i].at);
+    return `    c = mix(c, ${rgb(stop.color)}, clamp((x - (${from})) / ${span}, 0.0, 1.0));`;
+  });
+  return `vec3 ${name}(float x) {\n    vec3 c = ${rgb(stops[0].color)};\n${steps.join('\n')}\n    return c;\n  }`;
 }
 
 const TERRAIN_VERTEX = /* glsl */ `
@@ -36,9 +62,12 @@ const TERRAIN_VERTEX = /* glsl */ `
   uniform float uMorph;
   uniform float uMorphScale;
   uniform vec3 uTileOrigin;
+  uniform float uOriginAltitude;
 
   varying vec3 vWorldNormal;
-  varying vec3 vPlanetPos;
+  varying vec3 vTilePos;
+  varying float vAltitude;
+  varying float vCameraDistM;
   varying vec3 vRadialUp;
   varying vec4 vVertColor;
   varying float vCameraDist;
@@ -67,9 +96,20 @@ const TERRAIN_VERTEX = /* glsl */ `
     vec4 mvPos = modelViewMatrix * vec4(morphedPos, 1.0);
     vCameraDist = length(mvPos.xyz);
     vWorldNormal = normalize(mat3(modelMatrix) * finalNrm);
-    vPlanetPos = uTileOrigin + morphedPos;
+    // Tile meshes are scaled uniformly from metres to scene units.
+    vCameraDistM = vCameraDist / length(modelMatrix[0].xyz);
+    vTilePos = morphedPos;
     // Same space as vWorldNormal: the tile mesh is rotated by the body's spin.
-    vRadialUp = mat3(modelMatrix) * vPlanetPos;
+    vRadialUp = mat3(modelMatrix) * (uTileOrigin + morphedPos);
+
+    // Altitude = |origin + p| - radius. Subtracting two ~1e6 m lengths leaves 0.1 m steps in
+    // float32, so expand it around the origin, whose altitude is computed on the CPU.
+    float originLen = max(length(uTileOrigin), 1.0);
+    vec3 originDir = uTileOrigin / originLen;
+    vAltitude = uOriginAltitude
+      + (2.0 * dot(originDir, morphedPos) + dot(morphedPos, morphedPos) / originLen)
+      / (length(originDir + morphedPos / originLen) + 1.0);
+
     vVertColor = aColor;
 
     gl_Position = projectionMatrix * mvPos;
@@ -96,12 +136,60 @@ const TERRAIN_FRAGMENT = /* glsl */ `
   // Hole loop is always compiled (count 0 = no-op) so every tile shares one program.
   uniform int uHoleCount;
   uniform vec4 uHoles[${MAX_TERRAIN_HOLES}];
+  uniform vec3 uTileOrigin;
+  // 0 natural, 1 slope, 2 contour, 3 height (order of SURVEY_MODES)
+  uniform int uSurveyMode;
+  uniform vec2 uHeightRange;
 
   varying vec3 vWorldNormal;
-  varying vec3 vPlanetPos;
+  varying vec3 vTilePos;
+  varying float vAltitude;
+  varying float vCameraDistM;
   varying vec3 vRadialUp;
   varying vec4 vVertColor;
   varying float vCameraDist;
+
+  ${glslRamp('slopeRamp', SLOPE_RAMP)}
+
+  ${glslRamp('heightRamp', HEIGHT_RAMP)}
+
+  // Line at every multiple of interval, about 2 px wide. grad = altitude change per pixel.
+  float contourLine(float interval, float grad) {
+    float offset = abs(fract(vAltitude / interval - 0.5) - 0.5) * interval;
+    float line = 1.0 - smoothstep(0.6, 1.4, offset / grad);
+    // Lines closer than a few pixels would merge into a solid fill
+    return line * smoothstep(2.0, 5.0, interval / grad);
+  }
+
+  vec3 surveyColor(vec3 n, vec3 radialUp) {
+    // Fixed light instead of the sun, so the night side can be surveyed too
+    vec3 light = normalize(radialUp + vec3(0.5, 0.35, 0.2));
+    float shade = 0.55 + 0.45 * clamp(dot(n, light), 0.0, 1.0);
+
+    if (uSurveyMode == 1) {
+      return slopeRamp(degrees(acos(clamp(dot(n, radialUp), -1.0, 1.0)))) * shade;
+    }
+
+    // Each side of the datum has its own scale, so 0 is always the body radius
+    float h = vAltitude < 0.0
+      ? vAltitude / max(-uHeightRange.x, 500.0)
+      : vAltitude / max(uHeightRange.y, 500.0);
+    if (uSurveyMode == 3) return heightRamp(h) * shade;
+
+    float grad = max(fwidth(vAltitude), 1e-5);
+    float metersPerPixel = max(length(dFdx(vTilePos)), length(dFdy(vTilePos)));
+    // Level ground lying exactly on a contour would be filled by its line
+    float sloped = smoothstep(0.002, 0.006, grad / max(metersPerPixel, 1e-6));
+    // Intervals 10, 50, 250 and 1250 m; the finer one fades out as the camera moves away
+    float lod = clamp(log(max(vCameraDistM, 1.0) / 1000.0) / log(5.0), 0.0, 2.0);
+    float interval = 10.0 * pow(5.0, floor(lod));
+    float line = max(
+      contourLine(interval, grad) * (1.0 - fract(lod)),
+      contourLine(interval * 5.0, grad)
+    );
+    vec3 base = mix(vec3(0.030, 0.036, 0.046), vec3(0.110, 0.120, 0.135), clamp(0.5 + 0.5 * h, 0.0, 1.0));
+    return mix(base * shade, vec3(0.85, 0.62, 0.22), line * sloped * 0.85);
+  }
 
   void main() {
     #include <clipping_planes_fragment>
@@ -109,7 +197,7 @@ const TERRAIN_FRAGMENT = /* glsl */ `
     for (int i = 0; i < ${MAX_TERRAIN_HOLES}; i++) {
       if (i >= uHoleCount) break;
       vec4 hole = uHoles[i];
-      if (hole.w > 0.0 && distance(vPlanetPos, hole.xyz) < hole.w) {
+      if (hole.w > 0.0 && distance(uTileOrigin + vTilePos, hole.xyz) < hole.w) {
         discard;
       }
     }
@@ -144,6 +232,7 @@ const TERRAIN_FRAGMENT = /* glsl */ `
     // Night vision needs a floor: dark rock lit by a factor alone still reads as black.
     vec3 nvLit = (albedo * 0.6 + vec3(0.07, 0.09, 0.09)) * (1.0 - 0.6 * smoothstep(0.0, 0.3, slope));
     lit = mix(lit, max(lit, nvLit), uNightVision);
+    if (uSurveyMode != 0) lit = surveyColor(n, radialUp);
 
     gl_FragColor = vec4(lit, 1.0);
     #include <colorspace_fragment>
@@ -172,6 +261,9 @@ export function createTerrainMaterial(
       uTileOrigin: { value: new THREE.Vector3(0, 0, 0) },
       uSunDir: { value: new THREE.Vector3(1, 0, 0) },
       uNightVision: nightVisionUniform,
+      uSurveyMode: surveyModeUniform,
+      uOriginAltitude: { value: 0 },
+      uHeightRange: { value: new THREE.Vector2(-1000, 4000) },
       uNearColor: { value: new THREE.Color('#64748b') },
       uMidColor: { value: new THREE.Color('#475569') },
       uFarColor: { value: new THREE.Color('#334155') },
@@ -244,6 +336,12 @@ export function updateTerrainMaterialUniforms(
   }
   if (patch.farDist !== undefined) {
     u.uFarDist.value = patch.farDist;
+  }
+  if (patch.originAltitude !== undefined) {
+    u.uOriginAltitude.value = patch.originAltitude;
+  }
+  if (patch.heightRange) {
+    (u.uHeightRange.value as THREE.Vector2).set(patch.heightRange[0], patch.heightRange[1]);
   }
   if (patch.humidity !== undefined) {
     u.uHumidity.value = patch.humidity;

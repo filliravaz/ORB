@@ -49,6 +49,7 @@ import type { TacticalLook } from '../../map/detailed/TacticalMaterials';
 import { useFleetStore } from '../../store/fleetStore';
 import { useViewStore } from '../../store/viewStore';
 import { NightVisionButton } from '../NightVisionButton';
+import { SurveyModeControl } from './SurveyModeControl';
 import type {
   CatalogPoiEntry,
   MapAssetCatalog,
@@ -716,6 +717,7 @@ export function DetailedView() {
           </button>
 
           <NightVisionButton />
+          <SurveyModeControl disabled={!rendererSettings.groundVisible} />
 
           {/* LIFT / ZONE OVERLAY TOGGLES (hidden when the POI has none) */}
           {OVERLAY_KINDS.some((kind) => overlay.counts[kind] > 0) && (
