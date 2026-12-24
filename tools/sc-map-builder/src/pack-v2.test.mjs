@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildPack, upgradePack, validatePack } from './build-pack.mjs';
-import { validatePoiIndex } from './schemas.mjs';
+import { validateCatalog, validatePoiIndex } from './schemas.mjs';
 
 const at = (x) => ({ x, y: 0, z: 0 });
 const v1System = () => ({
@@ -64,6 +64,25 @@ test('buildPack writes a v2 catalog, a compact index and the coverage report', (
     assert.deepEqual(coverage.unclassified, ['alpha1-mystery']);
     assert.equal(coverage.without3d, 3);
     assert.deepEqual((await validatePack(out)).errors, []);
+  }));
+
+test('buildPack copies the parent body of a place to the catalog', () =>
+  withTempDir(async (dir) => {
+    const staging = path.join(dir, 'staging');
+    const manifest = (id) => ({
+      id, name: 'Race course 2', systemId: 'alpha', origin: at(0), boundingRadiusMeters: 10, modules: [],
+    });
+    await writeJson(path.join(staging, 'pois', 'ground', 'manifest.json'), { ...manifest('ground'), parentBodyId: 'alpha1' });
+    await writeJson(path.join(staging, 'pois', 'space', 'manifest.json'), manifest('space'));
+    const out = path.join(dir, 'out');
+    await buildPack({ inputDir: staging, outputDir: out, tiers: 'pois' });
+
+    const catalog = await readJson(path.join(out, 'catalog.json'));
+    const byId = Object.fromEntries(catalog.pois.map((p) => [p.id, p]));
+    assert.equal(byId.ground.parentBodyId, 'alpha1');
+    assert.equal('parentBodyId' in byId.space, false);
+    byId.ground.parentBodyId = '';
+    assert.match(validateCatalog(catalog).errors.join(), /parentBodyId: expected non-empty string/);
   }));
 
 test('POIs without coordinates are reported before the build stops', () =>
@@ -137,3 +156,44 @@ test('validatePoiIndex checks column lengths and values', () => {
   assert.equal(validatePoiIndex({ ...index, name: [] }).valid, false);
   assert.equal(validatePoiIndex({ ...index, quantumTarget: [true] }).valid, false);
 });
+
+test('rebuilding one system keeps the other systems of the pack', () =>
+  withTempDir(async (dir) => {
+    const out = path.join(dir, 'out');
+    const first = path.join(dir, 'first');
+    await writeJson(path.join(first, 'universe', 'alpha.json'), v1System());
+    await writeJson(path.join(first, 'universe', 'beta.json'), { ...v1System(), id: 'beta', name: 'Beta', pois: [] });
+    await buildPack({ inputDir: first, outputDir: out, tiers: 'universe' });
+
+    const second = path.join(dir, 'second');
+    await writeJson(path.join(second, 'universe', 'alpha.json'), { ...v1System(), name: 'Alpha rebuilt' });
+    const { catalog } = await buildPack({ inputDir: second, outputDir: out, tiers: 'universe' });
+
+    assert.deepEqual(catalog.systems.map((s) => s.name).sort(), ['Alpha rebuilt', 'Beta']);
+    assert.deepEqual((await validatePack(out)).errors, []);
+  }));
+
+test('building into an existing pack keeps what the run does not rebuild', () =>
+  withTempDir(async (dir) => {
+    const out = path.join(dir, 'out');
+    const manifest = (id, name = id) => ({
+      id, name, systemId: 'alpha', origin: at(0), boundingRadiusMeters: 10, modules: [],
+    });
+    const first = path.join(dir, 'first');
+    await writeJson(path.join(first, 'universe', 'alpha.json'), v1System());
+    await writeJson(path.join(first, 'pois', 'a', 'manifest.json'), manifest('alpha1-emshelter-one'));
+    await buildPack({ inputDir: first, outputDir: out, tiers: 'universe,pois' });
+
+    const second = path.join(dir, 'second');
+    await writeJson(path.join(second, 'pois', 'b', 'manifest.json'), manifest('alpha1-mystery'));
+    const { catalog } = await buildPack({ inputDir: second, outputDir: out, tiers: 'pois' });
+
+    assert.deepEqual(catalog.pois.map((p) => p.id).sort(), ['alpha1-emshelter-one', 'alpha1-mystery']);
+    assert.deepEqual(catalog.tiers, ['universe', 'pois']);
+    const { pois } = await readJson(path.join(out, 'universe', 'alpha.json'));
+    assert.deepEqual(pois.map((p) => Boolean(p.manifestPath)), [true, false, true]);
+    assert.deepEqual((await validatePack(out)).errors, []);
+
+    await fs.writeFile(path.join(out, 'catalog.json'), '{');
+    await assert.rejects(buildPack({ inputDir: second, outputDir: out, tiers: 'pois' }), /Repair or delete it/);
+  }));

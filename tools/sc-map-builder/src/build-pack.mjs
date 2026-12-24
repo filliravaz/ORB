@@ -343,6 +343,21 @@ async function copyHashedTerrainFile(absSrc, outputRoot, cache) {
   return outRel;
 }
 
+/** Catalog of the pack that is already in the output folder, or null. */
+async function readPreviousCatalog(outputRoot) {
+  const file = path.join(outputRoot, 'catalog.json');
+  if (!(await exists(file))) return null;
+  // Building on without it would drop everything this run does not rebuild.
+  const catalog = await readJsonFile(file).catch((err) => {
+    throw new Error(`Cannot read the existing pack ${file}: ${err.message}. Repair or delete it first.`);
+  });
+  const check = validateCatalog(catalog);
+  if (!check.valid) {
+    throw new Error(`The existing pack ${file} is invalid. Repair or delete it first:\n  - ${check.errors.join('\n  - ')}`);
+  }
+  return catalog;
+}
+
 /**
  * Builds a self-hosted `map-assets/` pack from a local operator staging folder.
  */
@@ -376,6 +391,7 @@ export async function buildPack({
   }
 
   await fs.mkdir(outputRoot, { recursive: true });
+  const previous = await readPreviousCatalog(outputRoot);
 
   const warnings = new Set();
   const warn = (msg) => {
@@ -418,8 +434,8 @@ export async function buildPack({
       const ext = path.extname(filePath).toLowerCase();
       const rel = toPosix(path.relative(planetsDir, filePath));
 
-      // Color-grading LUTs under planets/cc/ are copied verbatim below (never resized).
-      if (rel.startsWith('cc/')) continue;
+      // LUTs in cc/ are copied verbatim below; raw/ and atmo-raw/ hold what extract-starbreaker found.
+      if (/^(cc|raw|atmo-raw)\//.test(rel)) continue;
 
       if (ext === '.dds') {
         warn(
@@ -810,8 +826,11 @@ export async function buildPack({
         id: manifest.id,
         name: manifest.name,
         systemId: manifest.systemId,
+        ...(manifest.parentBodyId ? { parentBodyId: manifest.parentBodyId } : {}),
         path: outManifestRel,
         hasDetailedModel: manifest.modules.length > 0,
+        // How far to stand back before the model has loaded.
+        ...(manifest.viewRadiusMeters > 0 ? { viewRadiusMeters: manifest.viewRadiusMeters } : {}),
       });
       stats.pois += 1;
     }
@@ -820,23 +839,39 @@ export async function buildPack({
     // models get some that nothing points at.
     await optimized?.settle(referenced);
 
-    if (poiEntries.length > 0) {
-      producedTiers.push('pois');
-    }
   }
+
+  // POIs of the existing pack that this run did not build again stay in it.
+  for (const entry of previous?.pois ?? []) {
+    if (detailedPoiManifestById.has(entry.id) || !(await exists(path.join(outputRoot, entry.path)))) continue;
+    detailedPoiManifestById.set(entry.id, entry.path);
+    poiEntries.push(entry);
+  }
+  if (poiEntries.length > 0) producedTiers.push('pois');
 
   // --- Tier: universe (system hierarchy JSONs) ---
   const systemEntries = [];
   let poiIndexPath;
+  const systems = [];
   if (enabledTiers.has('universe')) {
     const universeDir = path.join(inputRoot, 'universe');
-    const systems = [];
     for (const sysFile of await walkFiles(universeDir)) {
       const rel = toPosix(path.relative(universeDir, sysFile));
       // extract-starbreaker leaves the game's own records in universe/raw-dcb/.
       if (path.extname(rel).toLowerCase() !== '.json' || rel.startsWith('raw-')) continue;
       systems.push({ rel, sysData: await readJsonFile(sysFile) });
     }
+  }
+  // Systems of the existing pack that this run did not build stay in it, with links to new POIs updated.
+  const builtSystems = new Set(systems.map(({ sysData }) => sysData.id));
+  for (const { id, path: rel } of previous?.systems ?? []) {
+    if (builtSystems.has(id)) continue;
+    systems.push({
+      rel: rel.replace(/^universe\//, ''),
+      sysData: await readJsonFile(path.join(outputRoot, rel)),
+    });
+  }
+  if (enabledTiers.has('universe') || systems.length > 0) {
     const allSystems = systems.map(({ sysData }) => sysData);
     const systemIds = allSystems.map((s) => s.id);
     for (const sysData of allSystems) {
@@ -897,7 +932,7 @@ export async function buildPack({
   }
 
   const orderedTiers = ['universe', 'planets', 'terrain', 'pois'].filter((t) =>
-    producedTiers.includes(t),
+    producedTiers.includes(t) || previous?.tiers?.includes(t),
   );
 
   const catalog = {

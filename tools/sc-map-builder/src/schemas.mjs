@@ -290,6 +290,9 @@ export function validateCatalog(data) {
       if (!isNonEmptyString(poi.systemId)) {
         errors.push(`${p}.systemId: expected non-empty string`);
       }
+      if (poi.parentBodyId !== undefined && !isNonEmptyString(poi.parentBodyId)) {
+        errors.push(`${p}.parentBodyId: expected non-empty string`);
+      }
       if (!isSafeRelativePath(poi.path)) {
         errors.push(`${p}.path: expected safe relative POSIX path`);
       }
@@ -298,6 +301,9 @@ export function validateCatalog(data) {
       }
       if (poi.hasDetailedModel !== undefined && typeof poi.hasDetailedModel !== 'boolean') {
         errors.push(`${p}.hasDetailedModel: expected boolean`);
+      }
+      if (poi.viewRadiusMeters !== undefined && !(Number.isFinite(poi.viewRadiusMeters) && poi.viewRadiusMeters > 0)) {
+        errors.push(`${p}.viewRadiusMeters: expected positive number`);
       }
     });
   }
