@@ -231,28 +231,6 @@ async function encodeGlbDocument(document, { simplifyRatio = null } = {}) {
   return document;
 }
 
-/**
- * Runs the optimization pipeline on an in-memory glTF-Transform `Document`.
- */
-export async function optimizeGlbDocument(
-  document,
-  {
-    textures = 'none',
-    sharp = null,
-    onWarning = null,
-    stripProxies = true,
-    simplifyRatio = null,
-  } = {},
-) {
-  await prepareGlbDocument(document, {
-    textures,
-    sharp,
-    onWarning,
-    stripProxies,
-  });
-  return encodeGlbDocument(document, { simplifyRatio });
-}
-
 async function writeHashedModule(io, document, outputDir) {
   const glbBytes = await io.writeBinary(document);
   const hash = computeShortHash(glbBytes);

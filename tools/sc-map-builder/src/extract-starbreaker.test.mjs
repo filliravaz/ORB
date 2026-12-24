@@ -112,13 +112,13 @@ describe('extract-starbreaker buildExtractionPlan', () => {
       ],
       {},
     );
-    const plan = buildExtractionPlan(opts, { glbFiles: ['C:\\orb staging\\raw-modules\\hab.glb'] });
+    const plan = buildExtractionPlan(opts);
     const texStep = plan.find((p) => p.step === 'textures');
     assert.ok(texStep);
     assert.equal(texStep.args[0], EMBED_TEXTURES_SCRIPT);
     assert.ok(texStep.args.includes('--normals'));
     assert.ok(texStep.args.includes('1024'));
-    assert.ok(texStep.args.includes('C:\\orb staging\\raw-modules\\hab.glb'));
+    assert.ok(texStep.args.at(-1).endsWith('raw-modules'));
 
     const buildSteps = plan.filter((p) => p.step === 'build');
     assert.equal(buildSteps.length, 2);

@@ -18,13 +18,14 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { compactPrimitive, dedup, flatten, join, prune, weld } from '@gltf-transform/functions';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { expandContainerTree } from './container-tree.mjs';
+import { embedTexturesInGlbs } from './embed-textures.mjs';
 import { parseCityChildRefs } from './export-city.mjs';
 import { assertNotGameData } from './export-overlays.mjs';
 import { loadOptionalSharp } from './optimize-glb.mjs';
@@ -225,6 +226,12 @@ export async function thinDocument(doc, minSizeMeters, errorMeters = 0.3, cellMe
   return doc;
 }
 
+/** Staged modules that a partial (--only) run did not replace. */
+export function keptModules(staged, exported) {
+  const ids = new Set(exported.map((m) => m.id));
+  return staged.filter((m) => !ids.has(m.id));
+}
+
 async function main() {
   const { values: o } = parseArgs({
     options: {
@@ -303,12 +310,10 @@ async function main() {
   await Promise.all([worker(), worker(), worker()]);
 
   const files = [...exported.values()].map((f) => path.join(o.staging, 'raw-modules', f));
-  const embed = path.join(path.dirname(fileURLToPath(import.meta.url)), 'embed-textures.mjs');
-  await run(
-    process.execPath,
-    [embed, '--p4k', o.p4k, '--starbreaker', o.starbreaker, '--max-res', '256', '--in-place', ...files],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
+  if (files.length === 0) throw new Error('Nothing was exported; the staged manifest is unchanged.');
+  await embedTexturesInGlbs({
+    inputs: files, inPlace: true, maxRes: 256, p4kPath: o.p4k, starbreakerPath: o.starbreaker,
+  });
 
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
   for (const file of files) {
@@ -330,7 +335,16 @@ async function main() {
   const modules = manifest.modules
     .filter((m) => drawn.has(m.assetPath))
     .map(({ lodPaths: _old, socpak: _socpak, ...m }) => ({ ...m, assetPath: exported.get(m.assetPath) }));
-  await fs.writeFile(path.join(poiDir, 'manifest.json'), `${JSON.stringify({ ...manifest, modules }, null, 2)}\n`);
+  const outFile = path.join(poiDir, 'manifest.json');
+  if (o.only) {
+    // The modules this run did not export stay as they are staged.
+    const staged = await fs.readFile(outFile, 'utf8').then(JSON.parse, (err) => {
+      if (err.code === 'ENOENT') return { modules: [] };
+      throw err;
+    });
+    modules.unshift(...keptModules(staged.modules, modules));
+  }
+  await fs.writeFile(outFile, `${JSON.stringify({ ...manifest, modules }, null, 2)}\n`);
   console.log(`[done] ${files.length} containers for ${modules.length} placements -> ${o.staging}`);
 }
 
