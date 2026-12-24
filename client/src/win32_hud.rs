@@ -44,8 +44,14 @@ mod imp {
     use crate::config::ClientConfig;
     use crate::hotkeys::HotkeyHandle;
     use crate::i18n::{self, t, t_fmt};
-    use crate::proto::orb::relay::v1::{AlertKind, ClientPacket, FleetComms, client_packet};
-    use crate::state::{LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms};
+    use crate::proto::orb::relay::v1::{
+        AlertKind, ClientPacket, FleetComms, ProfileDecision, client_packet,
+    };
+    use crate::settings_link::{OverlayEnd, UiCommand};
+    use crate::state::{
+        LinkStatus, SharedHudState, SharedTelemetryProfile, decide_profile, now_ms,
+        set_local_blacklist,
+    };
     use crate::store::Store;
     use crate::store::db::{SECRET_RELAY_TOKEN, SECRET_SC_PASSPHRASE};
     use crate::store::settings::{self, OVERLAY_OPACITY_MIN, OverlayGroup};
@@ -107,6 +113,7 @@ mod imp {
         chat_draft: String,
         chat_focused: bool,
         settings_child: Option<std::process::Child>,
+        settings_link: Option<OverlayEnd>,
         icon_rgba: Option<(u32, u32, Vec<u8>)>,
         font_ui: HFONT,
         font_ui_sm: HFONT,
@@ -178,8 +185,7 @@ mod imp {
             }
         }
         if let Ok(t) = settings::get_telemetry(&g) {
-            let mut p = st.profile.write().unwrap();
-            crate::apply_telemetry_blacklist(&mut p, &t.disabled_fields, &t.disabled_categories);
+            set_local_blacklist(&st.hud_state, &st.profile, t.disabled_fields, t.disabled_categories);
         }
         if let Ok(opt) = g.secret_get(SECRET_RELAY_TOKEN) {
             let token = opt
@@ -255,10 +261,49 @@ mod imp {
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("--settings");
-            if let Ok(child) = cmd.spawn() {
+            cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            if let Ok(mut child) = cmd.spawn() {
+                st.settings_link = OverlayEnd::new(&mut child);
                 st.settings_child = Some(child);
             }
         }
+    }
+
+    /// Runs what the settings window asked for and shows it the current state.
+    fn sync_settings_window(st: &mut DaemonState) {
+        let Some(link) = st.settings_link.as_mut() else { return };
+        while let Some(cmd) = link.next_command() {
+            match cmd {
+                UiCommand::Overlay { visible, interactive } => {
+                    let mut g = st.hud_state.lock().unwrap();
+                    g.visible = visible;
+                    g.interactive = interactive;
+                    if !interactive {
+                        st.chat_focused = false;
+                    }
+                }
+                UiCommand::DecideProfile { revision, approved } => {
+                    // A newer profile may have arrived while the pilot was still reading this one.
+                    let still_pending = st
+                        .hud_state
+                        .lock()
+                        .unwrap()
+                        .pending_profile
+                        .as_ref()
+                        .is_some_and(|p| p.revision == revision);
+                    if still_pending && decide_profile(&st.hud_state, &st.profile, approved).is_some() {
+                        let _ = st.relay_tx.try_send(ClientPacket {
+                            timestamp_ms: now_ms(),
+                            payload: Some(client_packet::Payload::Decision(ProfileDecision {
+                                revision,
+                                approved,
+                            })),
+                        });
+                    }
+                }
+            }
+        }
+        link.publish(&st.hud_state);
     }
 
     fn apply_click_through(hwnd: HWND, click_through: bool) {
@@ -330,7 +375,11 @@ mod imp {
                 g.online_pilots,
                 g.telemetry.clone(),
                 g.alerts.iter().take(if st.overlay.compact { 2 } else { 4 }).cloned().collect::<Vec<_>>(),
-                g.last_notice.clone(),
+                // The settings window is where a pushed profile is approved, so point there.
+                g.pending_profile
+                    .as_ref()
+                    .map(|p| t_fmt("consent.title", &[&p.revision.to_string()]))
+                    .or_else(|| g.last_notice.clone()),
             )
         };
 
@@ -895,6 +944,7 @@ mod imp {
                 if let Some(child) = st.settings_child.as_mut() {
                     if let Ok(Some(status)) = child.try_wait() {
                         st.settings_child = None;
+                        st.settings_link = None;
                         if status.code() == Some(EXIT_QUIT_ALL) {
                             unsafe {
                                 remove_tray_icon(hwnd);
@@ -915,6 +965,7 @@ mod imp {
                 if st.open_settings_flag.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     spawn_settings_window(st);
                 }
+                sync_settings_window(st);
                 unsafe { render_overlay(st) };
                 0
             }
@@ -1263,6 +1314,7 @@ mod imp {
                 chat_draft: String::new(),
                 chat_focused: false,
                 settings_child: None,
+                settings_link: None,
                 icon_rgba,
                 font_ui: make_font("Segoe UI", sf(13), FW_NORMAL as i32),
                 font_ui_sm: make_font("Segoe UI", sf(11), FW_NORMAL as i32),

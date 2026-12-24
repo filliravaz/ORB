@@ -300,7 +300,7 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     .size(13.0)
                     .color(TXT),
             );
-            let active = app.profile.read().unwrap().clone();
+            let active = app.hud_state.lock().unwrap().server_profile.clone();
             let diff = crate::state::profile_diff(&active, &pending);
             if !diff.is_empty() {
                 ui.add_space(2.0);

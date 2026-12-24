@@ -5,6 +5,8 @@ mod hotkeys;
 mod i18n;
 mod proto;
 mod relay_client;
+#[cfg(windows)]
+mod settings_link;
 mod fetcher;
 mod state;
 mod store;
@@ -25,7 +27,7 @@ use crate::hotkeys::HotkeyAction;
 use crate::proto::orb::relay::v1::{
     AlertKind, ClientPacket, FleetComms, TelemetryProfile, client_packet,
 };
-use crate::state::{AlertItem, AppSurface, HudState, SharedHudState, SharedTelemetryProfile, now_ms};
+use crate::state::{AlertItem, HudState, LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms};
 use crate::store::Store;
 use crate::throttler::TelemetryThrottler;
 use crate::tray::TrayCommands;
@@ -68,22 +70,21 @@ fn main() -> eframe::Result<()> {
     // Live telemetry profile seeded with local defaults + bootstrap callsign.
     let mut prof = TelemetryProfile::client_default();
     prof.callsign = config.callsign.clone();
-    // Apply persisted local blacklist overrides right away so the throttler
-    // reflects the user's saved Settings choices immediately on launch.
-    if let Ok(t) = store::settings::get_telemetry(&store.lock().unwrap()) {
-        apply_telemetry_blacklist(&mut prof, &t.disabled_fields, &t.disabled_categories);
-    }
-    let profile: SharedTelemetryProfile = Arc::new(RwLock::new(prof));
+    let profile: SharedTelemetryProfile = Arc::new(RwLock::new(prof.clone()));
 
     // Start with both surfaces in a known visible state: Control Center opens
     // normally on launch; the HUD overlay is mounted as its own independent
     // viewport and starts visible (locked/click-through).
     let hud_state: SharedHudState = Arc::new(Mutex::new(HudState {
-        surface: AppSurface::ClientUi,
         visible: true,
         interactive: false,
+        server_profile: prof,
         ..Default::default()
     }));
+    // Apply persisted local blacklist overrides right away so the throttler
+    // reflects the user's saved Settings choices immediately on launch.
+    let saved = store::settings::get_telemetry(&store.lock().unwrap()).unwrap_or_default();
+    state::set_local_blacklist(&hud_state, &profile, saved.disabled_fields, saved.disabled_categories);
 
     let tray_commands = Arc::new(TrayCommands::default());
 
@@ -124,6 +125,7 @@ fn main() -> eframe::Result<()> {
         rt.spawn(relay_client::run_relay_loop(
             config.clone(),
             Arc::clone(&hud_state),
+            Arc::clone(&profile),
             relay_rx,
             egui_ctx_rx.clone(),
             relay_token_rx,
@@ -160,7 +162,7 @@ fn main() -> eframe::Result<()> {
     // relay stream, and global hotkeys.
     #[cfg(windows)]
     let hotkey_handle = {
-        let _ = (relay_rx, passphrase_rx, relay_token_rx, hotkey_tx, &mut hotkey_rx);
+        let _ = (passphrase_rx, relay_token_rx, hotkey_tx, &mut hotkey_rx);
         hotkeys::HotkeyHandle::noop()
     };
 
@@ -186,6 +188,7 @@ fn main() -> eframe::Result<()> {
         rt.spawn(relay_client::run_relay_loop(
             config.clone(),
             Arc::clone(&hud_state),
+            Arc::clone(&profile),
             relay_rx,
             egui_ctx_rx.clone(),
             relay_token_rx,
@@ -242,7 +245,10 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(theme::visuals());
             theme::apply_style(&cc.egui_ctx);
-            Ok(Box::new(OrbHudApp::new(
+            #[cfg(windows)]
+            let link = settings_link::WindowEnd::new(cc.egui_ctx.clone(), relay_rx);
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut app = OrbHudApp::new(
                 config,
                 hud_state,
                 profile,
@@ -254,32 +260,14 @@ fn main() -> eframe::Result<()> {
                 hotkey_handle,
                 tray_commands,
                 debug_mode,
-            )))
+            );
+            #[cfg(windows)]
+            {
+                app.overlay_link = Some(link);
+            }
+            Ok(Box::new(app))
         }),
     )
-}
-
-pub(crate) fn apply_telemetry_blacklist(
-    prof: &mut TelemetryProfile,
-    disabled_fields: &[String],
-    disabled_categories: &[String],
-) {
-    prof.disabled_fields = disabled_fields.to_vec();
-    prof.disabled_categories.clear();
-    for c in disabled_categories {
-        let cat = match c.as_str() {
-            "position" => Some(crate::proto::orb::relay::v1::TelemetryCategory::Position as i32),
-            "status" => Some(crate::proto::orb::relay::v1::TelemetryCategory::Status as i32),
-            "events" => Some(crate::proto::orb::relay::v1::TelemetryCategory::Events as i32),
-            "comms" => Some(crate::proto::orb::relay::v1::TelemetryCategory::Comms as i32),
-            _ => None,
-        };
-        if let Some(id) = cat
-            && !prof.disabled_categories.contains(&id)
-        {
-            prof.disabled_categories.push(id);
-        }
-    }
 }
 
 fn spawn_hotkey_handler(
@@ -310,20 +298,26 @@ fn spawn_hotkey_handler(
                     open_settings_flag.store(true, Ordering::Relaxed);
                 }
                 HotkeyAction::CallForHelp => {
+                    let (callsign, comms_disabled) = {
+                        let p = profile.read().unwrap();
+                        (p.callsign.clone(), p.is_comms_disabled())
+                    };
                     let ship = {
                         let mut guard = hud_state.lock().unwrap();
-                        let ship = guard.telemetry.ship_name.clone();
-                        guard.push_alert(AlertItem {
-                            alert_id: format!("local-{ts}"),
-                            sender: profile.read().unwrap().callsign.clone(),
-                            kind: AlertKind::Help,
-                            message: i18n::t("common.comms_help").to_string(),
-                            acked_by: Vec::new(),
-                            received_at: std::time::Instant::now(),
-                        });
-                        ship
+                        // Online, the server sends the alert back to everyone, us included.
+                        if comms_disabled || guard.relay_status != LinkStatus::Connected {
+                            guard.push_alert(AlertItem {
+                                alert_id: format!("local-{ts}"),
+                                sender: callsign,
+                                kind: AlertKind::Help,
+                                message: i18n::t("common.comms_help").to_string(),
+                                acked_by: Vec::new(),
+                                received_at: std::time::Instant::now(),
+                            });
+                        }
+                        guard.telemetry.ship_name.clone()
                     };
-                    if !profile.read().unwrap().is_comms_disabled() {
+                    if !comms_disabled {
                         let _ = relay_tx.try_send(ClientPacket {
                             timestamp_ms: ts,
                             payload: Some(client_packet::Payload::Comms(FleetComms {

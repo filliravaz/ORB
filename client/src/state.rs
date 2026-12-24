@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::proto::orb::relay::v1::{AlertKind, FleetAlert, TelemetryCategory, TelemetryProfile};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkStatus {
     Disconnected,
     Connecting,
@@ -61,16 +61,6 @@ impl From<FleetAlert> for AlertItem {
     }
 }
 
-/// Which UI surface the single window is currently rendering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AppSurface {
-    /// The transparent, click-through in-game HUD overlay.
-    #[default]
-    Overlay,
-    /// The decorated settings / client window.
-    ClientUi,
-}
-
 pub struct HudState {
     pub sc_status: LinkStatus,
     pub sc_auth_error: Option<String>,
@@ -78,8 +68,6 @@ pub struct HudState {
     pub online_pilots: u32,
     pub interactive: bool,
     pub visible: bool,
-    #[allow(dead_code)]
-    pub surface: AppSurface,
     pub telemetry: TelemetryView,
     pub alerts: VecDeque<AlertItem>,
     pub last_notice: Option<String>,
@@ -89,6 +77,11 @@ pub struct HudState {
     /// decision. Single slot — a strictly newer revision replaces it; the
     /// active profile only swaps when the pilot approves.
     pub pending_profile: Option<TelemetryProfile>,
+    /// The server profile in force, without the pilot's own switches.
+    pub server_profile: TelemetryProfile,
+    /// Fields and categories the pilot switched off. No server profile can switch them back on.
+    pub local_disabled_fields: Vec<String>,
+    pub local_disabled_categories: Vec<String>,
 }
 
 impl Default for HudState {
@@ -100,13 +93,15 @@ impl Default for HudState {
             online_pilots: 0,
             interactive: false,
             visible: true,
-            surface: AppSurface::default(),
             telemetry: TelemetryView::default(),
             alerts: VecDeque::with_capacity(32),
             last_notice: None,
             draft_message: String::new(),
             sc_passphrase_draft: String::new(),
             pending_profile: None,
+            server_profile: TelemetryProfile::client_default(),
+            local_disabled_fields: Vec::new(),
+            local_disabled_categories: Vec::new(),
         }
     }
 }
@@ -139,7 +134,65 @@ impl TelemetryProfile {
     }
 }
 
+/// Applies the pilot's own switches on top of the server profile.
+pub fn set_local_blacklist(
+    hud_state: &SharedHudState,
+    profile: &SharedTelemetryProfile,
+    fields: Vec<String>,
+    categories: Vec<String>,
+) {
+    let effective = {
+        let mut g = hud_state.lock().unwrap();
+        g.local_disabled_fields = fields;
+        g.local_disabled_categories = categories;
+        g.effective_profile()
+    };
+    *profile.write().unwrap() = effective;
+}
+
+/// Settles the pending profile. Returns its revision, or `None` when nothing is pending.
+pub fn decide_profile(
+    hud_state: &SharedHudState,
+    profile: &SharedTelemetryProfile,
+    approved: bool,
+) -> Option<u64> {
+    let (revision, effective) = {
+        let mut g = hud_state.lock().unwrap();
+        let pending = g.pending_profile.take()?;
+        let revision = pending.revision;
+        if approved {
+            g.server_profile = pending;
+        }
+        (revision, g.effective_profile())
+    };
+    *profile.write().unwrap() = effective;
+    Some(revision)
+}
+
 impl HudState {
+    /// What may be sent: the server profile minus everything the pilot switched off.
+    pub fn effective_profile(&self) -> TelemetryProfile {
+        let mut p = self.server_profile.clone();
+        for field in &self.local_disabled_fields {
+            if !p.disabled_fields.contains(field) {
+                p.disabled_fields.push(field.clone());
+            }
+        }
+        for name in &self.local_disabled_categories {
+            let category = match name.as_str() {
+                "position" => TelemetryCategory::Position,
+                "status" => TelemetryCategory::Status,
+                "events" => TelemetryCategory::Events,
+                "comms" => TelemetryCategory::Comms,
+                _ => continue,
+            } as i32;
+            if !p.disabled_categories.contains(&category) {
+                p.disabled_categories.push(category);
+            }
+        }
+        p
+    }
+
     pub fn push_alert(&mut self, alert: AlertItem) {
         if self.alerts.len() >= 25 {
             self.alerts.pop_back();
@@ -168,25 +221,6 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// S9 consent flow: which surface should show the profile-consent prompt.
-///
-/// - A pending profile while the SC link is up → the in-game [`AppSurface::Overlay`].
-/// - A pending profile while the SC link is down (or any other state) → the
-///   decorated [`AppSurface::ClientUi`].
-/// - Nothing pending → the default surface; callers only act on the result
-///   when a prompt is actually pending.
-///
-/// The two surfaces currently inline this rule as their render conditions;
-/// this is the canonical, testable expression of it.
-#[allow(dead_code)]
-pub fn consent_prompt_surface(pending: Option<&TelemetryProfile>, sc: &LinkStatus) -> AppSurface {
-    match pending {
-        Some(_) if matches!(sc, LinkStatus::Connected) => AppSurface::Overlay,
-        Some(_) => AppSurface::ClientUi,
-        None => AppSurface::default(),
-    }
 }
 
 /// Human-readable diff between the active profile and a pending one, shown
@@ -265,27 +299,25 @@ mod tests {
     }
 
     #[test]
-    fn consent_prompt_surface_selection() {
-        let pending = profile(2);
-        // Pending + SC up => the overlay carries the prompt.
-        assert_eq!(
-            consent_prompt_surface(Some(&pending), &LinkStatus::Connected),
-            AppSurface::Overlay
-        );
-        // Pending + any other SC state => the Client UI carries it.
-        assert_eq!(
-            consent_prompt_surface(Some(&pending), &LinkStatus::Disconnected),
-            AppSurface::ClientUi
-        );
-        assert_eq!(
-            consent_prompt_surface(Some(&pending), &LinkStatus::Connecting),
-            AppSurface::ClientUi
-        );
-        // Nothing pending => default surface (callers only act when pending).
-        assert_eq!(
-            consent_prompt_surface(None, &LinkStatus::Connected),
-            AppSurface::default()
-        );
+    fn approving_a_profile_keeps_the_pilots_own_switches() {
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let active: SharedTelemetryProfile = Arc::new(RwLock::new(profile(0)));
+        set_local_blacklist(&hud, &active, vec!["location".into()], vec!["events".into()]);
+
+        let mut pushed = profile(2);
+        pushed.disabled_fields = vec!["fuel".into()];
+        hud.lock().unwrap().pending_profile = Some(pushed);
+        assert_eq!(decide_profile(&hud, &active, true), Some(2));
+
+        let p = active.read().unwrap().clone();
+        assert_eq!(p.revision, 2);
+        assert_eq!(p.disabled_fields, ["fuel", "location"]);
+        assert_eq!(p.disabled_categories, [TelemetryCategory::Events as i32]);
+
+        // Changing a switch later must not drop what the server asked for either.
+        set_local_blacklist(&hud, &active, Vec::new(), Vec::new());
+        assert_eq!(active.read().unwrap().disabled_fields, ["fuel"]);
+        assert_eq!(decide_profile(&hud, &active, true), None);
     }
 
     #[test]

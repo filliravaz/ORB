@@ -12,11 +12,35 @@ use crate::proto::orb::relay::v1::{
     ClientPacket, ServerPacket, client_packet, relay_service_client::RelayServiceClient,
     server_packet,
 };
-use crate::state::{AlertItem, LinkStatus, SharedHudState};
+use crate::state::{AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile, profile_diff};
+
+/// Pause after another PC took over this account. Reconnecting at once would make the two
+/// PCs throw each other out in a loop. Saving a token ends the pause.
+const REPLACED_PAUSE: Duration = Duration::from_secs(300);
+
+/// Waits out the pause, and then until the game runs here: an idle PC must not
+/// throw out the one that is being played on.
+async fn wait_after_replaced(
+    hud_state: &SharedHudState,
+    auth_token_rx: &mut watch::Receiver<String>,
+    pause: Duration,
+) {
+    let game_runs = async {
+        tokio::time::sleep(pause).await;
+        while hud_state.lock().unwrap().sc_status != LinkStatus::Connected {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        _ = game_runs => {}
+        Ok(()) = auth_token_rx.changed() => {}
+    }
+}
 
 pub async fn run_relay_loop(
     config: ClientConfig,
     hud_state: SharedHudState,
+    profile: SharedTelemetryProfile,
     mut outbound_rx: mpsc::Receiver<ClientPacket>,
     egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
     mut auth_token_rx: watch::Receiver<String>,
@@ -39,6 +63,7 @@ pub async fn run_relay_loop(
     // so a change that arrived while backing off is never missed.
 
     loop {
+        let mut replaced = false;
         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connecting);
 
         match connect_channel(&config).await {
@@ -93,6 +118,7 @@ pub async fn run_relay_loop(
                                             handle_server_packet(
                                                 pkt,
                                                 &hud_state,
+                                                &profile,
                                                 &egui_ctx_rx,
                                                 &mut last_rev,
                                             );
@@ -103,6 +129,7 @@ pub async fn run_relay_loop(
                                         }
                                         Err(err) => {
                                             tracing::warn!("Relay stream error: {err}");
+                                            replaced = err.code() == tonic::Code::Aborted;
                                             set_status(
                                                 &hud_state,
                                                 &egui_ctx_rx,
@@ -133,6 +160,13 @@ pub async fn run_relay_loop(
             }
         }
 
+        if replaced {
+            wait_after_replaced(&hud_state, &mut auth_token_rx, REPLACED_PAUSE).await;
+        } else {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(max_backoff);
+        }
+
         // Drain stale telemetry while offline so we don't burst old frames on
         // reconnect — but keep any profile decisions: they must reach the
         // server exactly once, so they are replayed after the next connect.
@@ -141,9 +175,6 @@ pub async fn run_relay_loop(
                 stashed_decisions.push(pkt);
             }
         }
-
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(max_backoff);
     }
 }
 
@@ -184,6 +215,7 @@ fn relay_err_status(err: &tonic::Status) -> LinkStatus {
 fn handle_server_packet(
     pkt: ServerPacket,
     hud_state: &SharedHudState,
+    profile: &SharedTelemetryProfile,
     egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
     last_rev: &mut u64,
 ) {
@@ -207,11 +239,26 @@ fn handle_server_packet(
             // revision replaces it, an older one is ignored). The active
             // profile only swaps when the pilot approves
             // (OrbHudApp::send_profile_decision).
-            Some(server_packet::Payload::Profile(p)) if p.revision > *last_rev => {
-                *last_rev = p.revision;
-                guard.pending_profile = Some(p);
+            Some(server_packet::Payload::Profile(p)) => {
+                // The callsign is the account's; it is not the pilot's to approve.
+                // A rename does not raise the revision.
+                guard.server_profile.callsign = p.callsign.clone();
+                if let Some(pending) = &mut guard.pending_profile {
+                    pending.callsign = p.callsign.clone();
+                }
+                if p.revision > *last_rev {
+                    *last_rev = p.revision;
+                    if profile_diff(&guard.server_profile, &p).is_empty() {
+                        guard.server_profile.revision = p.revision;
+                        guard.pending_profile = None;
+                    } else {
+                        guard.pending_profile = Some(p);
+                    }
+                }
+                let effective = guard.effective_profile();
+                drop(guard);
+                *profile.write().unwrap() = effective;
             }
-            Some(server_packet::Payload::Profile(_)) => {}
             None => {}
         }
     }
@@ -276,6 +323,7 @@ mod tests {
         let handle = tokio::spawn(run_relay_loop(
             config,
             Arc::clone(&hud_state),
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
             outbound_rx,
             ctx_rx,
             token_rx,
@@ -314,7 +362,6 @@ mod tests {
     use crate::config::{ClientConfig, HotkeyConfig};
     use crate::hotkeys::{self, HotkeyAction};
     use crate::proto::orb::relay::v1::TelemetryProfile;
-    use crate::state::SharedTelemetryProfile;
     use crate::store::Store;
     use crate::ui::OrbHudApp;
     use std::sync::atomic::AtomicU64;
@@ -365,6 +412,7 @@ mod tests {
     /// Push a server profile packet through the real relay handler.
     fn push_profile(
         hud: &SharedHudState,
+        profile: &SharedTelemetryProfile,
         ctx_rx: &watch::Receiver<Option<egui::Context>>,
         last_rev: &mut u64,
         rev: u64,
@@ -382,6 +430,7 @@ mod tests {
                 })),
             },
             hud,
+            profile,
             ctx_rx,
             last_rev,
         );
@@ -394,7 +443,7 @@ mod tests {
         let mut last_rev = 0;
 
         // Push rev 2: pending = rev 2, active profile unchanged.
-        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
         assert_eq!(
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(2)
@@ -402,14 +451,14 @@ mod tests {
         assert_eq!(profile.read().unwrap().revision, 0, "active must not swap yet");
 
         // Push rev 3 before any decision: pending = rev 3 (single slot).
-        push_profile(&hud, &ctx_rx, &mut last_rev, 3);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 3);
         assert_eq!(
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(3)
         );
 
         // An older revision is ignored.
-        push_profile(&hud, &ctx_rx, &mut last_rev, 1);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 1);
         assert_eq!(
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(3)
@@ -437,7 +486,7 @@ mod tests {
         let (mut app, hud, profile, mut relay_rx) = test_app();
         let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
         let mut last_rev = 0;
-        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
 
         app.send_profile_decision(false);
         match relay_rx.try_recv().unwrap().payload {
@@ -453,13 +502,75 @@ mod tests {
     }
 
     #[test]
-    fn re_push_same_revision_does_not_re_prompt() {
-        let (_app, hud, _profile, _rx) = test_app();
+    fn unchanged_profile_is_taken_over_without_a_prompt() {
+        let (_app, hud, profile, _rx) = test_app();
         let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
         let mut last_rev = 0;
-        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        let pushed = TelemetryProfile {
+            revision: 1,
+            callsign: "Vega".into(),
+            ..TelemetryProfile::client_default()
+        };
+        let pkt = ServerPacket { timestamp_ms: 1, payload: Some(server_packet::Payload::Profile(pushed)) };
+        handle_server_packet(pkt, &hud, &profile, &ctx_rx, &mut last_rev);
+        assert!(hud.lock().unwrap().pending_profile.is_none());
+        assert_eq!(profile.read().unwrap().callsign, "Vega");
+    }
+
+    #[test]
+    fn rename_applies_without_a_new_revision() {
+        let (mut app, hud, profile, _rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
+
+        let renamed = TelemetryProfile {
+            revision: 2,
+            callsign: "Nova".into(),
+            ..TelemetryProfile::client_default()
+        };
+        let pkt = ServerPacket { timestamp_ms: 1, payload: Some(server_packet::Payload::Profile(renamed)) };
+        handle_server_packet(pkt, &hud, &profile, &ctx_rx, &mut last_rev);
+        assert_eq!(profile.read().unwrap().callsign, "Nova");
+
+        // Approving the profile that was already waiting must not bring the old name back.
+        app.send_profile_decision(true);
+        assert_eq!(profile.read().unwrap().revision, 2);
+        assert_eq!(profile.read().unwrap().callsign, "Nova");
+    }
+
+    #[tokio::test]
+    async fn replaced_client_stays_away_until_the_game_runs_here() {
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (token_tx, mut token_rx) = watch::channel(String::new());
+        let short = Duration::from_millis(1);
+        let limit = Duration::from_secs(5);
+
+        let idle = tokio::time::timeout(
+            Duration::from_millis(200),
+            wait_after_replaced(&hud, &mut token_rx, short),
+        );
+        assert!(idle.await.is_err(), "an idle PC must keep waiting");
+
+        token_tx.send("new".into()).unwrap();
+        tokio::time::timeout(limit, wait_after_replaced(&hud, &mut token_rx, short))
+            .await
+            .expect("a new token ends the wait");
+
+        hud.lock().unwrap().sc_status = LinkStatus::Connected;
+        tokio::time::timeout(limit, wait_after_replaced(&hud, &mut token_rx, short))
+            .await
+            .expect("a running game ends the wait");
+    }
+
+    #[test]
+    fn re_push_same_revision_does_not_re_prompt() {
+        let (_app, hud, profile, _rx) = test_app();
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut last_rev = 0;
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
         // Same revision re-pushed (e.g. reconnect): ignored, no re-prompt.
-        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
         assert_eq!(
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(2)
@@ -470,11 +581,11 @@ mod tests {
     #[test]
     fn newer_undecided_revision_replaces_pending() {
         // Reconnect re-push of a newer, still-undecided revision prompts again.
-        let (_app, hud, _profile, _rx) = test_app();
+        let (_app, hud, profile, _rx) = test_app();
         let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
         let mut last_rev = 0;
-        push_profile(&hud, &ctx_rx, &mut last_rev, 2);
-        push_profile(&hud, &ctx_rx, &mut last_rev, 3);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 2);
+        push_profile(&hud, &profile, &ctx_rx, &mut last_rev, 3);
         assert_eq!(
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(3)
