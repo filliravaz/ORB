@@ -116,6 +116,52 @@ public sealed class FleetAndRecordingTests
     }
 
     [Fact]
+    public async Task Recorder_UsesServerClock_AllowsOneStart_AndReportsWriteFailure()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"orb_rec_clock_{Guid.NewGuid():N}");
+        try
+        {
+            var dbName = $"orb_rec_clock_{Guid.NewGuid():N}";
+            var services = new ServiceCollection();
+            services.AddDbContext<OrbDbContext>(opt => opt.UseInMemoryDatabase(dbName));
+            using var sp = services.BuildServiceProvider();
+            var recOptions = Options.Create(new RecordingOptions { StoragePath = tempDir, MinFreeDiskSpaceBytes = 1, LowDiskSpaceCompressThresholdBytes = 1 });
+            var broadcaster = new FleetBroadcaster();
+            var store = new RecordingStore(recOptions, NullLogger<RecordingStore>.Instance);
+            var recorder = new TelemetryRecorderService(
+                new FleetStateStore(), broadcaster, store, sp.GetRequiredService<IServiceScopeFactory>(),
+                recOptions, NullLogger<TelemetryRecorderService>.Instance);
+
+            // A double click starts one recording, not two
+            var starts = Enumerable.Range(0, 2).Select(_ => Task.Run(() => recorder.StartRecordingAsync("Op", null))).ToArray();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Task.WhenAll(starts));
+            var session = await Assert.Single(starts, t => t.IsCompletedSuccessfully);
+
+            // A pilot whose PC clock is 5 minutes fast must not stretch the recording
+            var fast = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("position", fast, "p1"));
+            await recorder.StopRecordingAsync();
+            var index = await store.ReadIndexAsync(session.Id);
+            Assert.InRange(index!.DurationMs, 0, 60_000);
+
+            // A recording that cannot be written ends as Failed, not Completed
+            var broken = await recorder.StartRecordingAsync("Broken", null);
+            await recorder.StopRecordingAsync(); // baseline: a normal stop finalizes
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "blocker"), "x");
+            recOptions.Value.StoragePath = Path.Combine(tempDir, "ok");
+            var failing = await recorder.StartRecordingAsync("Failing", null);
+            recOptions.Value.StoragePath = Path.Combine(tempDir, "blocker"); // a file, so index writes fail
+            var stopped = await recorder.StopRecordingAsync(failing.Id);
+            Assert.Equal(RecordingStatus.Failed, stopped!.Status);
+            Assert.NotEqual(broken.Id, failing.Id);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RecoverInterruptedSessions_QueuesRawChunksAndFailsEmptyOnes()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"orb_rec_recover_{Guid.NewGuid():N}");

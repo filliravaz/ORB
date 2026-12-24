@@ -53,17 +53,13 @@ public sealed class RecordingStore(
         try
         {
             Directory.CreateDirectory(RootDirectory);
-            var root = Path.GetPathRoot(RootDirectory);
-            if (!string.IsNullOrEmpty(root))
-            {
-                var drive = new DriveInfo(root);
-                var avail = drive.AvailableFreeSpace;
-                var opts = options.Value;
-                return (
-                    avail,
-                    avail < opts.LowDiskSpaceCompressThresholdBytes,
-                    avail < opts.MinFreeDiskSpaceBytes);
-            }
+            // The recordings folder itself: it is often a separate volume, not the disk behind "/".
+            var avail = new DriveInfo(RootDirectory).AvailableFreeSpace;
+            var opts = options.Value;
+            return (
+                avail,
+                avail < opts.LowDiskSpaceCompressThresholdBytes,
+                avail < opts.MinFreeDiskSpaceBytes);
         }
         catch (Exception ex)
         {
