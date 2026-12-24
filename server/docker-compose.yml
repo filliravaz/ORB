@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-orb}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orb_dev_password}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - orb_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -33,7 +33,9 @@ services:
       # Set to true in Production when proxying plaintext h2c via web/nginx.conf.
       Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-false}"
       Server__TrustedProxies: "${Server__TrustedProxies:-}"
+      Server__AllowedOrigins__0: "${Server__AllowedOrigins__0:-${Auth__FrontendBaseUrl:-http://localhost:5173}}"
       Recording__StoragePath: "/app/recordings"
+      Legal__SettingsFilePath: "/app/settings/legal-settings.json"
       Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost:5173}"
       # Discord OAuth (set Auth__Discord__Enabled=false to disable)
       Auth__Discord__Enabled: "${Auth__Discord__Enabled:-true}"
@@ -66,7 +68,12 @@ services:
       - "5001:5001"
     volumes:
       - orb_recordings:/app/recordings
+      - orb_settings:/app/settings
+      # Persist DataProtection keys so sessions survive container recreation.
+      - orb_dataprotection:/root/.aspnet/DataProtection-Keys
 
 volumes:
   orb_pgdata:
   orb_recordings:
+  orb_settings:
+  orb_dataprotection:

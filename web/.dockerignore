@@ -1,0 +1,4 @@
+node_modules
+dist
+# Mounted at run time, never part of the image
+public/map-assets

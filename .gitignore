@@ -15,6 +15,9 @@
 /server/recordings/
 *.exe
 
+# TLS certificates mounted by docker-compose.yml
+/certs/
+
 # OS / Editors
 .DS_Store
 Thumbs.db
