@@ -147,6 +147,10 @@ Every placement is either exported or listed with a reason. Each run writes `poi
 
 ## 4. Build & Validate Your Pack
 
+### Incremental, Parallel Builds
+
+Modules are optimized in parallel (`--concurrency`, default CPUs - 1, at most 8), and a rebuild into the same `--output` only redoes the modules whose input or options changed. The record is `.build-cache.json` in the output folder; `--no-cache` ignores it. It is only useful to the builder, so you need not publish it with the pack.
+
 ### Fast Holo / Clay Pack (Recommended — `--textures none`)
 
 Strips all embedded textures, UV attributes, and extra materials, then runs `dedup`, `prune`, `weld`, `quantize`, and `meshopt` compression. Typical output is **1–4 MB per POI**, deduplicated across POIs into `modules/<sha256-12>.glb`:
@@ -224,6 +228,8 @@ map-assets/
 | `--game-version <str>` | `"custom"` | Build label written to `catalog.json` |
 | `--tiers <csv>` | `"universe,planets,pois"` | Subset of tiers to compile |
 | `--textures <none\|low\|standard>` | `"none"` | Strip textures (`none`) or retain/compress (`low`, `standard`) |
+| `--concurrency <n>` | CPUs - 1, max 8 | Modules optimized in parallel |
+| `--no-cache` | off | Rebuild every module; `.build-cache.json` is neither read nor written |
 | `--planet-res <512\|2048>` | `512` | Max equirectangular width for planet textures (with `sharp`) |
 | `--report-coverage <file>` | — | With `--input` or `--upgrade`: write POI numbers as JSON (by type, unclassified, without coordinates, without 3D) |
 | `--upgrade <dir>` | — | Turn a v1 pack into v2; requires `--output` |

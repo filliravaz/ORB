@@ -5,9 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   computeShortHash,
   loadOptionalSharp,
-  optimizeGlbFile,
   TEXTURE_MODES,
 } from './optimize-glb.mjs';
+import { optimizeModules } from './module-pool.mjs';
 import { addPoiFields, buildPoiIndex, poiCoverage } from './poi-index.mjs';
 import {
   isSafeRelativePath,
@@ -121,6 +121,8 @@ Options:
   --tiers <csv>           Comma-separated tiers: universe,planets,terrain,pois (default: "universe,planets,pois")
   --textures <mode>       Module texture mode: none | low | standard (default: "none")
   --lods                  Emit simplified mid/far LOD GLBs and record lodPaths in manifest.json
+  --concurrency <n>       Parallel module workers (default: CPUs - 1, at most 8)
+  --no-cache              Rebuild every module; neither read nor write .build-cache.json
   --planet-res <px>       Planet equirectangular max width: 512 | 2048 (default: 512)
   --report-coverage <file> Write POI numbers as JSON: types, unclassified, no coordinates, no 3D
   --upgrade <dir>         Classify the POIs of a v1 pack; writes catalog, index and universe JSON
@@ -131,6 +133,14 @@ Options:
 `);
 }
 
+function parseConcurrency(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`Invalid --concurrency "${value}". Expected a whole number of at least 1`);
+  }
+  return n;
+}
+
 function parseArgs(argv) {
   const opts = {
     input: null,
@@ -139,6 +149,8 @@ function parseArgs(argv) {
     tiers: 'universe,planets,pois',
     textures: 'none',
     lods: false,
+    concurrency: undefined,
+    cache: true,
     planetRes: 512,
     reportCoverage: null,
     upgrade: null,
@@ -181,6 +193,12 @@ function parseArgs(argv) {
       opts.textures = arg.slice('--textures='.length);
     } else if (arg === '--lods') {
       opts.lods = true;
+    } else if (arg === '--concurrency') {
+      opts.concurrency = parseConcurrency(readValue(arg, i++));
+    } else if (arg.startsWith('--concurrency=')) {
+      opts.concurrency = parseConcurrency(arg.slice('--concurrency='.length));
+    } else if (arg === '--no-cache') {
+      opts.cache = false;
     } else if (arg === '--planet-res') {
       opts.planetRes = Number(readValue(arg, i++));
     } else if (arg.startsWith('--planet-res=')) {
@@ -337,6 +355,8 @@ export async function buildPack({
   lods = false,
   planetRes = 512,
   reportCoverage = null,
+  concurrency,
+  cache = true,
 }) {
   const inputRoot = path.resolve(inputDir);
   const outputRoot = path.resolve(outputDir);
@@ -374,6 +394,8 @@ export async function buildPack({
     rawModulesSeen: 0,
     uniqueModules: 0,
     deduplicatedModules: 0,
+    cachedModules: 0,
+    builtModules: 0,
     originalModuleBytes: 0,
     optimizedModuleBytes: 0,
     planetTextures: 0,
@@ -385,49 +407,6 @@ export async function buildPack({
 
   const producedTiers = [];
   const planetPathMap = new Map();
-  const modulePathMap = new Map(); // normalized lookup key -> "modules/<hash>.glb"
-  const optimizedByAbsPath = new Map(); // absolute source path -> optimize result
-  const optimizedByAssetPath = new Map(); // "modules/<hash>.glb" -> optimize result
-  const uniqueHashes = new Set();
-  const basenameCounts = new Map();
-  const basenameToAsset = new Map();
-
-  const registerModuleMapping = (key, assetPath) => {
-    const norm = toPosix(key).replace(/^\.?\//, '');
-    modulePathMap.set(norm, assetPath);
-    modulePathMap.set(norm.toLowerCase(), assetPath);
-  };
-
-  const optimizeAndTrack = async (absSourcePath, keyAliases = []) => {
-    const resolved = path.resolve(absSourcePath);
-    if (optimizedByAbsPath.has(resolved)) {
-      const existing = optimizedByAbsPath.get(resolved);
-      for (const alias of keyAliases) registerModuleMapping(alias, existing.assetPath);
-      return existing;
-    }
-
-    const res = await optimizeGlbFile(resolved, outputRoot, {
-      textures,
-      sharp,
-      lods,
-      onWarning: warn,
-    });
-    optimizedByAbsPath.set(resolved, res);
-    optimizedByAssetPath.set(res.assetPath, res);
-    stats.rawModulesSeen += 1;
-    stats.originalModuleBytes += res.originalBytes;
-    if (uniqueHashes.has(res.hash) || res.deduplicated) {
-      stats.deduplicatedModules += 1;
-    }
-    if (!uniqueHashes.has(res.hash)) {
-      uniqueHashes.add(res.hash);
-      stats.uniqueModules += 1;
-      stats.optimizedModuleBytes += res.optimizedBytes;
-    }
-
-    for (const alias of keyAliases) registerModuleMapping(alias, res.assetPath);
-    return res;
-  };
 
   // --- Tier: planets (equirectangular texture assets) ---
   if (enabledTiers.has('planets')) {
@@ -605,27 +584,97 @@ export async function buildPack({
       MODEL_EXTS.has(path.extname(f).toLowerCase()),
     );
 
-    // For the LOD clean-up below: what an earlier build left here, and what the manifests name.
-    const modulesBefore = new Set(await walkFiles(path.join(outputRoot, 'modules')));
-    const referenced = new Set();
+    // Every model is collected before any is optimized, so one parallel run covers them all.
+    // A module is either { source: <file to optimize> } or { asset: <already packed path> }.
+    const moduleByKey = new Map();
+    const basenameCounts = new Map();
+    const moduleByBasename = new Map();
+    const sources = new Set();
+
+    const register = (key, module) => {
+      const norm = toPosix(key).replace(/^\.?\//, '');
+      moduleByKey.set(norm, module);
+      moduleByKey.set(norm.toLowerCase(), module);
+    };
 
     for (const filePath of rawModuleFiles) {
       const rel = toPosix(path.relative(rawModulesDir, filePath));
       const base = path.posix.basename(rel).toLowerCase();
+      const module = { source: path.resolve(filePath) };
+      sources.add(module.source);
       basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
-      const res = await optimizeAndTrack(filePath, [rel, `raw-modules/${rel}`]);
-      basenameToAsset.set(base, res.assetPath);
+      moduleByBasename.set(base, module);
+      register(rel, module);
+      register(`raw-modules/${rel}`, module);
     }
+
+    /** Finds the model a manifest names. */
+    const resolveRef = async (ref, poiDir, poiLabel) => {
+      const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
+      const lowerRef = rawRef.toLowerCase();
+
+      const baseName = path.posix.basename(lowerRef);
+      const known =
+        moduleByKey.get(rawRef) ??
+        moduleByKey.get(lowerRef) ??
+        (basenameCounts.get(baseName) === 1 ? moduleByBasename.get(baseName) : undefined);
+      if (known !== undefined) return known;
+
+      // Check direct staged file locations if not already in raw-modules/
+      const candidates = [
+        path.join(rawModulesDir, rawRef),
+        path.join(poiDir, rawRef),
+        path.join(inputRoot, rawRef),
+      ];
+      let resolvedCandidate = null;
+      for (const candidate of candidates) {
+        if (isWithinDir(inputRoot, candidate) && (await exists(candidate))) {
+          resolvedCandidate = candidate;
+          break;
+        }
+      }
+
+      if (!resolvedCandidate) {
+        throw new Error(`Missing module asset "${ref}" referenced by POI "${poiLabel}"`);
+      }
+
+      const ext = path.extname(resolvedCandidate).toLowerCase();
+      if (!MODEL_EXTS.has(ext)) {
+        throw new Error(
+          `Unsupported module format "${ext}" for "${ref}" in POI "${poiLabel}" (expected .glb or .gltf)`,
+        );
+      }
+
+      let module;
+      if (
+        rawRef.startsWith('modules/') &&
+        resolvedCandidate === path.join(inputRoot, rawRef) &&
+        /^[a-f0-9]{12}\.glb$/i.test(path.basename(rawRef))
+      ) {
+        // Already content-hashed module staged under input/modules/
+        const outModAbs = path.join(outputRoot, rawRef);
+        await fs.mkdir(path.dirname(outModAbs), { recursive: true });
+        if (!(await exists(outModAbs))) {
+          await fs.copyFile(resolvedCandidate, outModAbs);
+        }
+        module = { asset: rawRef };
+      } else {
+        module = { source: path.resolve(resolvedCandidate) };
+        sources.add(module.source);
+      }
+      register(rawRef, module);
+      return module;
+    };
 
     const poisInputDir = path.join(inputRoot, 'pois');
     const manifestFiles = (await walkFiles(poisInputDir)).filter(
       (f) => path.basename(f).toLowerCase() === 'manifest.json',
     );
 
+    const manifests = [];
     for (const manifestFile of manifestFiles) {
       const poiDir = path.dirname(manifestFile);
       const relFromPois = toPosix(path.relative(poisInputDir, manifestFile));
-      const relFolder = path.posix.dirname(relFromPois);
       const manifest = await readJsonFile(manifestFile);
 
       if (!manifest || typeof manifest !== 'object') {
@@ -635,80 +684,61 @@ export async function buildPack({
         throw new Error(`POI manifest is missing modules[]: ${manifestFile}`);
       }
 
+      const refs = [];
+      for (const mod of manifest.modules) {
+        const poiLabel = manifest.id ?? relFromPois;
+        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
+          throw new Error(`POI "${poiLabel}" contains a module without assetPath`);
+        }
+        const model = await resolveRef(mod.assetPath, poiDir, poiLabel);
+        const near =
+          typeof mod.nearPath === 'string' && mod.nearPath.trim()
+            ? await resolveRef(mod.nearPath, poiDir, poiLabel)
+            : null;
+        refs.push({ mod, model, near });
+      }
+      manifests.push({ poiDir, relFromPois, manifest, refs });
+    }
+
+    const files = [...sources];
+    const optimized = files.length
+      ? await optimizeModules(files, outputRoot, {
+          textures,
+          lods,
+          concurrency,
+          cache,
+          onWarning: warn,
+        })
+      : null;
+    const resultBySource = new Map(files.map((file, i) => [file, optimized.results[i]]));
+
+    if (optimized) {
+      const unique = new Map(optimized.results.map((res) => [res.hash, res.optimizedBytes]));
+      stats.rawModulesSeen = files.length;
+      stats.uniqueModules = unique.size;
+      stats.deduplicatedModules = files.length - unique.size;
+      stats.cachedModules = optimized.cached;
+      stats.builtModules = optimized.built;
+      stats.originalModuleBytes = optimized.results.reduce((sum, r) => sum + r.originalBytes, 0);
+      stats.optimizedModuleBytes = [...unique.values()].reduce((sum, bytes) => sum + bytes, 0);
+    }
+
+    /** Where a resolved model landed in the pack. */
+    const packed = (module) =>
+      module.source ? resultBySource.get(module.source) : { assetPath: module.asset };
+
+    const referenced = new Set();
+
+    for (const { poiDir, relFromPois, manifest, refs } of manifests) {
+      const relFolder = path.posix.dirname(relFromPois);
       const outPoiRelDir = relFolder === '.' ? `pois/${manifest.id}` : `pois/${relFolder}`;
       const outManifestRel = `${outPoiRelDir}/manifest.json`;
 
-      /** Packs one model the manifest names and returns where it landed. */
-      const packRef = async (ref) => {
-        const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
-        const lowerRef = rawRef.toLowerCase();
-
-        const baseName = path.posix.basename(lowerRef);
-        const known =
-          modulePathMap.get(rawRef) ??
-          modulePathMap.get(lowerRef) ??
-          (basenameCounts.get(baseName) === 1 ? basenameToAsset.get(baseName) : undefined);
-        if (known !== undefined) {
-          return { assetPath: known, lodPaths: optimizedByAssetPath.get(known)?.lodPaths };
-        }
-
-        // Check direct staged file locations if not already in raw-modules/
-        const candidates = [
-          path.join(rawModulesDir, rawRef),
-          path.join(poiDir, rawRef),
-          path.join(inputRoot, rawRef),
-        ];
-        let resolvedCandidate = null;
-        for (const candidate of candidates) {
-          if (isWithinDir(inputRoot, candidate) && (await exists(candidate))) {
-            resolvedCandidate = candidate;
-            break;
-          }
-        }
-
-        if (!resolvedCandidate) {
-          throw new Error(
-            `Missing module asset "${ref}" referenced by POI "${manifest.id ?? relFromPois}"`,
-          );
-        }
-
-        const ext = path.extname(resolvedCandidate).toLowerCase();
-        if (MODEL_EXTS.has(ext)) {
-          if (
-            rawRef.startsWith('modules/') &&
-            resolvedCandidate === path.join(inputRoot, rawRef) &&
-            /^[a-f0-9]{12}\.glb$/i.test(path.basename(rawRef))
-          ) {
-            // Already content-hashed module staged under input/modules/
-            const outModAbs = path.join(outputRoot, rawRef);
-            await fs.mkdir(path.dirname(outModAbs), { recursive: true });
-            if (!(await exists(outModAbs))) {
-              await fs.copyFile(resolvedCandidate, outModAbs);
-            }
-            registerModuleMapping(rawRef, rawRef);
-            return { assetPath: rawRef };
-          } else {
-            return optimizeAndTrack(resolvedCandidate, [rawRef]);
-          }
-        } else {
-          throw new Error(
-            `Unsupported module format "${ext}" for "${ref}" in POI "${manifest.id}" (expected .glb or .gltf)`,
-          );
-        }
-      };
-
-      for (const mod of manifest.modules) {
-        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
-          throw new Error(
-            `POI "${manifest.id ?? relFromPois}" contains a module without assetPath`,
-          );
-        }
-        const packed = await packRef(mod.assetPath);
-        mod.assetPath = packed.assetPath;
-        if (packed.lodPaths) mod.lodPaths = { ...packed.lodPaths };
-        if (typeof mod.nearPath === 'string' && mod.nearPath.trim()) {
-          mod.nearPath = (await packRef(mod.nearPath)).assetPath;
-        }
+      for (const { mod, model, near } of refs) {
+        const { assetPath, lodPaths } = packed(model);
+        mod.assetPath = assetPath;
+        if (lodPaths) mod.lodPaths = { ...lodPaths };
+        if (near) mod.nearPath = packed(near).assetPath;
       }
 
       // Optional terrain heightmap (`terrain.bin`)
@@ -787,14 +817,8 @@ export async function buildPack({
     }
 
     // LODs are made before the manifests say which models they need, so near-only and unused
-    // models get some that nothing points at. Drop those this build added.
-    for (const { lodPaths } of optimizedByAbsPath.values()) {
-      for (const rel of [lodPaths?.mid, lodPaths?.far]) {
-        if (!rel || referenced.has(rel)) continue;
-        const abs = path.join(outputRoot, rel);
-        if (!modulesBefore.has(abs)) await fs.rm(abs, { force: true });
-      }
-    }
+    // models get some that nothing points at.
+    await optimized?.settle(referenced);
 
     if (poiEntries.length > 0) {
       producedTiers.push('pois');
@@ -1316,6 +1340,8 @@ async function runCli(argv) {
     lods: opts.lods,
     planetRes: opts.planetRes,
     reportCoverage: opts.reportCoverage,
+    concurrency: opts.concurrency,
+    cache: opts.cache,
   });
 
   console.log(`[ok] Wrote pack to ${res.outputRoot}`);
@@ -1327,7 +1353,7 @@ async function runCli(argv) {
   );
   if (res.stats.rawModulesSeen > 0) {
     console.log(
-      `     modules: ${res.stats.uniqueModules} unique (${res.stats.deduplicatedModules} deduplicated) | ${formatBytes(res.stats.originalModuleBytes)} -> ${formatBytes(res.stats.optimizedModuleBytes)}`,
+      `     modules: ${res.stats.uniqueModules} unique (${res.stats.deduplicatedModules} deduplicated) | ${formatBytes(res.stats.originalModuleBytes)} -> ${formatBytes(res.stats.optimizedModuleBytes)} | cached ${res.stats.cachedModules}, built ${res.stats.builtModules}`,
     );
   }
 }

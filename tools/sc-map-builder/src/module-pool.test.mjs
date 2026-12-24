@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Document, NodeIO } from '@gltf-transform/core';
+import { buildPack } from './build-pack.mjs';
 import { embedTexturesInGlbs } from './embed-textures.mjs';
 import { optimizeModules } from './module-pool.mjs';
 
@@ -179,4 +180,59 @@ test('embed-textures leaves an already textured file untouched', () =>
     assert.equal(second.boundSlots, 0);
     assert.equal((await fs.stat(file)).mtimeMs, past.getTime());
     assert.deepEqual(await fs.readFile(file), bytes);
+  }));
+
+/** Every file of a pack as [path, contents], without the cache file and the build time. */
+async function readPack(out) {
+  const entries = await fs.readdir(out, { recursive: true, withFileTypes: true });
+  const files = entries
+    .filter((e) => e.isFile() && e.name !== '.build-cache.json')
+    .map((e) => path.relative(out, path.join(e.parentPath, e.name)))
+    .sort();
+  return Promise.all(
+    files.map(async (rel) => {
+      const bytes = await fs.readFile(path.join(out, rel));
+      if (rel !== 'catalog.json') return [rel, bytes];
+      const { generatedAt, ...catalog } = JSON.parse(bytes);
+      return [rel, catalog];
+    }),
+  );
+}
+
+test('buildPack rebuilds only what changed', () =>
+  withTmp(async (dir) => {
+    const input = path.join(dir, 'staging');
+    const out = path.join(dir, 'out');
+    const poi = path.join(input, 'pois', 'base');
+    await fs.mkdir(path.join(input, 'raw-modules', 'near'), { recursive: true });
+    await fs.mkdir(poi, { recursive: true });
+    await writeGrid(path.join(input, 'raw-modules', 'hab.glb'), 30);
+    await writeGrid(path.join(input, 'raw-modules', 'near', 'hab.glb'), 32);
+    await writeGrid(path.join(poi, 'local.glb'), 20); // only reachable through the manifest
+    const at = { position: [0, 0, 0] };
+    await fs.writeFile(
+      path.join(poi, 'manifest.json'),
+      JSON.stringify({
+        id: 'base',
+        name: 'Base',
+        systemId: 'stanton',
+        origin: { x: 0, y: 0, z: 0 },
+        boundingRadiusMeters: 50,
+        modules: [
+          { id: 'a', assetPath: 'hab.glb', nearPath: 'near/hab.glb', ...at },
+          { id: 'b', assetPath: 'local.glb', ...at },
+        ],
+      }),
+    );
+    const build = () =>
+      buildPack({ inputDir: input, outputDir: out, tiers: 'pois', lods: true, concurrency: 2 });
+    const counted = ({ stats }) => [stats.cachedModules, stats.builtModules];
+
+    assert.deepEqual(counted(await build()), [0, 3]);
+    const first = await readPack(out);
+    assert.deepEqual(counted(await build()), [3, 0]);
+    assert.deepEqual(await readPack(out), first);
+
+    await writeGrid(path.join(poi, 'local.glb'), 22);
+    assert.deepEqual(counted(await build()), [2, 1]);
   }));
