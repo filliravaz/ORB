@@ -22,6 +22,13 @@ builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOpt
 builder.Services.Configure<RecordingOptions>(builder.Configuration.GetSection(RecordingOptions.SectionName));
 builder.Services.Configure<LegalOptions>(builder.Configuration.GetSection(LegalOptions.SectionName));
 
+var discordOptions = (builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions()).Discord;
+if (builder.Environment.IsProduction() && discordOptions.AcceptsAnyAccount)
+{
+    throw new InvalidOperationException(
+        "Auth:Discord:GuildId must be set in Production, otherwise every Discord account can sign in.");
+}
+
 // Configure Kestrel: HTTP/1.1+2 for REST & WebSockets, dedicated HTTP/2 + TLS port for gRPC
 builder.WebHost.ConfigureKestrel((context, kestrel) =>
 {
@@ -65,6 +72,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
         ForwardedHeaders.XForwardedFor |
         ForwardedHeaders.XForwardedProto |
         ForwardedHeaders.XForwardedHost;
+    // Walk past every trusted proxy (TLS proxy -> nginx -> here) to the real client address.
+    options.ForwardLimit = null;
 
     foreach (var entry in (serverOptions.TrustedProxies ?? string.Empty)
         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -87,7 +96,6 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient<DiscordAuthProvider>();
 builder.Services.AddHttpClient<ExternalOAuthProvider>();
-builder.Services.AddScoped<IExternalAuthProvider>(sp => sp.GetRequiredService<DiscordAuthProvider>());
 builder.Services.AddSingleton<ITokenService, TokenService>();
 builder.Services.AddSingleton<LegalSettingsStore>();
 
@@ -100,6 +108,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
             ? CookieSecurePolicy.SameAsRequest
             : CookieSecurePolicy.Always;
+        options.SlidingExpiration = false;
+        options.Events.OnValidatePrincipal = AuthEndpoints.ValidatePrincipalAsync;
         options.Events.OnRedirectToLogin = ctx =>
         {
             ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -141,7 +151,7 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddPolicy("auth", context =>
         RateLimitPartition.GetFixedWindowLimiter(
-            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            RateLimitKey(context),
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 20,
@@ -150,7 +160,7 @@ builder.Services.AddRateLimiter(options =>
             }));
     options.AddPolicy("ws", context =>
         RateLimitPartition.GetFixedWindowLimiter(
-            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            RateLimitKey(context),
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 30,
@@ -170,6 +180,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryRecorderS
 builder.Services.AddGrpc(options =>
 {
     options.Interceptors.Add<RelayAuthInterceptor>();
+    options.MaxReceiveMessageSize = 64 * 1024;
 });
 
 var app = builder.Build();
@@ -180,25 +191,18 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
     if (db.Database.IsRelational())
     {
-        try
-        {
-            db.Database.Migrate();
-        }
-        catch (Exception ex)
-        {
-            app.Logger.LogWarning(ex, "Could not connect to PostgreSQL on startup to apply migrations.");
-        }
+        db.Database.Migrate();
     }
 }
 
 app.UseForwardedHeaders();
 app.UseCors();
+app.UseAuthentication(); // before the rate limiter, which counts per signed-in user
 app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(20)
 });
-app.UseAuthentication();
 app.UseAuthorization();
 
 // Public runtime config (non-sensitive)
@@ -232,5 +236,10 @@ app.MapRecordingEndpoints();
 app.MapReplayWebSocket();
 
 app.Run();
+
+static string RateLimitKey(HttpContext context) =>
+    AuthEndpoints.TryGetUserId(context.User, out var userId)
+        ? userId.ToString()
+        : context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
 public partial class Program;

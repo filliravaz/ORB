@@ -47,6 +47,9 @@ public interface ITokenService
 
     Task<ValidatedRelayToken?> ValidateBearerTokenAsync(string rawToken, CancellationToken ct = default);
 
+    /// <summary>Drops cached validations, so a changed or revoked user is re-read from the database.</summary>
+    Task ForgetUserAsync(Guid userId, CancellationToken ct = default);
+
     string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false);
 
     ValidatedRelayToken? ConsumeWsTicket(string ticket);
@@ -89,7 +92,7 @@ public sealed class TokenService(
             TokenPrefix = prefix,
             TokenHash = hash,
             CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = expiresAt
+            ExpiresAt = expiresAt?.ToUniversalTime() // PostgreSQL only accepts UTC
         };
 
         db.RelayTokens.Add(entity);
@@ -185,6 +188,17 @@ public sealed class TokenService(
         cache.Set(cacheKey, validated, ttl);
 
         return validated;
+    }
+
+    public async Task ForgetUserAsync(Guid userId, CancellationToken ct = default)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+        var hashes = await db.RelayTokens.Where(t => t.UserId == userId).Select(t => t.TokenHash).ToListAsync(ct);
+        foreach (var hash in hashes)
+        {
+            cache.Remove($"{CacheKeyPrefix}{hash}");
+        }
     }
 
     public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false)

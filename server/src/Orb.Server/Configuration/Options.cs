@@ -73,6 +73,10 @@ public sealed class DiscordAuthOptions
     public string ClientSecret { get; set; } = string.Empty;
     public string RedirectUri { get; set; } = "http://localhost:8080/api/auth/callback/discord";
     public string GuildId { get; set; } = string.Empty;
+
+    /// <summary>Login is configured but not limited to one Discord server.</summary>
+    public bool AcceptsAnyAccount =>
+        Enabled && !string.IsNullOrWhiteSpace(ClientId) && string.IsNullOrWhiteSpace(GuildId);
     public string VerifiedRoleId { get; set; } = string.Empty;
     public string AdminRoleId { get; set; } = string.Empty;
 }

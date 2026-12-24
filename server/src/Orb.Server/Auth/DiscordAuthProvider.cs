@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -73,7 +74,7 @@ public sealed class DiscordAuthProvider(
             return Rejected("Invalid Discord token response.");
         }
 
-        var user = await GetAsync<DiscordUser>($"{ApiBase}/users/@me", tokenPayload.AccessToken, cancellationToken);
+        var (user, _) = await GetAsync<DiscordUser>($"{ApiBase}/users/@me", tokenPayload.AccessToken, cancellationToken);
         if (user is null || string.IsNullOrWhiteSpace(user.Id))
         {
             return Rejected("Could not fetch Discord user profile.");
@@ -97,14 +98,17 @@ public sealed class DiscordAuthProvider(
                 Role: UserRole.Member);
         }
 
-        var member = await GetAsync<DiscordGuildMember>(
+        var (member, memberStatus) = await GetAsync<DiscordGuildMember>(
             $"{ApiBase}/users/@me/guilds/{Uri.EscapeDataString(discord.GuildId)}/member",
             tokenPayload.AccessToken,
             cancellationToken);
 
         if (member is null)
         {
-            return Rejected("User is not a member of the required Discord server.");
+            // Only a 404 proves the user left; an outage or rate limit must not revoke anyone.
+            return memberStatus == HttpStatusCode.NotFound
+                ? Rejected("User is not a member of the required Discord server.", user.Id)
+                : Rejected("Could not check Discord server membership. Try again later.");
         }
 
         if (!string.IsNullOrWhiteSpace(member.Nick))
@@ -120,7 +124,7 @@ public sealed class DiscordAuthProvider(
 
         if (!isVerified)
         {
-            return Rejected("User does not hold the required Discord verification role.");
+            return Rejected("User does not hold the required Discord verification role.", user.Id);
         }
 
         return new ExternalUserVerificationResult(
@@ -133,7 +137,7 @@ public sealed class DiscordAuthProvider(
             Role: isAdmin ? UserRole.Admin : UserRole.Member);
     }
 
-    private async Task<T?> GetAsync<T>(string url, string accessToken, CancellationToken ct)
+    private async Task<(T? Value, HttpStatusCode Status)> GetAsync<T>(string url, string accessToken, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
@@ -141,13 +145,13 @@ public sealed class DiscordAuthProvider(
         if (!resp.IsSuccessStatusCode)
         {
             logger.LogWarning("Discord GET {Url} returned {Status}", url, resp.StatusCode);
-            return default;
+            return (default, resp.StatusCode);
         }
-        return await resp.Content.ReadFromJsonAsync<T>(JsonOptions, ct);
+        return (await resp.Content.ReadFromJsonAsync<T>(JsonOptions, ct), resp.StatusCode);
     }
 
-    private ExternalUserVerificationResult Rejected(string reason) =>
-        new(false, ProviderName, string.Empty, string.Empty, null, null, UserRole.Member, reason);
+    private ExternalUserVerificationResult Rejected(string reason, string subjectId = "") =>
+        new(false, ProviderName, subjectId, string.Empty, null, null, UserRole.Member, reason);
 
     private sealed class DiscordTokenResponse
     {

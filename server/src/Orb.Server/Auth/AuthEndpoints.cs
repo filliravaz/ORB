@@ -15,6 +15,8 @@ namespace Orb.Server.Auth;
 
 public static class AuthEndpoints
 {
+    private const string OAuthStateCookie = "orb.oauth_state";
+
     public static void MapAuthEndpoints(this WebApplication app)
     {
         var authGroup = app.MapGroup("/api/auth").RequireRateLimiting("auth");
@@ -48,6 +50,7 @@ public static class AuthEndpoints
         });
 
         authGroup.MapGet("/login", (
+            HttpContext httpContext,
             IOptions<AuthOptions> authOptions,
             DiscordAuthProvider discordProvider,
             ExternalOAuthProvider externalProvider,
@@ -67,13 +70,12 @@ public static class AuthEndpoints
                     statusCode: StatusCodes.Status503ServiceUnavailable);
             }
 
-            var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            cache.Set($"oauth_state:{state}", providerId, TimeSpan.FromMinutes(10));
-            return Results.Redirect(provider.BuildAuthorizationUrl(state));
+            return StartLogin(httpContext, cache, providerId, provider);
         });
 
         authGroup.MapGet("/login/{providerId}", (
             string providerId,
+            HttpContext httpContext,
             IOptions<AuthOptions> authOptions,
             DiscordAuthProvider discordProvider,
             ExternalOAuthProvider externalProvider,
@@ -86,9 +88,7 @@ public static class AuthEndpoints
                 return Results.NotFound(new { error = $"Auth provider '{providerId}' is not enabled." });
             }
 
-            var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            cache.Set($"oauth_state:{state}", normalizedId, TimeSpan.FromMinutes(10));
-            return Results.Redirect(provider.BuildAuthorizationUrl(state));
+            return StartLogin(httpContext, cache, normalizedId, provider);
         });
 
         authGroup.MapGet("/callback/{providerId}", async (
@@ -100,6 +100,8 @@ public static class AuthEndpoints
             ExternalOAuthProvider externalProvider,
             IMemoryCache cache,
             OrbDbContext db,
+            ITokenService tokens,
+            FleetBroadcaster broadcaster,
             IOptions<AuthOptions> authOptions,
             CancellationToken ct) =>
         {
@@ -115,23 +117,39 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "Missing code or state parameter." });
             }
 
-            if (!cache.TryGetValue($"oauth_state:{state}", out object? expectedObj)
+            // The cookie proves this browser started the login; the state alone could be someone else's link.
+            if (httpContext.Request.Cookies[OAuthStateCookie] != state
+                || !cache.TryGetValue($"oauth_state:{state}", out object? expectedObj)
                 || expectedObj is not string expectedProvider
                 || !string.Equals(expectedProvider, normalizedId, StringComparison.OrdinalIgnoreCase))
             {
                 return Results.BadRequest(new { error = "Invalid or expired OAuth state." });
             }
             cache.Remove($"oauth_state:{state}");
+            httpContext.Response.Cookies.Delete(OAuthStateCookie);
 
             var result = await provider.ExchangeAndVerifyAsync(code, ct);
             if (!result.IsAllowed)
             {
+                var lostAccess = result.ProviderSubjectId.Length == 0
+                    ? null
+                    : await db.Users.FirstOrDefaultAsync(u => u.ExternalIdentities.Any(e =>
+                        e.Provider == result.Provider && e.ProviderSubjectId == result.ProviderSubjectId), ct);
+                if (lostAccess is not null)
+                {
+                    await RevokeAccessAsync(lostAccess, db, tokens, broadcaster);
+                }
+
                 return Results.Json(
                     new { error = result.RejectionReason ?? "Verification failed." },
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
             var user = await UpsertUserAsync(db, result, ct);
+            if (!CanWatchFleet(user))
+            {
+                broadcaster.CloseUserWebSockets(user.Id); // e.g. the admin role was removed since the last login
+            }
             await SignInUserAsync(httpContext, user);
 
             var redirectTarget = authOptions.Value.FrontendBaseUrl;
@@ -201,20 +219,21 @@ public static class AuthEndpoints
             }
 
             var existing = await tokens.ListUserTokensAsync(userId, ct);
-            var now = DateTimeOffset.UtcNow;
-            foreach (var tok in existing.Where(t => t.RevokedAt is null && (t.ExpiresAt is null || t.ExpiresAt > now)))
-            {
-                if (await tokens.RevokeTokenAsync(userId, tok.Id, ct))
-                {
-                    broadcaster.DisconnectToken(tok.Id);
-                }
-            }
-
+            // New token first: if that fails, the pilot still has a working one.
             var created = await tokens.CreateTokenAsync(
                 userId,
                 request?.Label ?? "Desktop Client",
                 request?.ExpiresAt,
                 ct);
+            var now = DateTimeOffset.UtcNow;
+            foreach (var tok in existing.Where(t => t.RevokedAt is null && (t.ExpiresAt is null || t.ExpiresAt > now)))
+            {
+                if (await tokens.RevokeTokenAsync(userId, tok.Id, CancellationToken.None))
+                {
+                    broadcaster.DisconnectToken(tok.Id);
+                }
+            }
+
             return Results.Created($"/api/tokens/{created.TokenId}", created);
         });
 
@@ -271,6 +290,7 @@ public static class AuthEndpoints
             Guid userId,
             UpdateTelemetryAccessRequest req,
             OrbDbContext db,
+            FleetBroadcaster broadcaster,
             CancellationToken ct) =>
         {
             var user = await db.Users
@@ -286,26 +306,20 @@ public static class AuthEndpoints
             user.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
-            var now = DateTimeOffset.UtcNow;
-            return Results.Ok(new
+            if (!CanWatchFleet(user))
             {
-                id = user.Id,
-                callsign = user.Callsign,
-                avatarUrl = user.AvatarUrl,
-                role = user.Role.ToString(),
-                isVerified = user.IsVerified,
-                canViewTelemetry = user.CanViewTelemetry,
-                createdAt = user.CreatedAt,
-                lastLoginAt = user.LastLoginAt,
-                activeTokenCount = user.RelayTokens.Count(t =>
-                    t.RevokedAt == null && (t.ExpiresAt == null || t.ExpiresAt > now))
-            });
+                broadcaster.CloseUserWebSockets(user.Id);
+            }
+
+            return Results.Ok(ToAdminUserDto(user));
         });
 
         usersGroup.MapPatch("/{userId:guid}/callsign", async (
             Guid userId,
             UpdateCallsignRequest req,
             OrbDbContext db,
+            ITokenService tokens,
+            FleetBroadcaster broadcaster,
             CancellationToken ct) =>
         {
             var callsign = req.Callsign?.Trim() ?? string.Empty;
@@ -331,20 +345,44 @@ public static class AuthEndpoints
             user.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
-            var now = DateTimeOffset.UtcNow;
-            return Results.Ok(new
+            // Live streams carry the name they connected with; reconnecting picks up the new one.
+            await tokens.ForgetUserAsync(user.Id, CancellationToken.None);
+            broadcaster.DisconnectUser(user.Id);
+
+            return Results.Ok(ToAdminUserDto(user));
+        });
+
+        // Cuts off a former member at once: sessions, client tokens and open connections.
+        // Signing in again restores access, but only if the login provider still accepts them.
+        usersGroup.MapPost("/{userId:guid}/revoke-access", async (
+            Guid userId,
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            ITokenService tokens,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            if (TryGetUserId(principal, out var selfId) && selfId == userId)
             {
-                id = user.Id,
-                callsign = user.Callsign,
-                avatarUrl = user.AvatarUrl,
-                role = user.Role.ToString(),
-                isVerified = user.IsVerified,
-                canViewTelemetry = user.CanViewTelemetry,
-                createdAt = user.CreatedAt,
-                lastLoginAt = user.LastLoginAt,
-                activeTokenCount = user.RelayTokens.Count(t =>
-                    t.RevokedAt == null && (t.ExpiresAt == null || t.ExpiresAt > now))
-            });
+                return Results.BadRequest(new { error = "You cannot revoke your own access." });
+            }
+
+            var user = await db.Users
+                .Include(u => u.RelayTokens)
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            // For good: a new sign-in brings the account back, but not a token that may have leaked.
+            foreach (var token in user.RelayTokens)
+            {
+                token.RevokedAt ??= DateTimeOffset.UtcNow;
+            }
+
+            await RevokeAccessAsync(user, db, tokens, broadcaster);
+            return Results.Ok(ToAdminUserDto(user));
         });
 
         // Public legal / data-controller disclosure (used by Privacy Policy & Terms pages)
@@ -382,6 +420,16 @@ public static class AuthEndpoints
             FleetBroadcaster broadcaster,
             CancellationToken ct) =>
         {
+            if (req.PositionHz is not (null or (>= 0.1f and <= 30f))
+                || req.StatusHz is not (null or (>= 0.1f and <= 30f)))
+            {
+                return Results.BadRequest(new { error = "Rates must be between 0.1 and 30 Hz." });
+            }
+            if (req.DisabledFields?.Contains(null!) == true || req.DisabledCategories?.Contains(null!) == true)
+            {
+                return Results.BadRequest(new { error = "Disabled fields and categories cannot contain null." });
+            }
+
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
             if (user is null)
             {
@@ -436,7 +484,7 @@ public static class AuthEndpoints
             }
 
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
-            if (user is null || (user.Role != UserRole.Admin && !user.CanViewTelemetry))
+            if (user is null || !CanWatchFleet(user))
             {
                 return Results.Forbid();
             }
@@ -500,8 +548,8 @@ public static class AuthEndpoints
 
         if (identity is not null)
         {
+            // The callsign is taken from the provider only once; after that admins edit it here.
             identity.Username = result.Username;
-            identity.User.Callsign = result.Callsign;
             identity.User.AvatarUrl = result.AvatarUrl;
             identity.User.Role = result.Role;
             identity.User.IsVerified = true;
@@ -534,29 +582,82 @@ public static class AuthEndpoints
         return user;
     }
 
-    private static async Task SignInUserAsync(HttpContext httpContext, User user)
+    /// <summary>Re-reads the user on every request, so role and access changes apply to existing sessions.</summary>
+    public static async Task ValidatePrincipalAsync(CookieValidatePrincipalContext context)
     {
-        var claims = new List<Claim>
+        var db = context.HttpContext.RequestServices.GetRequiredService<OrbDbContext>();
+        var user = TryGetUserId(context.Principal!, out var userId)
+            ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, context.HttpContext.RequestAborted)
+            : null;
+
+        if (user is null || !user.IsVerified)
         {
-            new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new(ClaimTypes.Name, user.Callsign),
-            new(ClaimTypes.Role, user.Role.ToString()),
-            new("orb:verified", user.IsVerified ? "true" : "false"),
-            new("orb:telemetry", user.CanViewTelemetry ? "true" : "false")
-        };
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
 
-        var principal = new ClaimsPrincipal(
-            new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        context.ReplacePrincipal(BuildPrincipal(user));
+    }
 
-        await httpContext.SignInAsync(
+    private static async Task RevokeAccessAsync(
+        User user,
+        OrbDbContext db,
+        ITokenService tokens,
+        FleetBroadcaster broadcaster)
+    {
+        user.IsVerified = false;
+        user.Role = UserRole.Member;
+        user.CanViewTelemetry = false;
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(CancellationToken.None);
+        await tokens.ForgetUserAsync(user.Id, CancellationToken.None);
+        broadcaster.DisconnectUser(user.Id);
+        broadcaster.CloseUserWebSockets(user.Id);
+    }
+
+    internal static bool CanWatchFleet(User user) => user.Role == UserRole.Admin || user.CanViewTelemetry;
+
+    private static IResult StartLogin(
+        HttpContext httpContext,
+        IMemoryCache cache,
+        string providerId,
+        IExternalAuthProvider provider)
+    {
+        var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        var lifetime = TimeSpan.FromMinutes(10);
+        cache.Set($"oauth_state:{state}", providerId, lifetime);
+        var isDevelopment = httpContext.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment();
+        httpContext.Response.Cookies.Append(OAuthStateCookie, state, new CookieOptions
+        {
+            HttpOnly = true,
+            SameSite = SameSiteMode.Lax,
+            Secure = !isDevelopment || httpContext.Request.IsHttps,
+            MaxAge = lifetime
+        });
+        return Results.Redirect(provider.BuildAuthorizationUrl(state));
+    }
+
+    private static ClaimsPrincipal BuildPrincipal(User user) =>
+        new(new ClaimsIdentity(
+            [
+                new(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                new(ClaimTypes.Name, user.Callsign),
+                new(ClaimTypes.Role, user.Role.ToString()),
+                new("orb:verified", user.IsVerified ? "true" : "false"),
+                new("orb:telemetry", user.CanViewTelemetry ? "true" : "false")
+            ],
+            CookieAuthenticationDefaults.AuthenticationScheme));
+
+    private static Task SignInUserAsync(HttpContext httpContext, User user) =>
+        httpContext.SignInAsync(
             CookieAuthenticationDefaults.AuthenticationScheme,
-            principal,
+            BuildPrincipal(user),
             new AuthenticationProperties
             {
                 IsPersistent = true,
                 ExpiresUtc = DateTimeOffset.UtcNow.AddDays(7)
             });
-    }
 
     public static bool TryGetUserId(ClaimsPrincipal principal, out Guid userId) =>
         Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
@@ -582,6 +683,23 @@ public static class AuthEndpoints
         isVerified = user.IsVerified,
         canViewTelemetry = user.CanViewTelemetry
     };
+
+    private static object ToAdminUserDto(User user)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new
+        {
+            id = user.Id,
+            callsign = user.Callsign,
+            avatarUrl = user.AvatarUrl,
+            role = user.Role.ToString(),
+            isVerified = user.IsVerified,
+            canViewTelemetry = user.CanViewTelemetry,
+            createdAt = user.CreatedAt,
+            lastLoginAt = user.LastLoginAt,
+            activeTokenCount = user.RelayTokens.Count(t => t.IsActive(now))
+        };
+    }
 
     public sealed record CreateTokenRequest(string? Label, DateTimeOffset? ExpiresAt);
     public sealed record UpdateTelemetryAccessRequest(bool CanViewTelemetry);

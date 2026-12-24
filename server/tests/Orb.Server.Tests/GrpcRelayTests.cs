@@ -77,8 +77,9 @@ public sealed class GrpcRelayTests
             new TestServerStreamWriter<ServerPacket>(),
             ctx2);
 
-        // Stream 1 finishes its finally block
+        // Stream 1 finishes its finally block and tells the client why
         await stream1Task;
+        Assert.Equal(StatusCode.Aborted, ctx1.Status.StatusCode);
 
         // Pilot must STILL be online in FleetStateStore and accept updates on stream 2
         Assert.Equal(1, stateStore.OnlinePilotCount);
@@ -88,7 +89,7 @@ public sealed class GrpcRelayTests
             TimestampMs = 2000,
             Position = new PositionUpdate
             {
-                Callsign = "Maverick",
+                Callsign = "Impostor", // the account's callsign must win
                 Coords = new Vec3 { X = 100, Y = 200, Z = 300 },
                 Altitude = 2000,
                 Speed = 300
@@ -113,6 +114,7 @@ public sealed class GrpcRelayTests
         var snapshot = stateStore.CreateSnapshot();
         var pilot = Assert.Single(snapshot.Pilots);
         Assert.Equal("Maverick", pilot.Callsign);
+        Assert.Equal("Maverick", pilot.Position?.Callsign);
         Assert.NotNull(pilot.Position);
         Assert.Equal(300f, pilot.Position!.Speed);
         Assert.NotNull(pilot.Status);
@@ -269,6 +271,7 @@ public sealed class GrpcRelayTests
             throw new NotImplementedException();
         public Task<ValidatedRelayToken?> ValidateBearerTokenAsync(string rawToken, CancellationToken ct = default) =>
             Task.FromResult(result);
+        public Task ForgetUserAsync(Guid userId, CancellationToken ct = default) => Task.CompletedTask;
         public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false) => string.Empty;
         public ValidatedRelayToken? ConsumeWsTicket(string ticket) => null;
     }
