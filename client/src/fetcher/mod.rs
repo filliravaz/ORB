@@ -5,7 +5,6 @@ use sc_telemetry_proto::v1::TelemetryStreamResponse;
 use tokio::sync::watch;
 
 use crate::state::{LinkStatus, SharedHudState};
-use crate::throttler::TelemetryThrottler;
 
 pub mod mock;
 pub mod sc_stream;
@@ -17,14 +16,6 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send +
 /// A source of telemetry frames. Returning `None` ends the stream.
 pub trait TelemetrySource: Send {
     fn next_frame(&mut self) -> BoxFuture<'_, Option<TelemetryStreamResponse>>;
-}
-
-/// Drains a [`TelemetrySource`] into the throttler until the source ends.
-#[allow(dead_code)] // test-only boundary; exercised by the synthetic test in fetcher::mock
-pub async fn pump<S: TelemetrySource>(mut source: S, mut throttler: TelemetryThrottler) {
-    while let Some(frame) = source.next_frame().await {
-        throttler.ingest(frame).await;
-    }
 }
 
 pub(crate) fn set_status(

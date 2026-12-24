@@ -94,7 +94,7 @@ message ShipHealthState {
   float hull = 1;         // 0..100
   float armor = 2;        // 0..100
   float shield_level = 3; // 0..100 overall
-  repeated float shield_faces = 4;
+  repeated float shield_faces = 4; // 0..100 each
 }
 
 message AnnunciatorStates {
@@ -124,9 +124,9 @@ message AmmoState {
 }
 
 message FuelState {
-  float hydrogen = 1;
-  float quantum = 2;
-  float boost_reserves = 3;
+  float hydrogen = 1;         // 0..100
+  optional float quantum = 2; // 0..100, unset when the ship has no quantum fuel
+  float boost_reserves = 3;   // 0..100
 }
 
 // Slower-changing ship, actor, combat, and resource telemetry sent at 1 Hz.

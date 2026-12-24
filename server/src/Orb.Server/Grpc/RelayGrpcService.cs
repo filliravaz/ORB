@@ -203,7 +203,7 @@ public sealed class RelayGrpcService(
 
         FuelDto? fuel = st.Fuel is null
             ? null
-            : new FuelDto(st.Fuel.Hydrogen, st.Fuel.Quantum, st.Fuel.BoostReserves);
+            : new FuelDto(st.Fuel.Hydrogen, st.Fuel.HasQuantum ? st.Fuel.Quantum : null, st.Fuel.BoostReserves);
 
         var extra = st.Extra.Count > 0 ? new Dictionary<string, string>(st.Extra) : null;
 

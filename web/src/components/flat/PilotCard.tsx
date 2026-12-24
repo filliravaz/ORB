@@ -392,7 +392,7 @@ export const PilotCard = memo(function PilotCard({
             <div className="text-right mono-telemetry text-[10px] shrink-0 leading-tight">
               <div className="text-[#64748b]">QT</div>
               <div className="text-[#cbd5e1] font-medium">
-                {fuel ? `${Math.round(clampPercent(fuel.quantum))}%` : '—'}
+                {typeof fuel?.quantum === 'number' ? `${Math.round(clampPercent(fuel.quantum))}%` : '—'}
               </div>
             </div>
           </div>

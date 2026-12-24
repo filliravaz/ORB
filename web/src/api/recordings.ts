@@ -1,7 +1,6 @@
 import { apiFetch } from './http';
 import type {
   ActiveRecordingInfoDto,
-  RecordingIndexDto,
   RecordingSessionDto,
 } from '../types/telemetry';
 
@@ -10,19 +9,8 @@ export interface RecordingListResponse {
   sessions: RecordingSessionDto[];
 }
 
-export interface RecordingDetailResponse {
-  session: RecordingSessionDto;
-  index: RecordingIndexDto | null;
-}
-
 export function listRecordings(): Promise<RecordingListResponse> {
   return apiFetch<RecordingListResponse>('/api/recordings');
-}
-
-export function getRecording(id: string): Promise<RecordingDetailResponse> {
-  return apiFetch<RecordingDetailResponse>(
-    `/api/recordings/${encodeURIComponent(id)}`,
-  );
 }
 
 export function startRecording(name?: string): Promise<RecordingSessionDto> {

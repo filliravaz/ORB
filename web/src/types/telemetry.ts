@@ -70,7 +70,8 @@ export interface AmmoDto {
 
 export interface FuelDto {
   hydrogen: number;
-  quantum: number;
+  /** null when the game does not report it. */
+  quantum: number | null;
   boostReserves: number;
 }
 
@@ -218,21 +219,4 @@ export interface ActiveRecordingInfoDto {
   frameCount: number;
   droppedFrameCount: number;
   peakPilotCount: number;
-}
-
-export interface RecordingChunkInfoDto {
-  index: number;
-  fileName: string;
-  startOffsetMs: number;
-  endOffsetMs: number;
-  frameCount: number;
-  compressed: boolean;
-}
-
-export interface RecordingIndexDto {
-  sessionId: string;
-  name: string;
-  startedAtMs: number;
-  durationMs: number;
-  chunks: RecordingChunkInfoDto[];
 }
