@@ -73,6 +73,7 @@ import {
   computeSurfacePlacement,
   DEFAULT_POI_STREAM_RADIUS_METERS,
   matchCatalogPoi,
+  type CatalogPoiQuery,
   MAX_DETAILED_POI_RENDER_RADIUS_METERS,
   resolveTerrainAssetUrl,
   shouldStreamDetailedPoi,
@@ -259,7 +260,7 @@ function synthesizePoiFlatteningMods(
     const dir: Vec3Tuple = [dx / dist, dy / dist, dz / dist];
     const center: Vec3Tuple = [dir[0] * bodyRadiusMeters, dir[1] * bodyRadiusMeters, dir[2] * bodyRadiusMeters];
 
-    // Real eco terrain: only loaded outposts get a pad, at the altitude their model is placed.
+    // Real eco terrain: only loaded small places get a pad, at the altitude their model is placed.
     if (hasEcoTiles) {
       const manifest = managedPois.get(poi.data.id)?.result?.manifest;
       const pad = manifest?.origin ? outpostPad(manifest.modules) : null;
@@ -504,7 +505,7 @@ export class GroundedWorldLayer {
     this.knownTriangles.clear();
   }
 
-  private getCachedCatalogPoiMatch(poi: { id: string; name: string }): CatalogPoiEntry | null {
+  private getCachedCatalogPoiMatch(poi: CatalogPoiQuery): CatalogPoiEntry | null {
     // Nested maps instead of a `${id}\0${name}` string key, so lookups don't allocate per frame
     let byName = this.catalogPoiMatchCache.get(poi.id);
     if (!byName) {
@@ -518,14 +519,16 @@ export class GroundedWorldLayer {
     return match;
   }
 
-  public hasDetailedModelForPoi(poi: { id: string; name: string }): boolean {
+  public hasDetailedModelForPoi(poi: CatalogPoiQuery): boolean {
     return this.getCachedCatalogPoiMatch(poi) !== null;
   }
 
-  public getPoiBoundingRadius(poiId: string): number | null {
-    const rec = this.managedPois.get(poiId);
-    if (!rec || rec.state !== 'ready' || !rec.result) return null;
-    return rec.result.bounds.radius;
+  /** Radius to frame a POI by: the pack's, else the loaded model's, else null. */
+  public getPoiViewRadius(poi: CatalogPoiQuery): number | null {
+    const fromPack = this.getCachedCatalogPoiMatch(poi)?.viewRadiusMeters;
+    if (fromPack) return fromPack;
+    const rec = this.managedPois.get(poi.id);
+    return rec?.state === 'ready' && rec.result ? rec.result.bounds.radius : null;
   }
 
   public isPoiModelVisible(poiId: string): boolean {

@@ -644,7 +644,7 @@ export class StarmapEngine {
       this.groundedWorldLayer.hasDetailedModelForPoi(poi.data);
     const dist = computePoiFlyDistanceMeters(
       hasDetailed,
-      this.groundedWorldLayer.getPoiBoundingRadius(id),
+      this.groundedWorldLayer.getPoiViewRadius(poi.data),
       poi.data.category,
     );
     const isBodySurfacePoi =

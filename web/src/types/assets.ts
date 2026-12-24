@@ -16,9 +16,13 @@ export interface CatalogPoiEntry {
   id: string;
   name: string;
   systemId: string;
+  /** Body the place is on: names repeat from body to body. Absent in older packs and in open space. */
+  parentBodyId?: string;
   path: string;
   category?: string;
   hasDetailedModel?: boolean;
+  /** Radius that holds most of the model, for the camera distance. Absent in older packs. */
+  viewRadiusMeters?: number;
 }
 
 export interface MapAssetCatalog {

@@ -18,6 +18,7 @@ import {
   DEFAULT_FALLBACK_POI_FLY_DISTANCE_METERS,
   matchCatalogPoi,
   normalizePoiKey,
+  outpostPad,
   resolveTerrainAssetUrl,
   shouldStreamDetailedPoi,
   shouldUseManifestRotationQuat,
@@ -70,6 +71,38 @@ test('matchCatalogPoi prefers exact id match over normalized name match', () => 
     SAMPLE_CATALOG,
   );
   assert.equal(byName?.id, 'shubin-sm0-10');
+});
+
+test('outpostPad levels the ground under small places only', () => {
+  const at = (x: number, category?: string) => ({ position: [x, -20, 0], category });
+  assert.deepEqual(outpostPad([at(0, 'poi'), at(30, 'poi')]), { radius: 110, apron: 150 });
+  assert.equal(outpostPad([at(30, 'landingZone')]), null);
+  assert.equal(outpostPad([at(700, 'poi')]), null);
+  assert.equal(outpostPad([at(30)]), null);
+});
+
+test('matchCatalogPoi does not guess between places that share a name', () => {
+  const cave = (id: string): CatalogPoiEntry => ({
+    id, name: 'Cave 1', systemId: 'stanton', path: `pois/${id}/manifest.json`, hasDetailedModel: true,
+  });
+  const catalog = [cave('moon-a-cave'), cave('moon-b-cave')];
+  assert.equal(matchCatalogPoi({ id: 'moon-b-cave', name: 'Cave 1' }, catalog)?.id, 'moon-b-cave');
+  assert.equal(matchCatalogPoi({ id: 'moon-c-cave', name: 'Cave 1' }, catalog), null);
+});
+
+test('matchCatalogPoi does not take a namesake on another body or in another system', () => {
+  const race: CatalogPoiEntry = {
+    id: 'race-2c', name: 'Race course 2', systemId: 'stanton', parentBodyId: 'stanton2c',
+    path: 'pois/race-2c/manifest.json', hasDetailedModel: true,
+  };
+  const { parentBodyId: _, ...older } = race;
+  const poi = { id: 'race-1', name: 'Race course 2', systemId: 'stanton', parentBodyId: 'stanton1' };
+  assert.equal(matchCatalogPoi(poi, [race]), null);
+  assert.equal(matchCatalogPoi({ ...poi, parentBodyId: 'STANTON2C' }, [race]), race);
+  assert.equal(matchCatalogPoi({ ...poi, parentBodyId: null }, [race]), race);
+  assert.equal(matchCatalogPoi({ ...poi, id: 'RACE-2C' }, [race]), race, 'an id match ignores the place');
+  assert.equal(matchCatalogPoi(poi, [older])?.id, 'race-2c');
+  assert.equal(matchCatalogPoi({ ...poi, systemId: 'pyro' }, [older]), null);
 });
 
 test('matchCatalogPoi ignores entries without hasDetailedModel', () => {

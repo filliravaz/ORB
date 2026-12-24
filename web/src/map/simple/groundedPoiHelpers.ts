@@ -1,4 +1,4 @@
-import type { CatalogPoiEntry } from '../../types/assets.ts';
+import type { CatalogPoiEntry, PoiSummaryData } from '../../types/assets.ts';
 import type { TerrainModRect } from '../terrain/terrainWorker.ts';
 import type { Float64Vec3 } from './ReferenceFrameResolver.ts';
 
@@ -21,30 +21,58 @@ export function normalizePoiKey(value: string | undefined): string {
     .replace(/\s+/g, ' ');
 }
 
+interface CatalogIndex {
+  byId: Map<string, CatalogPoiEntry>;
+  /** null: several entries share the name, so it identifies none of them. */
+  byName: Map<string, CatalogPoiEntry | null>;
+}
+
+const catalogIndexes = new WeakMap<ReadonlyArray<CatalogPoiEntry>, CatalogIndex>();
+
+function catalogIndexOf(catalogPois: ReadonlyArray<CatalogPoiEntry>): CatalogIndex {
+  let index = catalogIndexes.get(catalogPois);
+  if (!index) {
+    index = { byId: new Map(), byName: new Map() };
+    for (const entry of catalogPois) {
+      if (!entry.hasDetailedModel) continue;
+      const id = entry.id.trim().toLowerCase();
+      if (!index.byId.has(id)) index.byId.set(id, entry);
+      const name = normalizePoiKey(entry.name);
+      if (name) index.byName.set(name, index.byName.has(name) ? null : entry);
+    }
+    catalogIndexes.set(catalogPois, index);
+  }
+  return index;
+}
+
+/** What a POI is matched by. The place is optional: an unknown one rules nothing out. */
+export type CatalogPoiQuery = Pick<PoiSummaryData, 'id' | 'name'> &
+  Partial<Pick<PoiSummaryData, 'systemId' | 'parentBodyId'>>;
+
+/** Whether both ids are known and name different places. */
+function differs(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.trim().toLowerCase() !== b.trim().toLowerCase();
+}
+
 /**
  * Matches a SimpleView POI against `catalog.pois` entries that have
- * `hasDetailedModel === true`. Exact id match takes priority over normalized name.
+ * `hasDetailedModel === true`. Exact id match takes priority over normalized name,
+ * and a name only counts in the same system and on the same body, as far as both are known.
+ * The array is indexed on first use: do not change it afterwards.
  */
 export function matchCatalogPoi(
-  poi: { id: string; name: string },
+  poi: CatalogPoiQuery,
   catalogPois: ReadonlyArray<CatalogPoiEntry> | undefined,
 ): CatalogPoiEntry | null {
   if (!catalogPois || catalogPois.length === 0) return null;
-
-  const poiIdLower = poi.id.trim().toLowerCase();
-  const poiNameNorm = normalizePoiKey(poi.name);
-
-  let nameMatch: CatalogPoiEntry | null = null;
-  for (const entry of catalogPois) {
-    if (!entry.hasDetailedModel) continue;
-    if (entry.id.trim().toLowerCase() === poiIdLower) {
-      return entry;
-    }
-    if (!nameMatch && poiNameNorm && normalizePoiKey(entry.name) === poiNameNorm) {
-      nameMatch = entry;
-    }
+  const { byId, byName } = catalogIndexOf(catalogPois);
+  const exact = byId.get(poi.id.trim().toLowerCase());
+  if (exact) return exact;
+  const named = byName.get(normalizePoiKey(poi.name));
+  if (!named || differs(named.systemId, poi.systemId) || differs(named.parentBodyId, poi.parentBodyId)) {
+    return null;
   }
-  return nameMatch;
+  return named;
 }
 
 export interface SurfacePlacementResult {
@@ -282,14 +310,14 @@ export function resolveTerrainAssetUrl(baseUrl: string, rawPath: string): string
 }
 
 /**
- * Level ground under a small outpost. The game flattens terrain to the container origin
+ * Level ground under a small place: an outpost, or a `poi` such as a cave or bunker. The game flattens terrain to the container origin
  * there and our heightmaps do not, which leaves buildings floating or buried.
- * Null for anything that is not an outpost, or is too big to be one flat pad.
+ * Null for cities and stations, and for places too big to be one flat pad.
  */
 export function outpostPad(
   modules: ReadonlyArray<{ position: readonly number[]; category?: string }> | undefined,
 ): { radius: number; apron: number } | null {
-  if (!modules?.length || modules.some((m) => (m.category ?? '').toLowerCase() !== 'outpost')) {
+  if (!modules?.length || modules.some((m) => !/^(outpost|poi|bunker)$/i.test(m.category ?? ''))) {
     return null;
   }
   const reach = Math.max(...modules.map((m) => Math.hypot(m.position[0], m.position[2])));
