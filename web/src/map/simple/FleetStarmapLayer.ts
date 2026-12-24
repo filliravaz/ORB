@@ -16,11 +16,10 @@ import {
   assignSpreadIndices,
   isZeroCoords,
   markerKindFor,
-  shipClassKey,
   spreadOffset,
   surfaceForward,
 } from '../shared/playerMarkers.ts';
-import { ShipModelCache, type ShipClassAsset } from '../shared/ShipModelCache.ts';
+import { ShipModelCache } from '../shared/ShipModelCache.ts';
 
 export interface ProjectedLabel {
   id: string;
@@ -109,10 +108,9 @@ export class FleetStarmapLayer {
   private resolver: ReferenceFrameResolver;
   private trailsVisible = true;
   private readonly shipModels = new ShipModelCache();
-  private readonly shipRequested = new Set<string>();
   private readonly emptyGeo = new THREE.BufferGeometry();
   private spreadDirty = true;
-  private readonly spreadIndex = new Map<string, number>();
+  private spreadIndex = new Map<string, number>();
   private readonly poleAxis = { x: 0, y: 1, z: 0 };
   private readonly fwdScratch = { x: 0, y: 0, z: 0 };
   private spinSource: ((bodyId: string) => number) | null = null;
@@ -180,8 +178,7 @@ export class FleetStarmapLayer {
       for (const v of this.visuals.values()) {
         if (v.approximate && v.hasPosition) entries.push({ id: v.pilotId, anchorKey: v.anchorKey });
       }
-      this.spreadIndex.clear();
-      for (const [id, idx] of assignSpreadIndices(entries)) this.spreadIndex.set(id, idx);
+      this.spreadIndex = assignSpreadIndices(entries);
     }
 
     for (const pilotId in pilots) {
@@ -362,7 +359,7 @@ export class FleetStarmapLayer {
 
       // Marker kind: ship model when seated in a known class (lazy), otherwise the arrow
       const kind = markerKindFor(visual.locomotion, visual.shipClass);
-      const asset = kind === 'ship' ? this.shipAssetFor(visual.shipClass) : null;
+      const asset = kind === 'ship' ? this.shipModels.getOrRequest(visual.shipClass) : null;
       if (asset) {
         if (visual.shipGeomRef !== asset.geometry) {
           visual.shipMesh.geometry = asset.geometry;
@@ -807,19 +804,6 @@ export class FleetStarmapLayer {
       interpDurationMs: 200,
       aimDir: new THREE.Vector3(0, 1, 0),
     };
-  }
-
-  /** Returns the ship asset when loaded, null while loading or when unavailable; requests it once. */
-  private shipAssetFor(shipClass: string): ShipClassAsset | null {
-    if (!shipClass) return null;
-    const cached = this.shipModels.peek(shipClass);
-    if (cached !== undefined) return cached;
-    const key = shipClassKey(shipClass);
-    if (!this.shipRequested.has(key)) {
-      this.shipRequested.add(key);
-      void this.shipModels.request(shipClass);
-    }
-    return null;
   }
 
   private disposePilotVisual(visual: PilotVisual): void {

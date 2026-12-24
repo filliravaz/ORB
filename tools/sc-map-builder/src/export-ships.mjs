@@ -253,13 +253,13 @@ function normalMatrix(w) {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
     m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
     m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-  if (Math.abs(det) < 1e-12) return { inv: m, det, transposed: false };
+  if (Math.abs(det) < 1e-12) return { inv: m, det };
   const inv = [
     [(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det],
     [(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det],
     [(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det],
   ];
-  return { inv, det, transposed: true };
+  return { inv, det };
 }
 
 function applyPoint(w, x, y, z) {
@@ -427,17 +427,12 @@ export async function buildShipDocument(rawPath) {
   ];
   const outPos = new Float32Array(positions.length);
   const outNrm = new Float32Array(normals.length);
-  let zMin = Infinity;
-  let zMax = -Infinity;
   for (let i = 0; i < positions.length; i += 3) {
     const p = rot([positions[i], positions[i + 1], positions[i + 2]]);
     outPos[i] = p[0]; outPos[i + 1] = p[1]; outPos[i + 2] = p[2];
-    if (p[2] < zMin) zMin = p[2];
-    if (p[2] > zMax) zMax = p[2];
     const n = rot([normals[i], normals[i + 1], normals[i + 2]]);
     outNrm[i] = n[0]; outNrm[i + 1] = n[1]; outNrm[i + 2] = n[2];
   }
-  let lengthM = zMax - zMin; // replaced below by the post-simplification length
 
   // Weld by position only: the raw normals split vertices at hard edges, which leaves the
   // simplifier with a fragmented mesh it cannot reduce. Normals are rebuilt after simplifying.
@@ -473,7 +468,7 @@ export async function buildShipDocument(rawPath) {
     if (simpPos[i] < sMin) sMin = simpPos[i];
     if (simpPos[i] > sMax) sMax = simpPos[i];
   }
-  lengthM = sMax - sMin;
+  const lengthM = sMax - sMin;
   prim.setAttribute('NORMAL', out.createAccessor('normals').setType('VEC3').setArray(nrmBuf).setBuffer(buffer));
 
   await out.transform(quantize(), meshopt({ encoder: MeshoptEncoder, level: 'medium' }));

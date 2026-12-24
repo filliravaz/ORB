@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { useViewStore, type GraphicsMode } from '../../store/viewStore';
+import { useViewStore, type GraphicsMode, watchNightVision } from '../../store/viewStore';
 import {
   defaultOrbitOrientation,
   orbitOrientation,
@@ -8,7 +8,7 @@ import {
   rollOrientation,
   withPolarAngle,
 } from '../shared/freeOrbit';
-import { OrbitKeyboard } from '../shared/orbitKeyboard';
+import { OrbitKeyboard, isTextEntryTarget } from '../shared/orbitKeyboard';
 import type { CatalogPoiEntry, UniverseSystemData } from '../../types/assets';
 import { CelestialLayer } from './CelestialLayer';
 import {
@@ -121,13 +121,31 @@ function smoothstep01(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+const SKY_W = 512;
+const SKY_H = 256;
+let nebulaPixels: Uint8Array<ArrayBuffer> | null = null;
+
+/** The sky is deterministic and slow to bake, so engines share the pixels and own only a texture. */
+function createNebulaSkyTexture(): THREE.DataTexture {
+  nebulaPixels ??= bakeNebulaPixels();
+  const tex = new THREE.DataTexture(nebulaPixels, SKY_W, SKY_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Bakes a soft nebula + faint galactic band into an equirect texture once.
- * Runs only at scene construction; no per-frame cost.
+ * Runs once per page load; no per-frame cost.
  */
-function createNebulaSkyTexture(): THREE.DataTexture {
-  const w = 512;
-  const h = 256;
+function bakeNebulaPixels(): Uint8Array<ArrayBuffer> {
+  const w = SKY_W;
+  const h = SKY_H;
   const data = new Uint8Array(w * h * 4);
   // Palette (sRGB 0..1): deep space base, violet and teal nebula tints
   const baseR = 0.012, baseG = 0.024, baseB = 0.05;
@@ -175,15 +193,7 @@ function createNebulaSkyTexture(): THREE.DataTexture {
     }
   }
 
-  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
+  return data;
 }
 
 function createStarBucket(
@@ -986,16 +996,7 @@ export class StarmapEngine {
   private unsubNightVision: (() => void) | null = null;
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      (target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable)
-    ) {
-      return;
-    }
+    if (isTextEntryTarget(e.target)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     switch (e.key) {
@@ -1031,12 +1032,8 @@ export class StarmapEngine {
     el.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     this.orbitKeys.attach(window);
-    const applyNight = (on: boolean) => {
+    this.unsubNightVision = watchNightVision((on) => {
       this.ambientLight.intensity = on ? 0.9 : 0.32;
-    };
-    applyNight(useViewStore.getState().nightVision);
-    this.unsubNightVision = useViewStore.subscribe((st, prev) => {
-      if (st.nightVision !== prev.nightVision) applyNight(st.nightVision);
     });
   }
 

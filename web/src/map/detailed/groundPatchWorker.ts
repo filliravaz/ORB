@@ -39,20 +39,20 @@ async function build(req: GroundPatchRequest): Promise<GroundPatchReply | null> 
   const meta = (await (await get(resolveTerrainAssetUrl(base, entry.json))).json()) as TerrainBodyMeta;
   // Gas giants ship a stub pack without a splat map: there is no ground to draw
   if (!meta.splatMap) return null;
-  const buffer = await (await get(resolveTerrainAssetUrl(base, entry.bin))).arrayBuffer();
-  const heightmap = extractHeightmapU16(meta, buffer);
-  if (!heightmap) return null;
-  const extras = extractBodyExtras(meta, buffer);
   const ecoTiles: Array<TerrainEcoTileInput | null> = [];
-  await Promise.all(
-    (meta.ecos ?? []).map(async (eco) => {
+  const [buffer, universe] = await Promise.all([
+    get(resolveTerrainAssetUrl(base, entry.bin)).then((res) => res.arrayBuffer()),
+    get(`${base}/universe/${req.systemId}.json`).then(
+      (res) => res.json() as Promise<{ bodies?: { id: string; name: string; color?: string }[] }>,
+    ),
+    ...(meta.ecos ?? []).map(async (eco) => {
       const res = await get(resolveTerrainAssetUrl(base, eco.file));
       ecoTiles[eco.index] = { data: new Uint16Array(await res.arrayBuffer()), width: eco.width, height: eco.height };
     }),
-  );
-  const universe = (await (await get(`${base}/universe/${req.systemId}.json`)).json()) as {
-    bodies?: { id: string; name: string; color?: string }[];
-  };
+  ]);
+  const heightmap = extractHeightmapU16(meta, buffer);
+  if (!heightmap) return null;
+  const extras = extractBodyExtras(meta, buffer);
   const body = universe.bodies?.find((b) => b.id === req.bodyId);
   const patch = buildGroundPatch(
     { radius: entry.radius, heightmap, ecoTiles, frozenOcean: req.bodyId === 'stanton4', ...extras },

@@ -212,13 +212,8 @@ export function labelRank(
   tree: { bodyTiers: Map<string, LabelTier>; poiTiers: Map<string, LabelTier> },
 ): number {
   if (label.selected) return 0;
-  if (label.kind === 'belt') return TIER_RANK[label.moonRing ? 'moon' : 'other'];
-  if (label.kind === 'pilot') return label.hasSos ? TIER_RANK.station : TIER_RANK.other;
-  const tier =
-    label.kind === 'body'
-      ? tree.bodyTiers.get(label.id)
-      : tree.poiTiers.get(label.id);
-  return TIER_RANK[tier ?? 'other'];
+  if (label.kind === 'pilot' && label.hasSos) return TIER_RANK.station;
+  return TIER_RANK[labelTier(label, tree)];
 }
 
 export function labelTier(

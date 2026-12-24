@@ -33,6 +33,8 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { collectTree, compose, readContainer } from './poi-volumes.mjs';
+import { quatRotate } from './container-tree.mjs';
+import { p4kPathPattern } from './socpak.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,18 +84,8 @@ export function quatConj([qx, qy, qz, qw]) {
 export function rotateVec(q, v) {
   // Manifest quaternions are rounded to ~8 digits; normalise so the inverse is exact.
   const len = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
-  const [qx, qy, qz, qw] = q.map((c) => c / len);
-  const vx = v.x;
-  const vy = v.y;
-  const vz = v.z;
-  const tx = 2 * (qy * vz - qz * vy);
-  const ty = 2 * (qz * vx - qx * vz);
-  const tz = 2 * (qx * vy - qy * vx);
-  return {
-    x: vx + qw * tx + (qy * tz - qz * ty),
-    y: vy + qw * ty + (qz * tx - qx * tz),
-    z: vz + qw * tz + (qx * ty - qy * tx),
-  };
+  const [x, y, z] = quatRotate(q.map((c) => c / len), [v.x, v.y, v.z]);
+  return { x, y, z };
 }
 
 /** Body-frame point -> POI root frame (inverse of origin + R * local). */
@@ -192,7 +184,6 @@ export function extractBelts(records, universe, system) {
 // ---------- game containers ----------
 
 const run = promisify(execFile);
-const escapeRegex = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Resolves socpak names against Data.p4k and extracts them on demand (read-only on the game). */
 export async function openGameContainers({ p4k, starbreaker, extractDir }) {
@@ -217,7 +208,7 @@ export async function openGameContainers({ p4k, starbreaker, extractDir }) {
   const fetch = async (names) => {
     const wanted = names.map(entryOf).filter((e) => e && !existsSync(path.join(extractDir, e)));
     for (let i = 0; i < wanted.length; i += 40) {
-      const alternatives = wanted.slice(i, i + 40).map((e) => e.split('/').map(escapeRegex).join('[\\\\/]'));
+      const alternatives = wanted.slice(i, i + 40).map((e) => p4kPathPattern(e));
       await run(starbreaker, ['p4k', 'extract', '--p4k', p4k, '-o', extractDir, '--regex', `(?i)^(${alternatives.join('|')})$`]);
     }
   };
@@ -358,6 +349,7 @@ export async function buildOverlays({ staging, universeDir, poisDir, containers 
 
     const belts = extractBelts(records, universe, system);
     const lifts = [];
+    const bodyData = new Map();
     const zones = [];
     for (const poi of pois.filter((p) => p.systemId === system)) {
       const socpak = poi.socpakPath ?? SOCPAK_FALLBACK[poi.id];
@@ -376,7 +368,9 @@ export async function buildOverlays({ staging, universeDir, poisDir, containers 
         const file = containers.resolve(body);
         if (!file) report.gaps.push(`${poi.id}: parent body container ${body} not found`);
         else {
-          const data = (containers.read ?? readContainer)(file);
+          // Every POI on a body shares its container: read and parse it once.
+          let data = bodyData.get(file);
+          if (!data) bodyData.set(file, (data = (containers.read ?? readContainer)(file)));
           const place = (v) => bodyToPoiLocal(v, poi.origin, poi.rotationQuat);
           poiZones.push(
             ...data.zones

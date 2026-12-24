@@ -620,19 +620,13 @@ export async function buildPack({
         const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
         const lowerRef = rawRef.toLowerCase();
 
-        if (modulePathMap.has(rawRef)) {
-          const assetPath = modulePathMap.get(rawRef);
-          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
-        }
-        if (modulePathMap.has(lowerRef)) {
-          const assetPath = modulePathMap.get(lowerRef);
-          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
-        }
-
         const baseName = path.posix.basename(lowerRef);
-        if (basenameCounts.get(baseName) === 1 && basenameToAsset.has(baseName)) {
-          const assetPath = basenameToAsset.get(baseName);
-          return { assetPath, lodPaths: optimizedByAssetPath.get(assetPath)?.lodPaths };
+        const known =
+          modulePathMap.get(rawRef) ??
+          modulePathMap.get(lowerRef) ??
+          (basenameCounts.get(baseName) === 1 ? basenameToAsset.get(baseName) : undefined);
+        if (known !== undefined) {
+          return { assetPath: known, lodPaths: optimizedByAssetPath.get(known)?.lodPaths };
         }
 
         // Check direct staged file locations if not already in raw-modules/

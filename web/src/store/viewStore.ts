@@ -89,5 +89,13 @@ export const useViewStore = create<ViewState>((set, get) => ({
     }),
 }));
 
+/** Calls `apply` with the current night-vision state, then on every change; returns the unsubscribe. */
+export function watchNightVision(apply: (on: boolean) => void): () => void {
+  apply(useViewStore.getState().nightVision);
+  return useViewStore.subscribe((st, prev) => {
+    if (st.nightVision !== prev.nightVision) apply(st.nightVision);
+  });
+}
+
 // Apply the persisted night-vision state to the shared uniform at module load.
 applyNightVision(useViewStore.getState().nightVision);

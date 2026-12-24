@@ -44,7 +44,6 @@ export interface StarmapInspectorProps {
   onFlyBody: (bodyId: string) => void;
   onFlyPoi: (poiId: string) => void;
   onOpenPoiDetailed: (poiId: string) => void;
-  onOpenDefaultDetailed: (poiId: string) => void;
 }
 
 export function StarmapInspector(props: StarmapInspectorProps) {
@@ -63,7 +62,6 @@ export function StarmapInspector(props: StarmapInspectorProps) {
     onFlyBody,
     onFlyPoi,
     onOpenPoiDetailed,
-    onOpenDefaultDetailed,
   } = props;
 
   const hasSelection = Boolean(pilot || poi || body);
@@ -103,7 +101,7 @@ export function StarmapInspector(props: StarmapInspectorProps) {
               following={followingPilotId === pilot.pilotId}
               onToggleFollow={() => onToggleFollow(pilot.pilotId)}
               detailedPoiId={defaultDetailedPoiId}
-              onOpenDetailed={onOpenDefaultDetailed}
+              onOpenDetailed={onOpenPoiDetailed}
               onClear={onClearSelection}
             />
           )}

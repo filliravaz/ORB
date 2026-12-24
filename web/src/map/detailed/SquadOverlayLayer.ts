@@ -6,12 +6,11 @@ import {
 import { useFleetStore, type PilotState } from '../../store/fleetStore';
 import type { AssetVec3 } from '../../types/assets';
 import type { ActorHealthDto, AlertDto } from '../../types/telemetry';
-import { ShipModelCache, type ShipClassAsset } from '../shared/ShipModelCache.ts';
+import { ShipModelCache } from '../shared/ShipModelCache.ts';
 import {
   assignSpreadIndices,
   isZeroCoords,
   markerKindFor,
-  shipClassKey,
   spreadOffset,
 } from '../shared/playerMarkers.ts';
 
@@ -153,11 +152,10 @@ export class SquadOverlayLayer {
   private poiOrigin: AssetVec3 = { x: 0, y: 0, z: 0 };
   private elapsedSec = 0;
   private readonly shipModels = new ShipModelCache();
-  private readonly shipRequested = new Set<string>();
   private readonly emptyGeo = new THREE.BufferGeometry();
   private readonly arrowGeom: THREE.ConeGeometry;
   private spreadDirty = true;
-  private readonly spreadIdx = new Map<string, number>();
+  private spreadIdx = new Map<string, number>();
 
   // Shared geometries across all pilot markers
   private readonly beaconGeom: THREE.OctahedronGeometry;
@@ -245,8 +243,7 @@ export class SquadOverlayLayer {
       for (const e of this.entries.values()) {
         if (e.approximate && e.hasInitializedPos) entries.push({ id: e.pilotId, anchorKey: 'poi' });
       }
-      this.spreadIdx.clear();
-      for (const [id, idx] of assignSpreadIndices(entries)) this.spreadIdx.set(id, idx);
+      this.spreadIdx = assignSpreadIndices(entries);
     }
 
     for (const pilot of Object.values(pilots)) {
@@ -311,10 +308,6 @@ export class SquadOverlayLayer {
 
       entry.group.visible = true;
       entry.group.position.copy(entry.smoothedPos);
-      // Slight bob on the beacon diamond above the avatar base
-      entry.beaconMesh.position.y = 1.25 + Math.sin(this.elapsedSec * 3.2) * 0.12;
-      entry.beaconMesh.rotation.y = this.elapsedSec * 1.4;
-
       // Status color & SOS pulse
       const tacticalStatus = classifyPilotStatus(pilot);
       const statusHex = STATUS_HEX[tacticalStatus];
@@ -366,7 +359,7 @@ export class SquadOverlayLayer {
 
       // Marker: ship model when seated in a known class, otherwise an arrow (replaces the beacon)
       const kind = markerKindFor(pilot.status?.locomotion, pilot.status?.shipClass);
-      const asset = kind === 'ship' ? this.shipAssetFor(pilot.status?.shipClass ?? '') : null;
+      const asset = kind === 'ship' ? this.shipModels.getOrRequest(pilot.status?.shipClass ?? '') : null;
       entry.beaconMesh.visible = false;
       entry.shipMesh.visible = asset !== null;
       entry.arrowMesh.visible = asset === null;
@@ -433,19 +426,6 @@ export class SquadOverlayLayer {
     this.arrowGeom.dispose();
     this.shipModels.dispose();
     this.emptyGeo.dispose();
-  }
-
-  /** Returns the ship asset when loaded, null while loading or unavailable; requests it once. */
-  private shipAssetFor(shipClass: string): ShipClassAsset | null {
-    if (!shipClass) return null;
-    const cached = this.shipModels.peek(shipClass);
-    if (cached !== undefined) return cached;
-    const key = shipClassKey(shipClass);
-    if (!this.shipRequested.has(key)) {
-      this.shipRequested.add(key);
-      void this.shipModels.request(shipClass);
-    }
-    return null;
   }
 
   private createEntry(pilotId: string): PilotVisualEntry {

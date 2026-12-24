@@ -54,6 +54,15 @@ export class ShipModelCache {
     return this.ready.get(shipClassKey(shipClass));
   }
 
+  /** The asset when loaded, else `null`; starts the load if the class is not yet known. */
+  getOrRequest(shipClass: string): ShipClassAsset | null {
+    if (!shipClass) return null;
+    const cached = this.peek(shipClass);
+    if (cached !== undefined) return cached;
+    void this.request(shipClass);
+    return null;
+  }
+
   /** Starts loading a class if needed and resolves once it is known. Never rejects. */
   request(shipClass: string): Promise<ShipClassAsset | null> {
     const key = shipClassKey(shipClass);
