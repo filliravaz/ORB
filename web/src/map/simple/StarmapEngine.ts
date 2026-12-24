@@ -53,6 +53,9 @@ export interface StarmapRenderStats {
   frameCpuMs: { p50: number; p95: number };
   drawCalls: number;
   triangles: number;
+  /** Live GPU objects; WebGL does not report bytes. */
+  geometries: number;
+  textures: number;
 }
 
 export interface StarmapEngineCallbacks {
@@ -503,6 +506,8 @@ export class StarmapEngine {
       frameCpuMs: this.frameStats.percentiles(),
       drawCalls: calls,
       triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
     };
   }
 
