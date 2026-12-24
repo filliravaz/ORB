@@ -157,36 +157,33 @@ export function buildStarmapTree(system: UniverseSystemData | null): StarmapTree
   return { star, bodies, orphanPois, positionCount, bodyTiers, poiTiers };
 }
 
-/** Case-insensitive name match that keeps ancestors of any matching node. */
-export function filterStarmapTree(tree: StarmapTree, query: string): StarmapTree {
-  const q = query.trim().toLowerCase();
-  if (!q) return tree;
-
-  const hit = (name: string) => name.toLowerCase().includes(q);
+/** Keeps the matching bodies and POIs plus the ancestors of anything kept. */
+export function filterStarmapTree(
+  tree: StarmapTree,
+  bodyIds: ReadonlySet<string>,
+  poiIds: ReadonlySet<string>,
+): StarmapTree {
+  const keep = (p: PoiSummaryData) => poiIds.has(p.id);
   const bodies: BodyNode[] = [];
   let positionCount = 0;
 
   for (const node of tree.bodies) {
-    const bodyHit = hit(node.body.name);
     const moons: MoonNode[] = [];
     for (const m of node.moons) {
-      const moonHit = bodyHit || hit(m.body.name);
-      const pois = m.pois.filter((p) => moonHit || hit(p.name));
-      if (moonHit || pois.length > 0) {
-        moons.push({ body: m.body, pois: moonHit ? m.pois : pois });
-      }
+      const pois = m.pois.filter(keep);
+      if (bodyIds.has(m.body.id) || pois.length > 0) moons.push({ body: m.body, pois });
     }
-    const pois = node.pois.filter((p) => bodyHit || hit(p.name));
-    if (bodyHit || pois.length > 0 || moons.length > 0) {
+    const pois = node.pois.filter(keep);
+    if (bodyIds.has(node.body.id) || pois.length > 0 || moons.length > 0) {
       const poiCount = pois.length + moons.reduce((n, m) => n + m.pois.length, 0);
       bodies.push({ body: node.body, moons, pois, poiCount });
       positionCount += 1 + moons.length + poiCount;
     }
   }
 
-  const orphanPois = tree.orphanPois.filter((p) => hit(p.name));
+  const orphanPois = tree.orphanPois.filter(keep);
   positionCount += orphanPois.length;
-  const starHit = tree.star ? hit(tree.star.name) : false;
+  const starHit = tree.star ? bodyIds.has(tree.star.id) : false;
   if (starHit) positionCount += 1;
 
   return {
@@ -197,23 +194,6 @@ export function filterStarmapTree(tree: StarmapTree, query: string): StarmapTree
     bodyTiers: tree.bodyTiers,
     poiTiers: tree.poiTiers,
   };
-}
-
-const TIER_RANK: Record<LabelTier, number> = {
-  planet: 1,
-  moon: 2,
-  station: 3,
-  other: 4,
-};
-
-/** Lower is more important. Selected labels always win; SOS pilots are promoted to the station tier. */
-export function labelRank(
-  label: ProjectedLabel,
-  tree: { bodyTiers: Map<string, LabelTier>; poiTiers: Map<string, LabelTier> },
-): number {
-  if (label.selected) return 0;
-  if (label.kind === 'pilot' && label.hasSos) return TIER_RANK.station;
-  return TIER_RANK[labelTier(label, tree)];
 }
 
 export function labelTier(
