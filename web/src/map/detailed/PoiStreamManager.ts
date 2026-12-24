@@ -3,12 +3,6 @@ import type {
   PoiModuleInstance,
   PoiModuleLodPaths,
 } from '../../types/assets.ts';
-import {
-  type AssetPriority,
-  type AssetRequestManager,
-  sharedAssetRequestManager,
-} from '../shared/AssetRequestManager.ts';
-
 export type PoiLodTier = 'far' | 'mid' | 'full';
 
 const FULL_MAX_RATIO = 6;
@@ -18,12 +12,6 @@ const LOD_FALLBACK_ORDER: Record<PoiLodTier, readonly PoiLodTier[]> = {
   full: ['full', 'mid', 'far'],
   mid: ['mid', 'full', 'far'],
   far: ['far', 'mid', 'full'],
-};
-
-const TIER_PRIORITY: Record<PoiLodTier, AssetPriority> = {
-  full: 'high',
-  mid: 'normal',
-  far: 'low',
 };
 
 export function getBoundingSphereRadius(
@@ -117,110 +105,4 @@ export function selectModuleAssetPath(
 
   const chosen = lodPaths[tier]?.trim() || module.assetPath;
   return { assetPath: chosen, tier };
-}
-
-function resolveAssetUrl(assetBaseUrl: string, relativePath: string): string {
-  const trimmed = relativePath.trim();
-  if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('/')
-  ) {
-    return trimmed;
-  }
-  const base = assetBaseUrl.replace(/\/+$/, '');
-  return `${base}/${trimmed.replace(/^\/+/, '')}`;
-}
-
-export interface PoiStreamFetchResult {
-  moduleId: string;
-  tier: PoiLodTier;
-  url: string;
-  buffer: ArrayBuffer;
-}
-
-/**
- * Streams POI module LOD buffers through `AssetRequestManager` with priority
- * ordering, in-flight deduplication, and stale-tier cancellation.
- */
-export class PoiStreamManager {
-  private readonly requestManager: AssetRequestManager;
-  private readonly activeControllers = new Map<string, AbortController>();
-  private readonly activeTiers = new Map<string, PoiLodTier>();
-
-  constructor(requestManager: AssetRequestManager = sharedAssetRequestManager) {
-    this.requestManager = requestManager;
-  }
-
-  public resolveModuleLodUrl(
-    module: PoiModuleInstance,
-    tier: PoiLodTier,
-    assetBaseUrl: string,
-  ): string {
-    const rawPath = module.lodPaths?.[tier]?.trim() || module.assetPath;
-    return resolveAssetUrl(assetBaseUrl, rawPath);
-  }
-
-  public async fetchModuleLod(
-    module: PoiModuleInstance,
-    distanceMeters: number,
-    assetBaseUrl: string,
-    options: { bias?: number; signal?: AbortSignal } = {},
-  ): Promise<PoiStreamFetchResult> {
-    const radius = getBoundingSphereRadius(module.boundingSphere);
-    const tier = selectPoiLodTier(
-      distanceMeters,
-      radius,
-      options.bias ?? 0,
-      module.lodPaths,
-    );
-    const url = this.resolveModuleLodUrl(module, tier, assetBaseUrl);
-
-    const existingController = this.activeControllers.get(module.id);
-    if (existingController) {
-      existingController.abort();
-      this.activeControllers.delete(module.id);
-    }
-
-    const controller = new AbortController();
-    this.activeControllers.set(module.id, controller);
-    this.activeTiers.set(module.id, tier);
-
-    const onExternalAbort = () => controller.abort(options.signal?.reason);
-    if (options.signal) {
-      if (options.signal.aborted) {
-        controller.abort(options.signal.reason);
-      } else {
-        options.signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
-
-    try {
-      const buffer = await this.requestManager.fetchArrayBuffer(url, {
-        priority: TIER_PRIORITY[tier],
-        signal: controller.signal,
-      });
-      return { moduleId: module.id, tier, url, buffer };
-    } finally {
-      options.signal?.removeEventListener('abort', onExternalAbort);
-      if (this.activeControllers.get(module.id) === controller) {
-        this.activeControllers.delete(module.id);
-        this.activeTiers.delete(module.id);
-      }
-    }
-  }
-
-  public cancelModule(moduleId: string): void {
-    this.activeControllers.get(moduleId)?.abort();
-    this.activeControllers.delete(moduleId);
-    this.activeTiers.delete(moduleId);
-  }
-
-  public dispose(): void {
-    for (const controller of this.activeControllers.values()) {
-      controller.abort();
-    }
-    this.activeControllers.clear();
-    this.activeTiers.clear();
-  }
 }

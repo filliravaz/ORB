@@ -8,11 +8,9 @@ import {
 } from './qualityPresets.ts';
 import {
   getBoundingSphereRadius,
-  PoiStreamManager,
   selectModuleAssetPath,
   selectPoiLodTier,
 } from '../detailed/PoiStreamManager.ts';
-import { AssetRequestManager } from './AssetRequestManager.ts';
 
 test('FloatingOriginCamera recenters only when distance exceeds threshold', () => {
   const cam = new FloatingOriginCamera([0, 0, 0], [0, 0, 0]);
@@ -172,90 +170,4 @@ test('selectModuleAssetPath respects lodPaths, bias, and disallowFullLod', () =>
     ),
     { assetPath: 'modules/only.glb', tier: 'full' },
   );
-});
-
-function createControlledRequestManager() {
-  const requests: Array<{
-    url: string;
-    priority: string | undefined;
-    signal: AbortSignal | undefined;
-    resolve: (buf: ArrayBuffer) => void;
-    reject: (err: unknown) => void;
-  }> = [];
-
-  const mock = {
-    fetchArrayBuffer(
-      url: string,
-      options: { priority?: string; signal?: AbortSignal } = {},
-    ): Promise<ArrayBuffer> {
-      return new Promise<ArrayBuffer>((resolve, reject) => {
-        const entry = { url, priority: options.priority, signal: options.signal, resolve, reject };
-        requests.push(entry);
-        options.signal?.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        });
-      });
-    },
-  } as unknown as AssetRequestManager;
-
-  return { mock, requests };
-}
-
-const sampleModule = {
-  id: 'mod-a',
-  assetPath: 'pois/p/mod_full.glb',
-  position: [0, 0, 0] as [number, number, number],
-  boundingSphere: { center: [0, 0, 0] as [number, number, number], radius: 10 },
-  lodPaths: {
-    full: 'pois/p/mod_full.glb',
-    mid: 'pois/p/mod_mid.glb',
-    far: 'pois/p/mod_far.glb',
-  },
-};
-
-test('PoiStreamManager aborts previous in-flight request on same-tier overwrite and stale-tier switch', async () => {
-  const { mock, requests } = createControlledRequestManager();
-  const stream = new PoiStreamManager(mock);
-
-  // First request at 'mid' tier (distance 100 / radius 10 = 10)
-  const p1 = stream.fetchModuleLod(sampleModule, 100, '/map-assets');
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, '/map-assets/pois/p/mod_mid.glb');
-  assert.equal(requests[0].priority, 'normal');
-
-  // Same-tier overwrite must abort p1
-  const p2 = stream.fetchModuleLod(sampleModule, 120, '/map-assets');
-  await assert.rejects(p1, { name: 'AbortError' });
-  assert.equal(requests[0].signal?.aborted, true);
-  assert.equal(requests[1].signal?.aborted, false);
-
-  // Stale-tier switch ('mid' -> 'full') must abort p2
-  const p3 = stream.fetchModuleLod(sampleModule, 20, '/map-assets');
-  await assert.rejects(p2, { name: 'AbortError' });
-  assert.equal(requests[1].signal?.aborted, true);
-  assert.equal(requests[2].url, '/map-assets/pois/p/mod_full.glb');
-  assert.equal(requests[2].priority, 'high');
-
-  requests[2].resolve(new ArrayBuffer(8));
-  const res = await p3;
-  assert.equal(res.tier, 'full');
-  assert.equal(res.buffer.byteLength, 8);
-});
-
-test('PoiStreamManager.cancelModule and dispose abort active requests and clear activeTiers', async () => {
-  const { mock, requests } = createControlledRequestManager();
-  const stream = new PoiStreamManager(mock);
-
-  const p1 = stream.fetchModuleLod(sampleModule, 300, '/map-assets');
-  assert.equal(requests[0].priority, 'low');
-  stream.cancelModule('mod-a');
-  await assert.rejects(p1, { name: 'AbortError' });
-  assert.equal(requests[0].signal?.aborted, true);
-
-  const p2 = stream.fetchModuleLod(sampleModule, 20, '/map-assets');
-  stream.dispose();
-  await assert.rejects(p2, { name: 'AbortError' });
-  assert.equal(requests[1].signal?.aborted, true);
 });

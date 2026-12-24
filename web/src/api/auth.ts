@@ -26,10 +26,6 @@ export function getAuthProviders(): Promise<AuthProviderDto[]> {
   return apiFetch<AuthProviderDto[]>('/api/auth/providers');
 }
 
-export function getDiscordLoginUrl(): string {
-  return '/api/auth/login/discord';
-}
-
 export function logout(): Promise<void> {
   return apiFetch<void>('/api/auth/logout', { method: 'POST' });
 }
