@@ -343,18 +343,16 @@ export async function compileSystem({
 const humanize = (recordName) =>
   recordName.replace(/^[A-Za-z]+\d+[a-z]?_/, '').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
 
-/** Places without a name of their own get their label, numbered per body when there are several. */
+/** Nameless places get their label. Names that repeat on a body are numbered: the game calls dozens "Cave". */
 function nameUnnamed(pois, sources) {
   const groups = new Map();
   pois.forEach((poi, i) => {
-    if (poi.name) return;
-    const key = `${poi.parentBodyId}|${sources[i].label}`;
-    groups.set(key, [...(groups.get(key) ?? []), i]);
+    poi.name ||= sources[i].label;
+    const key = `${poi.parentBodyId}|${poi.name}`;
+    groups.set(key, [...(groups.get(key) ?? []), poi]);
   });
   for (const group of groups.values()) {
-    group.forEach((i, n) => {
-      pois[i].name = group.length > 1 ? `${sources[i].label} ${n + 1}` : sources[i].label;
-    });
+    if (group.length > 1) group.forEach((poi, n) => { poi.name = `${poi.name} ${n + 1}`; });
   }
 }
 

@@ -115,12 +115,13 @@ test('containers nested in a region compose its rotation', async () => {
   assert.ok(Math.abs(data.pois[0].position.x - 100990) < 1e-6);
 });
 
-test('the same record at several places gives stable, distinct ids', async () => {
+test('the same record at several places gives stable, distinct ids and numbered names', async () => {
   const at = (pos) => child({ name: 'shelter', record: 'r-outpost', pos });
   guid = 100;
   const { data } = await compile(doc(at('0,0,1000'), at('0,1000,0')));
   assert.equal(data.pois[0].id, 'alpha1-emshelter-one');
   assert.match(data.pois[1].id, /^alpha1-emshelter-one-\d{8}$/);
+  assert.deepEqual(data.pois.map((p) => p.name), ['Shelter One 1', 'Shelter One 2']);
 });
 
 test('one place listed twice is one POI, and the star map record wins', async () => {
