@@ -12,6 +12,7 @@
   },
   "scripts": {
     "extract": "node src/extract-starbreaker.mjs",
+    "compile-universe": "node src/compile-universe.mjs",
     "build-pack": "node src/build-pack.mjs",
     "embed-textures": "node src/embed-textures.mjs",
     "validate": "node src/build-pack.mjs --validate",

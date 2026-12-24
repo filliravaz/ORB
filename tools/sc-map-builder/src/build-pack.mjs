@@ -8,12 +8,14 @@ import {
   optimizeGlbFile,
   TEXTURE_MODES,
 } from './optimize-glb.mjs';
+import { addPoiFields, buildPoiIndex, poiCoverage } from './poi-index.mjs';
 import {
   isSafeRelativePath,
   isTerrainAssetKey,
   VALID_TIERS,
   validateCatalog,
   validatePlanetAtmo,
+  validatePoiIndex,
   validatePoiManifest,
   validateTerrainIndex,
   validateUniverseSystem,
@@ -72,6 +74,12 @@ async function writeJsonFile(filePath, data) {
   await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
+/** For the large files: indentation would add about half to their size. */
+async function writeCompactJsonFile(filePath, data) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, JSON.stringify(data), 'utf8');
+}
+
 function isWithinDir(baseDir, targetPath) {
   const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -103,6 +111,7 @@ function printHelp() {
 Usage:
   node src/build-pack.mjs --input <stagingDir> [options]
   node src/build-pack.mjs --validate <packDir>
+  node src/build-pack.mjs --upgrade <packDir> --output <dir>
   node src/build-pack.mjs --init-template <stagingDir>
 
 Options:
@@ -113,6 +122,9 @@ Options:
   --textures <mode>       Module texture mode: none | low | standard (default: "none")
   --lods                  Emit simplified mid/far LOD GLBs and record lodPaths in manifest.json
   --planet-res <px>       Planet equirectangular max width: 512 | 2048 (default: 512)
+  --report-coverage <file> Write POI numbers as JSON: types, unclassified, no coordinates, no 3D
+  --upgrade <dir>         Classify the POIs of a v1 pack; writes catalog, index and universe JSON
+                          to --output (required, may be the pack itself)
   --validate <dir>        Validate an existing map-assets/ pack and exit non-zero on errors
   --init-template <dir>   Create an empty staging folder structure with README.md
   -h, --help              Show this help text
@@ -122,12 +134,14 @@ Options:
 function parseArgs(argv) {
   const opts = {
     input: null,
-    output: DEFAULT_OUTPUT_DIR,
+    output: null,
     gameVersion: 'custom',
     tiers: 'universe,planets,pois',
     textures: 'none',
     lods: false,
     planetRes: 512,
+    reportCoverage: null,
+    upgrade: null,
     validate: null,
     initTemplate: null,
     help: false,
@@ -171,6 +185,14 @@ function parseArgs(argv) {
       opts.planetRes = Number(readValue(arg, i++));
     } else if (arg.startsWith('--planet-res=')) {
       opts.planetRes = Number(arg.slice('--planet-res='.length));
+    } else if (arg === '--report-coverage') {
+      opts.reportCoverage = readValue(arg, i++);
+    } else if (arg.startsWith('--report-coverage=')) {
+      opts.reportCoverage = arg.slice('--report-coverage='.length);
+    } else if (arg === '--upgrade') {
+      opts.upgrade = readValue(arg, i++);
+    } else if (arg.startsWith('--upgrade=')) {
+      opts.upgrade = arg.slice('--upgrade='.length);
     } else if (arg === '--validate') {
       opts.validate = readValue(arg, i++);
     } else if (arg.startsWith('--validate=')) {
@@ -314,6 +336,7 @@ export async function buildPack({
   textures = 'none',
   lods = false,
   planetRes = 512,
+  reportCoverage = null,
 }) {
   const inputRoot = path.resolve(inputDir);
   const outputRoot = path.resolve(outputDir);
@@ -751,7 +774,7 @@ export async function buildPack({
         }
       }
 
-      await writeJsonFile(path.join(outputRoot, outManifestRel), manifest);
+      await writeCompactJsonFile(path.join(outputRoot, outManifestRel), manifest);
       detailedPoiManifestById.set(manifest.id, outManifestRel);
       poiEntries.push({
         id: manifest.id,
@@ -780,17 +803,36 @@ export async function buildPack({
 
   // --- Tier: universe (system hierarchy JSONs) ---
   const systemEntries = [];
+  let poiIndexPath;
   if (enabledTiers.has('universe')) {
     const universeDir = path.join(inputRoot, 'universe');
-    const sysFiles = (await walkFiles(universeDir)).filter(
-      (f) => path.extname(f).toLowerCase() === '.json',
-    );
-
-    for (const sysFile of sysFiles) {
+    const systems = [];
+    for (const sysFile of await walkFiles(universeDir)) {
       const rel = toPosix(path.relative(universeDir, sysFile));
-      const outRel = `universe/${rel}`;
-      const sysData = await readJsonFile(sysFile);
+      // extract-starbreaker leaves the game's own records in universe/raw-dcb/.
+      if (path.extname(rel).toLowerCase() !== '.json' || rel.startsWith('raw-')) continue;
+      systems.push({ rel, sysData: await readJsonFile(sysFile) });
+    }
+    const allSystems = systems.map(({ sysData }) => sysData);
+    const systemIds = allSystems.map((s) => s.id);
+    for (const sysData of allSystems) {
+      addPoiFields(sysData, systemIds);
+      for (const poi of sysData.pois ?? []) {
+        if (poi.category && !poiCategoryById.has(poi.id)) {
+          poiCategoryById.set(poi.id, poi.category);
+        }
+        const builtManifest = detailedPoiManifestById.get(poi.id);
+        if (builtManifest) {
+          poi.manifestPath = builtManifest;
+          poi.hasDetailedManifest = true;
+        }
+      }
+    }
+    // Before validation, which stops at the bad POIs this report lists.
+    if (reportCoverage) await writeJsonFile(path.resolve(reportCoverage), poiCoverage(allSystems));
 
+    for (const { rel, sysData } of systems) {
+      const outRel = `universe/${rel}`;
       const check = validateUniverseSystem(sysData);
       if (!check.valid) {
         throw new Error(
@@ -805,18 +847,7 @@ export async function buildPack({
         }
       }
 
-      for (const poi of sysData.pois ?? []) {
-        if (poi.category && !poiCategoryById.has(poi.id)) {
-          poiCategoryById.set(poi.id, poi.category);
-        }
-        const builtManifest = detailedPoiManifestById.get(poi.id);
-        if (builtManifest) {
-          poi.manifestPath = builtManifest;
-          poi.hasDetailedManifest = true;
-        }
-      }
-
-      await writeJsonFile(path.join(outputRoot, outRel), sysData);
+      await writeCompactJsonFile(path.join(outputRoot, outRel), sysData);
       systemEntries.push({
         id: sysData.id,
         name: sysData.name,
@@ -829,6 +860,8 @@ export async function buildPack({
 
     if (systemEntries.length > 0) {
       producedTiers.push('universe');
+      poiIndexPath = 'index.json';
+      await writeCompactJsonFile(path.join(outputRoot, poiIndexPath), buildPoiIndex(allSystems, gameVersion));
     }
   }
 
@@ -844,7 +877,8 @@ export async function buildPack({
   );
 
   const catalog = {
-    version: '1',
+    version: '2',
+    ...(poiIndexPath ? { poiIndexPath } : {}),
     generatedAt: new Date().toISOString(),
     gameVersion,
     tiers: orderedTiers,
@@ -867,6 +901,42 @@ export async function buildPack({
     stats,
     warnings: Array.from(warnings),
   };
+}
+
+/**
+ * Turns a v1 pack into v2 without the extracted game files: classifies its POIs and writes the JSON
+ * files that change (catalog, index, universe). Models, textures and manifests are not touched.
+ */
+export async function upgradePack({ packDir, outputDir, reportCoverage = null }) {
+  if (!outputDir) throw new Error('--upgrade needs --output <dir> (it may be the pack itself)');
+  const packRoot = path.resolve(packDir);
+  const outputRoot = path.resolve(outputDir);
+
+  const catalog = await readJsonFile(path.join(packRoot, 'catalog.json'));
+  const check = validateCatalog(catalog);
+  if (!check.valid) throw new Error(`Invalid catalog.json:\n  - ${check.errors.join('\n  - ')}`);
+
+  const systems = await Promise.all(catalog.systems.map((s) => readJsonFile(path.join(packRoot, s.path))));
+  const systemIds = catalog.systems.map((s) => s.id);
+  systems.forEach((sysData, i) => {
+    addPoiFields(sysData, systemIds);
+    const result = validateUniverseSystem(sysData);
+    if (!result.valid) {
+      throw new Error(`Invalid ${catalog.systems[i].path}:\n  - ${result.errors.join('\n  - ')}`);
+    }
+  });
+
+  // Nothing is written before every system has passed, so a bad pack is never left half upgraded.
+  const poiIndexPath = 'index.json';
+  for (const [i, sysData] of systems.entries()) {
+    await writeCompactJsonFile(path.join(outputRoot, catalog.systems[i].path), sysData);
+  }
+  await writeCompactJsonFile(path.join(outputRoot, poiIndexPath), buildPoiIndex(systems, catalog.gameVersion));
+  await writeJsonFile(path.join(outputRoot, 'catalog.json'), { ...catalog, version: '2', poiIndexPath });
+
+  const coverage = poiCoverage(systems);
+  if (reportCoverage) await writeJsonFile(path.resolve(reportCoverage), coverage);
+  return { outputRoot, coverage };
 }
 
 /**
@@ -909,6 +979,7 @@ export async function validatePack(packDir) {
   }
 
   const knownSystemIds = new Set();
+  const universePoiIds = [];
 
   for (const sysEntry of catalog.systems) {
     knownSystemIds.add(sysEntry.id);
@@ -962,10 +1033,31 @@ export async function validatePack(packDir) {
     }
 
     for (const poiSummary of sysData.pois ?? []) {
+      universePoiIds.push(poiSummary.id);
       await checkOptionalAssetRef(poiSummary.manifestPath, `poi "${poiSummary.id}".manifestPath`);
     }
 
     summary.systems += 1;
+  }
+
+  if (catalog.poiIndexPath) {
+    const indexPath = path.join(root, catalog.poiIndexPath);
+    if (!(await exists(indexPath))) {
+      errors.push(`Missing POI index referenced by catalog: ${catalog.poiIndexPath}`);
+    } else {
+      try {
+        const index = await readJsonFile(indexPath);
+        const res = validatePoiIndex(index);
+        errors.push(...res.errors.map((e) => `[${catalog.poiIndexPath}] ${e}`));
+        // Search opens what the index lists, so it must hold exactly the POIs of the universe files.
+        if (res.valid && [...index.id].sort().join('\n') !== [...universePoiIds].sort().join('\n')) {
+          errors.push(`[${catalog.poiIndexPath}] does not list the same POIs as the universe files`);
+        }
+        summary.checkedFiles += 1;
+      } catch (err) {
+        errors.push(`Failed to parse ${catalog.poiIndexPath}: ${err.message}`);
+      }
+    }
   }
 
   for (const poiEntry of catalog.pois) {
@@ -1159,6 +1251,11 @@ export async function validatePack(packDir) {
   };
 }
 
+function printPoiCoverage({ totalPois, byType, unclassified, without3d }) {
+  console.log(`     POIs: ${totalPois} | unclassified: ${unclassified.length} | without 3D: ${without3d}`);
+  console.log(`     by type: ${Object.entries(byType).map(([type, n]) => `${type} ${n.total}`).join(', ')}`);
+}
+
 async function runCli(argv) {
   const opts = parseArgs(argv);
   if (opts.help) {
@@ -1166,13 +1263,13 @@ async function runCli(argv) {
     return;
   }
 
-  const actions = [opts.initTemplate, opts.validate, opts.input].filter(Boolean);
+  const actions = [opts.initTemplate, opts.validate, opts.upgrade, opts.input].filter(Boolean);
   if (actions.length === 0) {
     printHelp();
-    throw new Error('Specify one of: --input <dir>, --validate <dir>, or --init-template <dir>');
+    throw new Error('Specify one of: --input <dir>, --upgrade <dir>, --validate <dir>, or --init-template <dir>');
   }
   if (actions.length > 1) {
-    throw new Error('Use only one mode at a time: --input, --validate, or --init-template');
+    throw new Error('Use only one mode at a time: --input, --upgrade, --validate, or --init-template');
   }
 
   if (opts.initTemplate) {
@@ -1199,14 +1296,26 @@ async function runCli(argv) {
     return;
   }
 
+  if (opts.upgrade) {
+    const { outputRoot, coverage } = await upgradePack({
+      packDir: opts.upgrade,
+      outputDir: opts.output,
+      reportCoverage: opts.reportCoverage,
+    });
+    console.log(`[ok] Wrote catalog.json, index.json and universe/ (pack v2) to ${outputRoot}`);
+    printPoiCoverage(coverage);
+    return;
+  }
+
   const res = await buildPack({
     inputDir: opts.input,
-    outputDir: opts.output,
+    outputDir: opts.output ?? undefined,
     gameVersion: opts.gameVersion,
     tiers: opts.tiers,
     textures: opts.textures,
     lods: opts.lods,
     planetRes: opts.planetRes,
+    reportCoverage: opts.reportCoverage,
   });
 
   console.log(`[ok] Wrote pack to ${res.outputRoot}`);

@@ -5,6 +5,7 @@ import {
   ALL_STEPS,
   ATMO_DCB_FILTERS,
   BUILD_PACK_SCRIPT,
+  COMPILE_UNIVERSE_SCRIPT,
   EMBED_TEXTURES_SCRIPT,
   TERRAIN_P4K_REGEXES,
   UNIVERSE_DCB_FILTERS,
@@ -142,6 +143,10 @@ describe('extract-starbreaker buildExtractionPlan', () => {
       universeP4k.map((p) => p.args[p.args.indexOf('--regex') + 1]),
       UNIVERSE_P4K_REGEXES,
     );
+
+    const compile = plan.findIndex((p) => p.args[0] === COMPILE_UNIVERSE_SCRIPT);
+    assert.equal(plan[compile].step, 'universe');
+    assert.ok(compile > plan.indexOf(universeP4k.at(-1)), 'compiles after everything is extracted');
 
     const atmoDcb = plan.filter((p) => p.step === 'atmo' && p.args[0] === 'dcb');
     assert.deepEqual(

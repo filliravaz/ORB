@@ -10,6 +10,7 @@ const TOOL_ROOT = path.resolve(__dirname, '..');
 
 export const DEFAULT_OUTPUT_DIR = path.resolve(TOOL_ROOT, '../../map-assets');
 export const EMBED_TEXTURES_SCRIPT = path.join(__dirname, 'embed-textures.mjs');
+export const COMPILE_UNIVERSE_SCRIPT = path.join(__dirname, 'compile-universe.mjs');
 export const BUILD_PACK_SCRIPT = path.join(__dirname, 'build-pack.mjs');
 
 export const ALL_STEPS = [
@@ -41,9 +42,10 @@ export const ATMO_DCB_FILTERS = [
 ];
 
 // P4K --regex matches backslash-separated paths (e.g. Data\ObjectContainers\...).
-// System socpaks contain plaintext <ObjectContainer> XML with orbital pos/rot & starMapRecord UUIDs.
+// System and body socpaks contain plaintext <ObjectContainer> XML with pos/rot & starMapRecord UUIDs.
+// The body ones (planets and moons) list everything on the ground.
 export const UNIVERSE_P4K_REGEXES = [
-  '(?i)^Data\\\\ObjectContainers\\\\PU\\\\system\\\\(stanton\\\\stantonsystem|pyro\\\\pyrosystem|nyx\\\\nyxsystem)\\.socpak$',
+  '(?i)^Data\\\\ObjectContainers\\\\PU\\\\system\\\\(stanton|pyro|nyx)\\\\(stanton|pyro|nyx)(system|\\d+[a-z]?)\\.socpak$',
   '(?i)^Data\\\\Localization\\\\english\\\\global\\.ini$',
 ];
 
@@ -337,6 +339,20 @@ export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [], gl
         args: ['p4k', 'extract', '--p4k', p4k, '-o', p4kOutDir, '--regex', regex],
       });
     }
+    plan.push({
+      step: 'universe',
+      label: 'Compile universe/<system>.json',
+      command: process.execPath,
+      args: [
+        COMPILE_UNIVERSE_SCRIPT,
+        '--staging',
+        staging,
+        '--output',
+        staging,
+        '--report-coverage',
+        path.join(staging, 'audit', 'universe-coverage.json'),
+      ],
+    });
   }
 
   if (stepSet.has('planets')) {

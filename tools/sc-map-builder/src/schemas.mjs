@@ -5,6 +5,8 @@
  * and `PoiAssetLoader.ts`.
  */
 
+import { POI_FRAME_TYPES, POI_TYPES } from './poi-taxonomy.mjs';
+
 export const VALID_TIERS = new Set(['universe', 'planets', 'terrain', 'pois']);
 
 function isPlainObject(value) {
@@ -142,6 +144,14 @@ function validateCelestialBody(body, path, errors) {
   }
 }
 
+const POI_ENUM_FIELDS = {
+  poiType: POI_TYPES,
+  frameType: POI_FRAME_TYPES,
+  security: ['armistice', 'hostile'],
+  gateState: ['open', 'closed'],
+  confidence: ['confirmed', 'inferred', 'procedural'],
+};
+
 function validatePoiSummary(poi, path, errors) {
   if (!isPlainObject(poi)) {
     errors.push(`${path}: expected object`);
@@ -175,6 +185,20 @@ function validatePoiSummary(poi, path, errors) {
   if (poi.hasDetailedManifest !== undefined && typeof poi.hasDetailedManifest !== 'boolean') {
     errors.push(`${path}.hasDetailedManifest: expected boolean`);
   }
+  // Pack v2 fields; v1 packs have none of them.
+  for (const [key, allowed] of Object.entries(POI_ENUM_FIELDS)) {
+    if (poi[key] !== undefined && !allowed.includes(poi[key])) {
+      errors.push(`${path}.${key}: expected one of ${allowed.join(', ')}`);
+    }
+  }
+  for (const key of ['quantumTarget', 'hasLootAnchors']) {
+    if (poi[key] !== undefined && typeof poi[key] !== 'boolean') {
+      errors.push(`${path}.${key}: expected boolean`);
+    }
+  }
+  if (poi.gateTargetSystemId !== undefined && !isNonEmptyString(poi.gateTargetSystemId)) {
+    errors.push(`${path}.gateTargetSystemId: expected non-empty string`);
+  }
 }
 
 /**
@@ -195,6 +219,9 @@ export function validateCatalog(data) {
   }
   if (data.gameVersion !== undefined && !isNonEmptyString(data.gameVersion)) {
     errors.push('catalog.gameVersion: expected non-empty string');
+  }
+  if (data.poiIndexPath !== undefined && !isSafeRelativePath(data.poiIndexPath)) {
+    errors.push('catalog.poiIndexPath: expected safe relative POSIX path');
   }
   if (data.tiers !== undefined) {
     if (!Array.isArray(data.tiers)) {
@@ -275,6 +302,48 @@ export function validateCatalog(data) {
     });
   }
 
+  return { valid: errors.length === 0, errors };
+}
+
+const POI_INDEX_COLUMNS = {
+  id: [isNonEmptyString, 'non-empty string'],
+  name: [isNonEmptyString, 'non-empty string'],
+  systemId: [isNonEmptyString, 'non-empty string'],
+  parentBodyId: [(v) => v === null || isNonEmptyString(v), 'non-empty string or null'],
+  poiType: [(v) => POI_TYPES.includes(v), 'known POI type'],
+  frameType: [(v) => POI_FRAME_TYPES.includes(v), 'known frame type'],
+  quantumTarget: [(v) => v === 0 || v === 1, '0 or 1'],
+};
+
+/**
+ * Validates `PoiIndex` (`index.json`, pack v2).
+ * @returns {{ valid: boolean, errors: string[] }}
+ */
+export function validatePoiIndex(data) {
+  const errors = [];
+  if (!isPlainObject(data)) {
+    return { valid: false, errors: ['index: expected JSON object'] };
+  }
+  if (data.version !== '2') errors.push('index.version: expected "2"');
+  if (data.gameVersion !== undefined && !isNonEmptyString(data.gameVersion)) {
+    errors.push('index.gameVersion: expected non-empty string');
+  }
+  if (!Number.isInteger(data.count) || data.count < 0) {
+    errors.push('index.count: expected integer >= 0');
+  }
+  for (const [column, [isValid, expected]] of Object.entries(POI_INDEX_COLUMNS)) {
+    const values = data[column];
+    if (!Array.isArray(values)) {
+      errors.push(`index.${column}: expected array`);
+      continue;
+    }
+    if (values.length !== data.count) {
+      errors.push(`index.${column}: expected ${data.count} entries, got ${values.length}`);
+    }
+    values.forEach((value, i) => {
+      if (!isValid(value)) errors.push(`index.${column}[${i}]: expected ${expected}`);
+    });
+  }
   return { valid: errors.length === 0, errors };
 }
 
