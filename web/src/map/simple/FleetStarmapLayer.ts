@@ -18,6 +18,7 @@ import {
   type BodyFixedRef,
   type FrameVec3,
 } from './bodyFrame.ts';
+import { isBehindSphere } from './markerPicking.ts';
 import {
   assignSpreadIndices,
   isZeroCoords,
@@ -618,13 +619,20 @@ export class FleetStarmapLayer {
       // Thousands of POIs can be visible: score them all, build labels only for the best ones.
       const candidates = this.poiCandidates;
       candidates.begin(viewportWidth, viewportHeight, margin);
+      // Bodies of a few pixels hide nothing worth testing for.
+      const occluders = celestialLayer
+        .getOccluders()
+        .filter((s) => s.radius > 0.01 * Math.hypot(s.x, s.y, s.z));
       for (const poi of celestialLayer.getVisiblePois()) {
         if (!this.projectView(poi.view, camera, viewportWidth, viewportHeight, margin)) continue;
         const { id, quantumTarget } = poi.data;
+        const isSelected = selectedKind === 'poi' && selectedId === id;
+        // The selected place keeps its label behind a planet, to show which way it is.
+        if (!isSelected && occluders.some((s) => isBehindSphere(poi.view, s))) continue;
         const score = poiLabelScore(
           poi.type,
           quantumTarget === true,
-          selectedKind === 'poi' && selectedId === id,
+          isSelected,
           isHovered('poi', id),
           shownIds.has(id),
         );
