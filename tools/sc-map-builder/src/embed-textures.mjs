@@ -260,7 +260,10 @@ export async function embedTexturesInGlbs({
       mat,
       ...readMaterialTextureRefs(mat, includeNormals),
     }));
+    // Slots that already hold a texture are never replaced, so they need nothing.
     for (const r of refs) {
+      if (r.mat.getBaseColorTexture()) r.diffuse = null;
+      if (r.mat.getNormalTexture()) r.normal = null;
       if (r.diffuse) neededStems.add(r.diffuse);
       if (r.normal) neededStems.add(r.normal);
     }
@@ -273,7 +276,7 @@ export async function embedTexturesInGlbs({
   }
 
   console.log(
-    `[scan] ${loaded.length} GLB file(s) | ${neededStems.size} unique referenced texture(s).`,
+    `[scan] ${loaded.length} GLB file(s) | ${neededStems.size} texture(s) still to embed.`,
   );
 
   // 2. Index existing extracted textures from textureDir + cacheDir
@@ -361,8 +364,11 @@ export async function embedTexturesInGlbs({
         outputPath = item.inputPath.slice(0, -ext.length) + '.textured' + ext;
       }
     }
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-    await io.write(outputPath, item.doc);
+    // Nothing bound in place: the file already is the result, so leave it untouched.
+    if (embeddedCount > 0 || outputPath !== item.inputPath) {
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await io.write(outputPath, item.doc);
+    }
     const outStat = await fs.stat(outputPath);
 
     console.log(

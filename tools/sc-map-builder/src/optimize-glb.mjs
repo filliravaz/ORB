@@ -263,11 +263,20 @@ async function writeHashedModule(io, document, outputDir) {
   await fs.mkdir(modulesDir, { recursive: true });
 
   let deduplicated = false;
-  try {
-    await fs.access(outputPath);
+  // A size mismatch means a damaged file from an interrupted run: write it again.
+  if ((await fs.stat(outputPath).catch(() => null))?.size === glbBytes.byteLength) {
     deduplicated = true;
-  } catch {
-    await fs.writeFile(outputPath, glbBytes);
+  } else {
+    // Temp name + rename: workers producing the same bytes never expose a partial file.
+    const temp = `${outputPath}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(temp, glbBytes);
+    try {
+      await fs.rename(temp, outputPath);
+    } catch (err) {
+      // Windows refuses to replace a file another worker just wrote and still holds.
+      await fs.rm(temp, { force: true });
+      await fs.access(outputPath).catch(() => Promise.reject(err));
+    }
   }
 
   return {
