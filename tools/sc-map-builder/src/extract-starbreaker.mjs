@@ -468,7 +468,10 @@ export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [] } =
 }
 
 function formatCommand(command, args) {
-  const quote = (token) => (/\s|"/.test(token) ? `"${token.replace(/"/g, '\\"')}"` : token);
+  const quote = (token) => {
+    const str = String(token);
+    return /[\s"\\]/.test(str) ? `"${str.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : str;
+  };
   return [command, ...args].map(quote).join(' ');
 }
 

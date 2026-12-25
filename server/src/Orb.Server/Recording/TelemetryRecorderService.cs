@@ -94,9 +94,7 @@ public sealed class TelemetryRecorderService(
 
         var now = DateTimeOffset.UtcNow;
         var sessionId = Guid.NewGuid();
-        var resolvedName = string.IsNullOrWhiteSpace(name)
-            ? $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC"
-            : name.Trim();
+        var resolvedName = SanitizeRecordingName(name, now);
 
         var session = new RecordingSession
         {
@@ -155,7 +153,10 @@ public sealed class TelemetryRecorderService(
         }
 
         run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run), CancellationToken.None);
-        logger.LogInformation("Started telemetry recording {SessionId} ({Name})", sessionId, resolvedName);
+        logger.LogInformation(
+            "Started telemetry recording {SessionId} ({Name})",
+            sessionId,
+            resolvedName.Replace("\r", string.Empty).Replace("\n", string.Empty));
         return session;
     }
 
@@ -500,6 +501,25 @@ public sealed class TelemetryRecorderService(
                 }
             }
         }
+    }
+
+    private static string SanitizeRecordingName(string? name, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC";
+        }
+
+        var cleaned = new string(name
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty)
+            .Where(c => !char.IsControl(c))
+            .ToArray())
+            .Trim();
+
+        return string.IsNullOrWhiteSpace(cleaned)
+            ? $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC"
+            : cleaned;
     }
 
     private sealed class ActiveRecordingRun(

@@ -1021,7 +1021,7 @@ fn keycap_hint(ui: &mut egui::Ui, key: &str, label: &str) {
     });
 }
 
-fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, password: bool) {
+fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, masked: bool) {
     egui::Frame::new()
         .fill(SURFACE_WELL)
         .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
@@ -1034,7 +1034,7 @@ fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, passwo
                     .frame(false)
                     .font(egui::FontId::monospace(12.0))
                     .text_color(TXT)
-                    .password(password)
+                    .password(masked)
                     .hint_text(egui::RichText::new(hint).color(MUTED)),
             );
         });

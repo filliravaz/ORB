@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Orb.Server.Configuration;
@@ -221,6 +222,80 @@ public sealed class FleetAndRecordingTests
             {
                 Directory.Delete(tempDir, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public async Task StartRecordingAsync_SanitizesControlCharactersInNameAndLogs()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"orb_rec_sanitize_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var dbName = $"orb_rec_sanitize_{Guid.NewGuid():N}";
+            var services = new ServiceCollection();
+            services.AddDbContext<OrbDbContext>(opt => opt.UseInMemoryDatabase(dbName));
+            using var sp = services.BuildServiceProvider();
+
+            var recOptions = Options.Create(new RecordingOptions
+            {
+                StoragePath = tempDir,
+                MinFreeDiskSpaceBytes = 1,
+                LowDiskSpaceCompressThresholdBytes = 1
+            });
+
+            var logger = new CapturingLogger<TelemetryRecorderService>();
+            var recorder = new TelemetryRecorderService(
+                new FleetStateStore(),
+                new FleetBroadcaster(),
+                new RecordingStore(recOptions, NullLogger<RecordingStore>.Instance),
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                recOptions,
+                logger);
+
+            var session = await recorder.StartRecordingAsync("  Op\r\nForged\tEntry\0Name  ", null);
+            Assert.Equal("OpForgedEntryName", session.Name);
+
+            var startLog = Assert.Single(logger.Messages, m => m.Contains("Started telemetry recording"));
+            Assert.DoesNotContain("\r", startLog);
+            Assert.DoesNotContain("\n", startLog);
+            Assert.Contains("OpForgedEntryName", startLog);
+
+            await recorder.StopRecordingAsync(session.Id);
+
+            // A name containing only control characters falls back to the default timestamped name.
+            var fallback = await recorder.StartRecordingAsync("\r\n\t\0", null);
+            Assert.StartsWith("Fleet Op ", fallback.Name);
+            Assert.EndsWith(" UTC", fallback.Name);
+
+            await recorder.StopRecordingAsync(fallback.Id);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
         }
     }
 

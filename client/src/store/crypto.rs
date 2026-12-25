@@ -184,9 +184,9 @@ mod tests {
     use super::*;
 
     fn salt() -> [u8; 32] {
-        let mut s = [0u8; 32];
-        ring::rand::SystemRandom::new().fill(&mut s).unwrap();
-        s
+        ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
+            .unwrap()
+            .expose()
     }
 
     #[test]

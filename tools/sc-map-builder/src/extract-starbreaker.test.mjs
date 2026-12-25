@@ -188,4 +188,34 @@ describe('extract-starbreaker runExtraction --dry-run', () => {
     assert.ok(logs.some((line) => line.startsWith('[dry-run:')));
     assert.ok(logs.some((line) => line.startsWith('[note]')));
   });
+
+  it('escapes backslashes and quotes in dry-run command output', async () => {
+    const logs = [];
+    const opts = parseArgs(
+      [
+        '--p4k',
+        'C:\\Game\\Dir "Quoted"\\Data.p4k',
+        '--starbreaker',
+        'C:\\Tools\\starbreaker.exe',
+        '--staging',
+        'C:\\orb staging\\',
+        '--steps',
+        'pois',
+        '--socpaks',
+        'demo',
+        '--dry-run',
+      ],
+      {},
+    );
+    await runExtraction(opts, {
+      execute: async () => {},
+      log: (msg) => logs.push(msg),
+    });
+
+    const poiLine = logs.find((line) => line.startsWith('[dry-run:pois] '));
+    assert.ok(poiLine, 'expected a [dry-run:pois] line');
+    assert.ok(poiLine.includes('"C:\\\\Tools\\\\starbreaker.exe"'), poiLine);
+    assert.ok(poiLine.includes('"C:\\\\Game\\\\Dir \\"Quoted\\"\\\\Data.p4k"'), poiLine);
+    assert.ok(poiLine.includes('\\\\demo.glb"'), poiLine);
+  });
 });

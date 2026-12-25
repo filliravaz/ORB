@@ -92,6 +92,46 @@ describe('export-city XML parsing and filtering', () => {
       }),
       false,
     );
+
+    // String includeRegex/excludeRegex match case-insensitively as literals (no regex injection / ReDoS)
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: 'newbab_sp_ext.socpak',
+      }),
+      true,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_extXsocpak.socpak', {
+        includeRegex: 'newbab_sp_ext.socpak',
+      }),
+      false,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: '(a+)+$',
+      }),
+      false,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        excludeRegex: '[invalid',
+      }),
+      true,
+    );
+
+    // RegExp instances remain supported programmatically
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: /sp_ext|dome/i,
+      }),
+      true,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        excludeRegex: /sp_ext\.socpak$/i,
+      }),
+      false,
+    );
   });
 
   it('finds verified origin entry in parent body XML', () => {

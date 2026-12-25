@@ -142,29 +142,29 @@ export function parseCityChildRefs(xmlText) {
   return refs;
 }
 
+function compileModuleFilter(pattern) {
+  if (!pattern) return null;
+  if (pattern instanceof RegExp) return (value) => pattern.test(value);
+  const needle = String(pattern).toLowerCase();
+  return (value) => value.toLowerCase().includes(needle);
+}
+
 /**
  * Filters a referenced `.socpak` path to exterior city structures only,
  * skipping interiors, loot, props, audio, VFX, decals, lighting, rails,
  * transit cars, and temporary IAE event overlays. Supports optional
- * `includeRegex` and `excludeRegex` overrides.
+ * `includeRegex` and `excludeRegex` overrides (case-insensitive literal
+ * substring when passed as strings, or `RegExp` instances programmatically).
  */
 export function isExteriorCityModule(socpakPath, options = {}) {
   const normalized = toPosix(socpakPath || '').trim();
   if (!normalized || !/\.socpak$/i.test(normalized)) return false;
 
-  const includeRe = options.includeRegex
-    ? options.includeRegex instanceof RegExp
-      ? options.includeRegex
-      : new RegExp(options.includeRegex, 'i')
-    : null;
-  const excludeRe = options.excludeRegex
-    ? options.excludeRegex instanceof RegExp
-      ? options.excludeRegex
-      : new RegExp(options.excludeRegex, 'i')
-    : null;
+  const includeMatch = compileModuleFilter(options.includeRegex);
+  const excludeMatch = compileModuleFilter(options.excludeRegex);
 
-  if (includeRe && !includeRe.test(normalized)) return false;
-  if (excludeRe && excludeRe.test(normalized)) return false;
+  if (includeMatch && !includeMatch(normalized)) return false;
+  if (excludeMatch && excludeMatch(normalized)) return false;
 
   const filename = path.posix.basename(normalized);
   for (const pat of EXTERIOR_EXCLUDE_PATTERNS) {
@@ -526,8 +526,8 @@ Options:
   --materials <mode>         StarBreaker materials mode (default: textures)
   --max-res <px>             embed-textures.mjs max resolution (default: 256)
   --max-modules <n>          Limit number of unique .socpak modules exported
-  --include-regex <re>       Only include child .socpak paths matching regex
-  --exclude-regex <re>       Exclude child .socpak paths matching regex
+  --include-regex <text>     Only include child .socpak paths containing text (case-insensitive literal)
+  --exclude-regex <text>     Exclude child .socpak paths containing text (case-insensitive literal)
   --skip-existing            Reuse existing GLBs in staging/raw-modules/v1/
   --strict-coverage          Fail (before writing manifest.json) if any placement is dropped for an unexpected reason
   --coverage-only            Walk the whole container tree (extracting XML) and write audit/<slug>/export-report.json; no GLBs or manifest

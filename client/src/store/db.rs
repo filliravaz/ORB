@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
-use ring::rand::SecureRandom;
 
 use crate::store::crypto::{self, KEY_LEN};
 
@@ -100,10 +99,10 @@ impl Store {
         let salt: Vec<u8> = match Self::meta_get_raw(&conn, META_SALT)? {
             Some(hex) => decode_hex(&hex).ok_or(StoreError::Salt)?,
             None => {
-                let mut salt = vec![0u8; 32];
-                ring::rand::SystemRandom::new()
-                    .fill(&mut salt)
-                    .map_err(|_| StoreError::Salt)?;
+                let salt = ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
+                    .map_err(|_| StoreError::Salt)?
+                    .expose()
+                    .to_vec();
                 Self::meta_set_raw(&conn, META_SALT, &encode_hex(&salt))?;
                 salt
             }

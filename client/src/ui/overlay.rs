@@ -511,7 +511,7 @@ fn hud_input(
     val: &mut String,
     width: f32,
     hint: &str,
-    password: bool,
+    masked: bool,
 ) -> egui::Response {
     egui::Frame::new()
         .fill(SURFACE_WELL)
@@ -525,7 +525,7 @@ fn hud_input(
                     .frame(false)
                     .font(egui::FontId::monospace(11.0))
                     .text_color(TXT)
-                    .password(password)
+                    .password(masked)
                     .hint_text(egui::RichText::new(hint).color(MUTED)),
             )
         })
