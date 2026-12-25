@@ -7,6 +7,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tonic_prost_build::configure()
         .build_server(false)
+        // Sent between the overlay process and the settings window (settings_link.rs).
+        .type_attribute("orb.relay.v1.TelemetryProfile", "#[derive(serde::Serialize, serde::Deserialize)]")
         .compile_protos(&["../proto/orb/relay/v1/relay.proto"], &["../proto"])?;
 
     println!("cargo:rerun-if-changed=../proto/orb/relay/v1/relay.proto");

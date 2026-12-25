@@ -300,7 +300,7 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     .size(13.0)
                     .color(TXT),
             );
-            let active = app.profile.read().unwrap().clone();
+            let active = app.hud_state.lock().unwrap().server_profile.clone();
             let diff = crate::state::profile_diff(&active, &pending);
             if !diff.is_empty() {
                 ui.add_space(2.0);
@@ -1021,7 +1021,7 @@ fn keycap_hint(ui: &mut egui::Ui, key: &str, label: &str) {
     });
 }
 
-fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, password: bool) {
+fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, masked: bool) {
     egui::Frame::new()
         .fill(SURFACE_WELL)
         .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
@@ -1034,7 +1034,7 @@ fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, passwo
                     .frame(false)
                     .font(egui::FontId::monospace(12.0))
                     .text_color(TXT)
-                    .password(password)
+                    .password(masked)
                     .hint_text(egui::RichText::new(hint).color(MUTED)),
             );
         });

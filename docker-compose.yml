@@ -8,9 +8,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-orb}
       POSTGRES_USER: ${POSTGRES_USER:-orb}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orb_dev_password}
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - orb_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -32,19 +30,30 @@ services:
           - orb-server
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
-      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:-orb_dev_password}"
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       Server__HttpPort: "${Server__HttpPort:-8080}"
       Server__GrpcPort: "${Server__GrpcPort:-5001}"
       Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
-      # Set to true when web/nginx.conf proxies plaintext h2c gRPC to this container.
-      Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-false}"
-      Server__TrustedProxies: "${Server__TrustedProxies:-}"
+      # The web container proxies plaintext gRPC to this one. To expose gRPC directly instead, set a
+      # certificate from ./certs (e.g. /app/certs/orb.pfx) and ORB_GRPC_BIND=0.0.0.0.
+      Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-true}"
+      Server__TlsCertificatePath: "${Server__TlsCertificatePath:-}"
+      Server__TlsCertificatePassword: "${Server__TlsCertificatePassword:-}"
+      # Docker's default network range, so the web container's X-Forwarded-For is believed.
+      Server__TrustedProxies: "${Server__TrustedProxies:-172.16.0.0/12}"
+      # The address in the browser's address bar; live updates are refused from any other.
+      Server__AllowedOrigins__0: "${Server__AllowedOrigins__0:-${Auth__FrontendBaseUrl:-http://localhost}}"
       Recording__StoragePath: "/app/recordings"
+      Legal__SettingsFilePath: "/app/settings/legal-settings.json"
       Auth__FrontendBaseUrl: "${Auth__FrontendBaseUrl:-http://localhost}"
       Auth__Discord__Enabled: "${Auth__Discord__Enabled:-true}"
       Auth__Discord__ClientId: "${Auth__Discord__ClientId:-}"
       Auth__Discord__ClientSecret: "${Auth__Discord__ClientSecret:-}"
       Auth__Discord__RedirectUri: "${Auth__Discord__RedirectUri:-http://localhost:8080/api/auth/callback/discord}"
+      # Required in Production once ClientId is set: only members of this Discord server can sign in.
+      Auth__Discord__GuildId: "${Auth__Discord__GuildId:-}"
+      Auth__Discord__VerifiedRoleId: "${Auth__Discord__VerifiedRoleId:-}"
+      Auth__Discord__AdminRoleId: "${Auth__Discord__AdminRoleId:-}"
       # Optional External OAuth2 / OIDC provider (Keycloak, Authentik, GitHub, Google, etc.)
       Auth__External__Enabled: "${Auth__External__Enabled:-false}"
       Auth__External__Name: "${Auth__External__Name:-SSO}"
@@ -64,10 +73,13 @@ services:
       Auth__External__VerifiedRoleValue: "${Auth__External__VerifiedRoleValue:-}"
       Auth__External__AdminRoleValue: "${Auth__External__AdminRoleValue:-}"
     ports:
-      - "8080:8080"
-      - "5001:5001"
+      # Only for this machine: visitors come in through the web container.
+      - "127.0.0.1:8080:8080"
+      - "${ORB_GRPC_BIND:-127.0.0.1}:5001:5001"
     volumes:
+      - ./certs:/app/certs:ro
       - orb_recordings:/app/recordings
+      - orb_settings:/app/settings
       # Persist DataProtection keys so sessions survive container recreation.
       - orb_dataprotection:/root/.aspnet/DataProtection-Keys
 
@@ -82,8 +94,12 @@ services:
       ORB_GRPC_PORT: "${Server__GrpcPort:-5001}"
     ports:
       - "80:80"
+    volumes:
+      # Optional pack built by tools/sc-map-builder
+      - ./map-assets:/usr/share/nginx/html/map-assets:ro
 
 volumes:
   orb_pgdata:
   orb_recordings:
+  orb_settings:
   orb_dataprotection:

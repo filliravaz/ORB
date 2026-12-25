@@ -15,9 +15,11 @@ import {
   FleetStarmapLayer,
   type ProjectedLabel,
 } from './FleetStarmapLayer';
-import { computePoiFlyDistanceMeters, isGroundedSurfacePoi } from './groundedPoiHelpers';
+import { computePoiFlyDistanceMeters } from './groundedPoiHelpers';
 import { bodyFrameToWorld, isSpinningBodyKind } from './bodyFrame';
 import { GroundedWorldLayer } from './GroundedWorldLayer';
+import { FrameStats } from './frameStats';
+import { pickNearestMarker } from './markerPicking';
 import { enableMetreLogDepth } from './metreLogDepth';
 import {
   ReferenceFrameResolver,
@@ -45,6 +47,17 @@ export interface StarmapHudStats {
   followingPilotId: string | null;
 }
 
+export interface StarmapRenderStats {
+  fps: number;
+  /** CPU time of one engine tick, over the last few seconds of frames. */
+  frameCpuMs: { p50: number; p95: number };
+  drawCalls: number;
+  triangles: number;
+  /** Live GPU objects; WebGL does not report bytes. */
+  geometries: number;
+  textures: number;
+}
+
 export interface StarmapEngineCallbacks {
   onSelect?: (selection: StarmapSelection | null) => void;
   onLabelsFrame?: (labels: ProjectedLabel[]) => void;
@@ -64,6 +77,10 @@ interface CameraBookmark {
 const WORLD_SCALE = 1e-6; // 1 Three.js unit = 1,000 km (1e6 m)
 const MIN_DISTANCE_METERS = 150;
 const MAX_DISTANCE_METERS = 250_000_000_000;
+/** A click this close to a marker's centre hits it; markers are about 9 px in radius at 1080p. */
+const MARKER_PICK_TOLERANCE_PX = 12;
+const HOVER_PICK_INTERVAL_MS = 80;
+const DOUBLE_CLICK_MS = 400;
 const SURFACE_FLY_PHI = Math.PI * 0.28; // ~40° elevation tilt above local horizon
 const GLOBAL_Y_UP = new THREE.Vector3(0, 1, 0);
 
@@ -350,13 +367,21 @@ export class StarmapEngine {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private pointerMoved = false;
+  /** Last mouse position over the canvas, null when it is elsewhere. */
+  private hoverPoint: { x: number; y: number } | null = null;
+  private hovered: StarmapSelection | null = null;
+  private lastHoverPickMs = 0;
+  private lastClick: { atMs: number; x: number; y: number; picked: StarmapSelection | null } | null =
+    null;
 
   // Raycaster & scratch vectors
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
+  private viewProjection = new THREE.Matrix4();
   private camRight = new THREE.Vector3();
   private camUp = new THREE.Vector3();
   private camForward = new THREE.Vector3();
+  private readonly viewDir = new THREE.Vector3();
 
   // Lifecycle & perf stats
   private rafId = 0;
@@ -367,6 +392,7 @@ export class StarmapEngine {
   private fpsAccumMs = 0;
   private lastHudEmitMs = 0;
   private currentFps = 60;
+  private readonly frameStats = new FrameStats();
   private viewportWidth = 1;
   private viewportHeight = 1;
   private resizeObserver: ResizeObserver;
@@ -424,6 +450,7 @@ export class StarmapEngine {
   ): void {
     this.systemName = system?.name || system?.id || 'No System';
     this.resolver.setSystem(system);
+    this.fleetLayer.reset();
     this.groundedWorldLayer.setAssetBaseUrl(assetBaseUrl);
     this.groundedWorldLayer.clearSystem();
     this.groundedWorldLayer.setStarWorldPos(
@@ -437,6 +464,8 @@ export class StarmapEngine {
       zones: this.layers.zones,
     });
     this.history = [];
+    this.lastClick = null;
+    this.setHovered(null);
     this.followPilot(null);
     this.resetCamera();
   }
@@ -460,6 +489,27 @@ export class StarmapEngine {
       zones: this.layers.zones,
     });
     this.fleetLayer.setTrailsVisible(this.layers.trails);
+  }
+
+  /**
+   * null = default progressive disclosure. A set = only those POI ids, from any distance; ground
+   * POIs on the far side stay hidden and the selected POI always shows. setSystem clears it.
+   */
+  public setPoiFilter(poiIds: ReadonlySet<string> | null): void {
+    this.celestialLayer.setPoiFilter(poiIds);
+  }
+
+  /** Numbers of the last rendered frame plus rolling CPU percentiles, for benchmarks. */
+  public getRenderStats(): StarmapRenderStats {
+    const { calls, triangles } = this.renderer.info.render;
+    return {
+      fps: this.currentFps,
+      frameCpuMs: this.frameStats.percentiles(),
+      drawCalls: calls,
+      triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+    };
   }
 
   public setSelection(selection: StarmapSelection | null): void {
@@ -594,13 +644,12 @@ export class StarmapEngine {
       this.groundedWorldLayer.hasDetailedModelForPoi(poi.data);
     const dist = computePoiFlyDistanceMeters(
       hasDetailed,
-      this.groundedWorldLayer.getPoiBoundingRadius(id),
+      this.groundedWorldLayer.getPoiViewRadius(poi.data),
       poi.data.category,
     );
     const isBodySurfacePoi =
       poi.parentBody !== null &&
-      (hasDetailed ||
-        isGroundedSurfacePoi(poi.isSurface, poi.data.category, poi.parentBody.data.kind));
+      (hasDetailed || poi.grounded);
     if (isBodySurfacePoi && poi.parentBody) {
       const targetPos =
         this.groundedWorldLayer.getPoiGroundWorldPos(id) ?? poi.worldPos;
@@ -625,6 +674,7 @@ export class StarmapEngine {
   public focusPilot(pilotId: string, label?: string): void {
     const pos = this.fleetLayer.getPilotWorldPosition(pilotId);
     if (!pos) return;
+    if (this.followingPilotId !== pilotId) this.followPilot(null);
     this.setGlobalUpFrame();
     this.flyTo(pos, Math.min(this.desiredDistanceMeters, 12_000_000), label || 'Pilot', true);
   }
@@ -700,6 +750,7 @@ export class StarmapEngine {
   private tick = (nowMs: number): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.tick);
+    const cpuStartMs = performance.now();
 
     const dtMs = Math.min(Math.max(nowMs - this.lastFrameMs, 1), 100);
     this.lastFrameMs = nowMs;
@@ -812,6 +863,7 @@ export class StarmapEngine {
       selKind,
       selId,
       this.layers.pois,
+      this.viewDir.set(0, 0, -1).applyQuaternion(this.camQuat),
     );
     const activeTerrainBodyId = this.groundedWorldLayer.getActiveTerrainBodyId();
     for (const rec of this.celestialLayer.getAllBodies()) {
@@ -819,12 +871,13 @@ export class StarmapEngine {
         rec.pickMesh.visible = rec.data.id !== activeTerrainBodyId;
       }
     }
-    for (const poi of this.celestialLayer.getAllPois()) {
-      if (this.groundedWorldLayer.isPoiModelVisible(poi.data.id)) {
-        poi.visibleNow = false;
-        poi.group.visible = false;
-      }
-    }
+    this.celestialLayer.drawPoiMarkers(
+      elapsedSec,
+      this.camQuat,
+      selKind === 'poi' ? selId : null,
+      this.hovered?.kind === 'poi' ? this.hovered.id : null,
+      this.hasVisibleModel,
+    );
     this.fleetLayer.update(
       this.cameraOrigin,
       WORLD_SCALE,
@@ -833,6 +886,8 @@ export class StarmapEngine {
       selKind,
       selId,
     );
+
+    this.updateHover(nowMs);
 
     this.renderer.render(this.scene, this.camera);
 
@@ -849,6 +904,7 @@ export class StarmapEngine {
         this.layers.pois,
         selKind,
         selId,
+        this.hovered,
       );
       this.callbacks.onLabelsFrame(labels);
     }
@@ -863,7 +919,26 @@ export class StarmapEngine {
         followingPilotId: this.followingPilotId,
       });
     }
+    this.frameStats.record(performance.now() - cpuStartMs);
   };
+
+  private readonly hasVisibleModel = (poiId: string): boolean =>
+    this.groundedWorldLayer.isPoiModelVisible(poiId);
+
+  /** Re-picks on a timer rather than on pointer events: the camera moves things under a still mouse. */
+  private updateHover(nowMs: number): void {
+    if (this.pointerMode !== 'none' || nowMs - this.lastHoverPickMs < HOVER_PICK_INTERVAL_MS) return;
+    this.lastHoverPickMs = nowMs;
+    const point = this.hoverPoint;
+    this.setHovered(point ? this.pickAtClientPoint(point.x, point.y) : null);
+  }
+
+  private setHovered(hovered: StarmapSelection | null): void {
+    this.hovered = hovered;
+    const cursor = hovered ? 'pointer' : '';
+    const { style } = this.renderer.domElement;
+    if (style.cursor !== cursor) style.cursor = cursor;
+  }
 
   private pickAtClientPoint(clientX: number, clientY: number): StarmapSelection | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -873,7 +948,7 @@ export class StarmapEngine {
     this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.ndc, this.camera);
 
-    // Check pilots first, then POIs & celestial bodies
+    // Pilots first, then POI markers (nearest on screen), then celestial bodies
     const pilotHits = this.raycaster.intersectObjects(
       this.fleetLayer.getPickables(),
       false,
@@ -885,14 +960,30 @@ export class StarmapEngine {
       }
     }
 
+    this.viewProjection.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    const poi = pickNearestMarker(
+      this.celestialLayer.getVisiblePois(),
+      this.viewProjection,
+      rect.width,
+      rect.height,
+      clientX - rect.left,
+      clientY - rect.top,
+      MARKER_PICK_TOLERANCE_PX,
+      this.celestialLayer.getOccluders(),
+    );
+    if (poi) return { kind: 'poi', id: poi.data.id };
+
     const celestialHits = this.raycaster.intersectObjects(
       this.celestialLayer.getPickables(),
       false,
     );
     if (celestialHits.length > 0) {
       const ud = celestialHits[0].object.userData as { kind?: string; id?: string };
-      if ((ud.kind === 'body' || ud.kind === 'poi') && ud.id) {
-        return { kind: ud.kind, id: ud.id };
+      if (ud.kind === 'body' && ud.id) {
+        return { kind: 'body', id: ud.id };
       }
     }
 
@@ -920,6 +1011,8 @@ export class StarmapEngine {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    // Touch has no hover: a tap would leave the last spot highlighted.
+    if (e.pointerType !== 'touch') this.hoverPoint = { x: e.clientX, y: e.clientY };
     if (this.pointerMode === 'none') return;
 
     const dx = e.clientX - this.lastPointerX;
@@ -956,6 +1049,10 @@ export class StarmapEngine {
     }
   };
 
+  private onPointerLeave = (): void => {
+    this.hoverPoint = null;
+  };
+
   private onPointerUp = (e: PointerEvent): void => {
     const wasOrbit = this.pointerMode === 'orbit';
     this.pointerMode = 'none';
@@ -964,14 +1061,22 @@ export class StarmapEngine {
     }
 
     if (wasOrbit && !this.pointerMoved) {
-      const picked = this.pickAtClientPoint(e.clientX, e.clientY);
+      // Selecting a body can reveal markers on top of it. The second click of a double click
+      // must still mean what the first one hit.
+      const last = this.lastClick;
+      const repeated =
+        last !== null &&
+        performance.now() - last.atMs < DOUBLE_CLICK_MS &&
+        Math.hypot(e.clientX - last.x, e.clientY - last.y) <= 4;
+      const picked = repeated ? last.picked : this.pickAtClientPoint(e.clientX, e.clientY);
+      this.lastClick = { atMs: performance.now(), x: e.clientX, y: e.clientY, picked };
       this.selection = picked;
       this.callbacks.onSelect?.(picked);
     }
   };
 
   private onDoubleClick = (e: MouseEvent): void => {
-    const picked = this.pickAtClientPoint(e.clientX, e.clientY);
+    const picked = this.lastClick?.picked ?? this.pickAtClientPoint(e.clientX, e.clientY);
     if (!picked) return;
     this.selection = picked;
     this.callbacks.onSelect?.(picked);
@@ -1025,6 +1130,7 @@ export class StarmapEngine {
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.onPointerDown);
     el.addEventListener('pointermove', this.onPointerMove);
+    el.addEventListener('pointerleave', this.onPointerLeave);
     el.addEventListener('pointerup', this.onPointerUp);
     el.addEventListener('pointercancel', this.onPointerUp);
     el.addEventListener('dblclick', this.onDoubleClick);
@@ -1041,6 +1147,7 @@ export class StarmapEngine {
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.onPointerDown);
     el.removeEventListener('pointermove', this.onPointerMove);
+    el.removeEventListener('pointerleave', this.onPointerLeave);
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('pointercancel', this.onPointerUp);
     el.removeEventListener('dblclick', this.onDoubleClick);

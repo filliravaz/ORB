@@ -10,14 +10,14 @@ import type {
 import {
   type AssetRequestManager,
   sharedAssetRequestManager,
-} from '../shared/AssetRequestManager';
+} from '../shared/AssetRequestManager.ts';
 import type { FloorPreset } from './HeightSliceController';
-import { poiTriangleCap } from './poiTriangleCap';
+import { poiTriangleCap } from './poiTriangleCap.ts';
 import {
   getBoundingSphereRadius,
   type ModuleLodSelectionOptions,
   selectModuleAssetPath,
-} from './PoiStreamManager';
+} from './PoiStreamManager.ts';
 
 export type PoiLoadOptions = ModuleLodSelectionOptions;
 
@@ -91,6 +91,8 @@ export interface PoiStreamOptions {
   sink?: PoiStreamSink;
   /** Parallel network fetches (parsing is always serialized). Default 3. */
   fetchConcurrency?: number;
+  /** Live download rank of this POI against others, lowest first. */
+  order?: () => number;
 }
 
 function normalizeAssetPath(path: string): string {
@@ -557,6 +559,7 @@ export class PoiAssetLoader {
     const budget = stream.budget ?? DETAILED_POI_BUDGET;
     const concurrency = Math.max(1, stream.fetchConcurrency ?? 3);
     const sink = stream.sink;
+    const order = stream.order;
 
     const base = assetBaseUrl.replace(/\/+$/, '');
     const relManifest = manifestPath
@@ -566,7 +569,7 @@ export class PoiAssetLoader {
 
     const manifest = await this.requestManager.fetchJson<ExtendedPoiManifest>(
       manifestUrl,
-      { priority: 'high', signal },
+      { priority: 'high', signal, order },
     );
     throwIfAborted(signal);
 
@@ -597,7 +600,8 @@ export class PoiAssetLoader {
       }
     };
 
-    const state = { next: 0, done: 0, usedTriangles: 0, usedBytes: 0 };
+    let firstError: unknown;
+    const state = { next: 0, done: 0, usedTriangles: 0, usedBytes: 0, batches: 0 };
     const total = groups.length;
     sink?.onProgress?.({ loaded: 0, total });
 
@@ -620,39 +624,51 @@ export class PoiAssetLoader {
           continue;
         }
 
-        const buffer = await this.requestManager.fetchArrayBuffer(group.url, {
-          priority: 'high',
-          signal,
-        });
+        let batch: THREE.Group | null = null;
+        try {
+          const buffer = await this.requestManager.fetchArrayBuffer(group.url, {
+            priority: 'high',
+            signal,
+            order,
+          });
 
-        const batch = await this.runSerialized(async () => {
-          throwIfAborted(signal);
-          const cached = this.moduleCache.has(group.url);
-          if (!cached) {
-            if (state.usedBytes + buffer.byteLength > budget.maxFetchBytes) {
-              return null;
+          batch = await this.runSerialized(async () => {
+            throwIfAborted(signal);
+            const cached = this.moduleCache.has(group.url);
+            if (!cached) {
+              if (state.usedBytes + buffer.byteLength > budget.maxFetchBytes) {
+                return null;
+              }
+              state.usedBytes += buffer.byteLength;
             }
-            state.usedBytes += buffer.byteLength;
-          }
-          const template = await this.getHttpTemplate(group.url, buffer);
-          const triPerInstance = templateTriangleCount(template);
+            const template = await this.getHttpTemplate(group.url, buffer);
+            const triPerInstance = templateTriangleCount(template);
 
-          const chosen: PoiModuleInstance[] = [];
-          for (const mod of group.modList) {
-            if (state.usedTriangles + triPerInstance > maxTriangles) break;
-            state.usedTriangles += triPerInstance;
-            chosen.push(mod);
-          }
-          if (chosen.length === 0) return null;
+            const chosen: PoiModuleInstance[] = [];
+            for (const mod of group.modList) {
+              if (state.usedTriangles + triPerInstance > maxTriangles) break;
+              state.usedTriangles += triPerInstance;
+              chosen.push(mod);
+            }
+            if (chosen.length === 0) return null;
 
-          const out = new THREE.Group();
-          out.name = `poi-batch:${group.url}`;
-          appendBatchedModuleGroup(out, template, chosen);
-          return out;
-        });
+            const out = new THREE.Group();
+            out.name = `poi-batch:${group.url}`;
+            appendBatchedModuleGroup(out, template, chosen);
+            return out;
+          });
+        } catch (error) {
+          throwIfAborted(signal);
+          // One missing or broken model must not take the rest of the POI with it
+          console.warn(`POI model failed: ${group.url}`, error);
+          firstError ??= error;
+        }
 
         state.done += 1;
-        if (batch) deliver(batch);
+        if (batch) {
+          state.batches += 1;
+          deliver(batch);
+        }
         sink?.onProgress?.({ loaded: state.done, total });
         await yieldToMain();
       }
@@ -663,6 +679,7 @@ export class PoiAssetLoader {
     );
     await Promise.all([...workers, this.attachHttpTerrain(manifest, base, relManifest, signal, deliver)]);
     throwIfAborted(signal);
+    if (firstError && state.batches === 0) throw firstError;
 
     result.bounds = computeGroupBounds(delivered, manifest);
     return result;
@@ -807,11 +824,12 @@ export class PoiAssetLoader {
   }
 
   /** One placement of a model outside the stream, used to swap detail near the camera. */
-  async loadModule(url: string, mod: PoiModuleInstance): Promise<THREE.Group> {
+  async loadModule(url: string, mod: PoiModuleInstance, signal?: AbortSignal): Promise<THREE.Group> {
     const buffer = this.moduleCache.has(url)
       ? new ArrayBuffer(0)
-      : await this.requestManager.fetchArrayBuffer(url, { priority: 'normal' });
+      : await this.requestManager.fetchArrayBuffer(url, { priority: 'normal', signal });
     return this.runSerialized(async () => {
+      throwIfAborted(signal);
       const out = new THREE.Group();
       out.name = `poi-near:${mod.id}`;
       appendBatchedModuleGroup(out, await this.getHttpTemplate(url, buffer), [mod]);

@@ -17,6 +17,7 @@ import {
 import { getLegalInfo, updateLegalInfo, type LegalInfoDto } from '../../api/legal';
 import {
   listUsers,
+  revokeUserAccess,
   setUserTelemetryAccess,
   updateUserCallsign,
 } from '../../api/users';
@@ -150,6 +151,30 @@ export function UsersPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to update access',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleRevokeAccess = async (user: AdminUserDto) => {
+    if (
+      !window.confirm(
+        `Revoke all access of ${user.callsign}? They are signed out everywhere and their client tokens stop working. To keep them out, also remove their role at the sign-in provider, or they can sign in again.`,
+      )
+    ) {
+      return;
+    }
+    setUpdatingId(user.id);
+    setError(null);
+    try {
+      const updated = await revokeUserAccess(user.id);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === updated.id ? updated : u)),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to revoke access',
       );
     } finally {
       setUpdatingId(null);
@@ -544,6 +569,17 @@ export function UsersPage() {
                                 : u.canViewTelemetry
                                   ? 'Revoke view'
                                   : 'Allow view'}
+                            </button>
+                          )}
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRevokeAccess(u)}
+                              title="Sign out everywhere and cancel client tokens"
+                              className="ml-2 inline-flex items-center rounded-lg border border-red-500/30 bg-[#0e1015] hover:bg-red-500/12 px-3 py-1.5 text-[11px] font-medium text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              Revoke access
                             </button>
                           )}
                         </td>

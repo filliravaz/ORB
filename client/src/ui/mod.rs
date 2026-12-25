@@ -11,9 +11,11 @@ use tokio::sync::{mpsc, watch};
 use crate::config::ClientConfig;
 use crate::hotkeys::HotkeyHandle;
 use crate::proto::orb::relay::v1::{
-    AlertKind, ClientPacket, FleetComms, ProfileDecision, TelemetryCategory, client_packet,
+    AlertKind, ClientPacket, FleetComms, ProfileDecision, client_packet,
 };
-use crate::state::{SharedHudState, SharedTelemetryProfile, now_ms};
+use crate::state::{
+    SharedHudState, SharedTelemetryProfile, decide_profile, now_ms, set_local_blacklist,
+};
 use crate::store::Store;
 use crate::store::settings::{self, OVERLAY_MIN_H, OVERLAY_MIN_W, OverlayGroup};
 use crate::tray::{self, TrayCommands};
@@ -60,6 +62,9 @@ pub struct OrbHudApp {
     tray_commands: Arc<TrayCommands>,
     client_icon: Option<Arc<egui::IconData>>,
     pub icon_texture: Option<egui::TextureHandle>,
+    /// Live state of the overlay process, which owns the relay and the HUD on Windows.
+    #[cfg(windows)]
+    pub overlay_link: Option<crate::settings_link::WindowEnd>,
 }
 
 impl OrbHudApp {
@@ -137,6 +142,8 @@ impl OrbHudApp {
             client_visible: true,
             pending_client_focus: true,
             quitting: false,
+            #[cfg(windows)]
+            overlay_link: None,
         }
     }
 
@@ -163,16 +170,13 @@ impl OrbHudApp {
     }
 
     pub fn send_profile_decision(&mut self, approved: bool) {
-        let Some(pending) = self.hud_state.lock().unwrap().pending_profile.take() else {
+        let Some(revision) = decide_profile(&self.hud_state, &self.profile, approved) else {
             return;
         };
-        if approved {
-            *self.profile.write().unwrap() = pending.clone();
-        }
         let pkt = ClientPacket {
             timestamp_ms: now_ms(),
             payload: Some(client_packet::Payload::Decision(ProfileDecision {
-                revision: pending.revision,
+                revision,
                 approved,
             })),
         };
@@ -182,21 +186,12 @@ impl OrbHudApp {
     /// Push local telemetry blacklist toggles immediately into the live profile
     /// read by `TelemetryThrottler`.
     pub fn sync_blacklist_to_live_profile(&self) {
-        let mut p = self.profile.write().unwrap();
-        p.disabled_fields = self.ui.disabled_fields.clone();
-        p.disabled_categories.clear();
-        for c in &self.ui.disabled_categories {
-            let cat = match c.as_str() {
-                "position" => Some(TelemetryCategory::Position as i32),
-                "status" => Some(TelemetryCategory::Status as i32),
-                "events" => Some(TelemetryCategory::Events as i32),
-                "comms" => Some(TelemetryCategory::Comms as i32),
-                _ => None,
-            };
-            if let Some(id) = cat {
-                p.disabled_categories.push(id);
-            }
-        }
+        set_local_blacklist(
+            &self.hud_state,
+            &self.profile,
+            self.ui.disabled_fields.clone(),
+            self.ui.disabled_categories.clone(),
+        );
     }
 
     /// Reset overlay geometry onto the primary monitor's top-left safe area and
@@ -316,7 +311,13 @@ impl eframe::App for OrbHudApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 std::process::exit(42);
             }
+            if let Some(link) = &mut self.overlay_link {
+                link.receive(&self.hud_state, &self.profile);
+            }
             client::show(ctx, self);
+            if let Some(link) = &mut self.overlay_link {
+                link.send_changes(&self.hud_state);
+            }
         }
 
         // On Linux / non-Windows, keep the multi-viewport egui app directly.

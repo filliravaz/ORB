@@ -1,21 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  isSurfacePoi,
+  isGroundedPoi,
+  isPoiDisclosed,
+  type PoiDisclosureInput,
   shouldShowSurfacePoi,
   SURFACE_POI_PROXIMITY_FACTOR,
 } from './poiVisibility.ts';
 
-test('isSurfacePoi classifies planet/moon non-major POIs as surface', () => {
-  assert.equal(isSurfacePoi('outpost', 'planet'), true);
-  assert.equal(isSurfacePoi('poi', 'moon'), true);
-  assert.equal(isSurfacePoi('bunker', 'planet'), true);
-  assert.equal(isSurfacePoi('station', 'planet'), false);
-  assert.equal(isSurfacePoi('commArray', 'moon'), false);
-  assert.equal(isSurfacePoi('landingZone', 'planet'), false);
-  assert.equal(isSurfacePoi('jumpPoint', 'planet'), false);
-  assert.equal(isSurfacePoi('outpost', undefined), false);
-  assert.equal(isSurfacePoi('outpost', 'star'), false);
+test('isGroundedPoi trusts the frame, then the altitude, never the category', () => {
+  const moon = { kind: 'moon', radiusMeters: 1000, position: { x: 0, y: 0, z: 0 } };
+  const at = (x: number) => ({ position: { x, y: 0, z: 0 } });
+  assert.equal(isGroundedPoi(at(1010), moon), true);
+  assert.equal(isGroundedPoi(at(2190), moon), false); // GrimHEX, an orbital landing zone
+  assert.equal(isGroundedPoi({ ...at(1010), frameType: 'orbital' }, moon), false);
+  assert.equal(isGroundedPoi({ ...at(1010), frameType: 'interior' }, moon), true);
+  assert.equal(isGroundedPoi({ ...at(2190), frameType: 'interior' }, moon), false);
+  assert.equal(isGroundedPoi({ ...at(1000), frameType: 'surface' }, { ...moon, kind: 'star' }), false);
+  assert.equal(isGroundedPoi({ ...at(1000), frameType: 'surface' }, null), false);
+});
+
+test('isPoiDisclosed: majors from afar, the rest by proximity, selection or filter', () => {
+  const far: PoiDisclosureInput = {
+    major: false,
+    selected: false,
+    inFilter: null,
+    parentSelected: false,
+    bodyRadiusMeters: 1e6,
+    bodyDistanceMeters: 1e10,
+    poiDistanceMeters: 1e10,
+    systemRadiusMeters: 5e10,
+  };
+  assert.equal(isPoiDisclosed(far), false);
+  assert.equal(isPoiDisclosed({ ...far, major: true }), true);
+  assert.equal(isPoiDisclosed({ ...far, parentSelected: true }), true);
+  assert.equal(isPoiDisclosed({ ...far, bodyDistanceMeters: 3e7 }), true);
+  assert.equal(isPoiDisclosed({ ...far, poiDistanceMeters: 3e7 }), true);
+
+  // A filter replaces the default rule entirely, except for the selection.
+  assert.equal(isPoiDisclosed({ ...far, inFilter: true }), true);
+  assert.equal(isPoiDisclosed({ ...far, major: true, inFilter: false }), false);
+  assert.equal(isPoiDisclosed({ ...far, selected: true, inFilter: false }), true);
+
+  // Star and deep-space POIs compare with the size of the system.
+  const deep = { ...far, bodyRadiusMeters: 0, bodyDistanceMeters: 0 };
+  assert.equal(isPoiDisclosed(deep), false);
+  assert.equal(isPoiDisclosed({ ...deep, poiDistanceMeters: 2e9 }), true);
 });
 
 test('shouldShowSurfacePoi culls by proximity and camera-facing hemisphere', () => {
@@ -40,4 +70,9 @@ test('shouldShowSurfacePoi culls by proximity and camera-facing hemisphere', () 
 
   // Exactly on the limb (dot = 0 <= 0.1) is culled
   assert.equal(shouldShowSurfacePoi(limbPoi, body, radius, nearCam), false);
+
+  // A filtered-in POI ignores the distance but still hides on the far side
+  const farCam = { x: 1e12, y: 0, z: 0 };
+  assert.equal(shouldShowSurfacePoi(frontPoi, body, radius, farCam, Infinity), true);
+  assert.equal(shouldShowSurfacePoi(backPoi, body, radius, farCam, Infinity), false);
 });

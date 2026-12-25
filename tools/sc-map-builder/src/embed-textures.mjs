@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { loadOptionalSharp } from './optimize-glb.mjs';
-import { escapeRegex } from './socpak.mjs';
+import { escapeRegex, p4kStamp } from './socpak.mjs';
 
 const DEFAULT_CACHE_DIR = path.join(os.tmpdir(), 'orb-sc-texture-cache');
 const DEFAULT_MAX_RES = 512;
@@ -219,6 +219,13 @@ async function prepareImageBytes(filePath, sharp, maxRes) {
   }
 }
 
+/** A file itself, or every .glb below a folder. */
+async function findGlbFiles(input) {
+  if (!(await fs.stat(input)).isDirectory()) return [input];
+  const names = await fs.readdir(input, { recursive: true });
+  return names.filter((n) => /\.glb$/i.test(n)).sort().map((n) => path.join(input, n));
+}
+
 /**
  * Embeds Star Citizen textures referenced by `material.extras` into one or more
  * `.glb` files produced by `starbreaker.exe socpak export`.
@@ -238,6 +245,14 @@ export async function embedTexturesInGlbs({
     throw new Error('At least one input .glb file is required.');
   }
 
+  const files = [];
+  for (const input of inputs) files.push(...(await findGlbFiles(input)));
+  if (files.length === 0) {
+    console.log(`[skip] No .glb files in ${inputs.join(', ')}`);
+    return [];
+  }
+  if (p4kPath) cacheDir = path.join(cacheDir, p4kStamp(p4kPath));
+
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
   const sharp = await loadOptionalSharp();
   if (!sharp) {
@@ -250,7 +265,7 @@ export async function embedTexturesInGlbs({
   const loaded = [];
   const neededStems = new Set();
 
-  for (const inputPath of inputs) {
+  for (const inputPath of files) {
     const absInput = path.resolve(inputPath);
     const stat = await fs.stat(absInput);
     const doc = await io.read(absInput);
@@ -260,7 +275,10 @@ export async function embedTexturesInGlbs({
       mat,
       ...readMaterialTextureRefs(mat, includeNormals),
     }));
+    // Slots that already hold a texture are never replaced, so they need nothing.
     for (const r of refs) {
+      if (r.mat.getBaseColorTexture()) r.diffuse = null;
+      if (r.mat.getNormalTexture()) r.normal = null;
       if (r.diffuse) neededStems.add(r.diffuse);
       if (r.normal) neededStems.add(r.normal);
     }
@@ -273,7 +291,7 @@ export async function embedTexturesInGlbs({
   }
 
   console.log(
-    `[scan] ${loaded.length} GLB file(s) | ${neededStems.size} unique referenced texture(s).`,
+    `[scan] ${loaded.length} GLB file(s) | ${neededStems.size} texture(s) still to embed.`,
   );
 
   // 2. Index existing extracted textures from textureDir + cacheDir
@@ -361,8 +379,11 @@ export async function embedTexturesInGlbs({
         outputPath = item.inputPath.slice(0, -ext.length) + '.textured' + ext;
       }
     }
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-    await io.write(outputPath, item.doc);
+    // Nothing bound in place: the file already is the result, so leave it untouched.
+    if (embeddedCount > 0 || outputPath !== item.inputPath) {
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await io.write(outputPath, item.doc);
+    }
     const outStat = await fs.stat(outputPath);
 
     console.log(
@@ -392,7 +413,7 @@ function printHelp() {
   console.log(`ORB SC Texture Embedder (pairs with starbreaker.exe socpak export)
 
 Usage:
-  node src/embed-textures.mjs [options] <file1.glb> [file2.glb ...]
+  node src/embed-textures.mjs [options] <file.glb | folder> [...]
 
 Options:
   --p4k <path>           Path to Star Citizen Data.p4k (required to auto-extract missing textures)

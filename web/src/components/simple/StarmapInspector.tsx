@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { Box, Crosshair, MapPin, Navigation, Radio, ShieldAlert, X } from 'lucide-react';
 import type { StarmapLayerToggles } from '../../map/simple/StarmapEngine';
 import type { PilotState } from '../../store/fleetStore';
+import { POI_TYPE_INFO, poiTypeOf } from '../../map/shared/poiTaxonomy';
 import type { CelestialBodyData, PoiSummaryData } from '../../types/assets';
+import { poiFacts, type PoiCatalogInfo } from './starmapPoi';
 import { SurfaceSolarReadout } from './SurfaceSolarReadout';
 import {
   bodyTypeLabel,
@@ -32,6 +34,9 @@ export interface StarmapInspectorProps {
   pilot: PilotState | null;
   poi: PoiSummaryData | null;
   poiHas3D: boolean;
+  poiParentName: string | null;
+  /** Source of the pack provenance; null for the demo system. */
+  catalog: PoiCatalogInfo | null;
   body: CelestialBodyData | null;
   /** Used by the pilot card's "Detailed" button. */
   defaultDetailedPoiId: string | null;
@@ -51,6 +56,8 @@ export function StarmapInspector(props: StarmapInspectorProps) {
     pilot,
     poi,
     poiHas3D,
+    poiParentName,
+    catalog,
     body,
     defaultDetailedPoiId,
     isSos,
@@ -88,6 +95,8 @@ export function StarmapInspector(props: StarmapInspectorProps) {
             <PoiCard
               poi={poi}
               has3D={poiHas3D}
+              parentName={poiParentName}
+              catalog={catalog}
               onFly={() => onFlyPoi(poi.id)}
               onOpenDetailed={() => onOpenPoiDetailed(poi.id)}
               onClear={onClearSelection}
@@ -228,31 +237,44 @@ function BodyCard({
 function PoiCard({
   poi,
   has3D,
+  parentName,
+  catalog,
   onFly,
   onOpenDetailed,
   onClear,
 }: {
   poi: PoiSummaryData;
   has3D: boolean;
+  parentName: string | null;
+  catalog: PoiCatalogInfo | null;
   onFly: () => void;
   onOpenDetailed: () => void;
   onClear: () => void;
 }) {
+  const typeLabel = POI_TYPE_INFO[poiTypeOf(poi)].label;
+  const { details, provenance, unconfirmed } = poiFacts(poi, parentName, catalog);
   return (
     <>
       <CardHeader
         icon={<MapPin className="h-3 w-3" />}
         kicker="Point of interest"
         title={poi.name}
-        subtitle={has3D ? `${poi.category} · 3D model` : poi.category}
+        subtitle={has3D ? `${typeLabel} · 3D model` : typeLabel}
         onClear={onClear}
       />
+      {unconfirmed && (
+        <div className="mb-2 inline-block rounded-sm border border-amber-400/40 bg-amber-500/15 px-1.5 text-[10px] uppercase tracking-[0.12em] text-amber-200">
+          Unconfirmed
+        </div>
+      )}
+      <FactList rows={details} />
       <div className={`${STAT_TILE} mono-telemetry space-y-0.5 text-[11px] text-[#94a3b8]`}>
         <div>X: {formatCoordKm(poi.position.x)}</div>
         <div>Y: {formatCoordKm(poi.position.y)}</div>
         <div>Z: {formatCoordKm(poi.position.z)}</div>
       </div>
       <SurfaceSolarReadout poi={poi} />
+      <FactList rows={provenance} />
       <div className="mt-2.5 flex items-center gap-2">
         <button
           type="button"
@@ -272,6 +294,22 @@ function PoiCard({
         </button>
       </div>
     </>
+  );
+}
+
+function FactList({ rows }: { rows: [string, string][] }) {
+  if (rows.length === 0) return null;
+  return (
+    <dl className={`${STAT_TILE} my-1.5 space-y-0.5`}>
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-baseline justify-between gap-2">
+          <dt className={STAT_LABEL}>{label}</dt>
+          <dd className={STAT_VALUE} title={value}>
+            {value}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

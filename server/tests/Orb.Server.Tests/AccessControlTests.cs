@@ -1,0 +1,160 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.WebSockets;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Orb.Server.Auth;
+using Orb.Server.Data;
+using Orb.Server.Data.Entities;
+using Orb.Server.State;
+using Xunit;
+
+namespace Orb.Server.Tests;
+
+public sealed class AccessControlTests : IDisposable
+{
+    private readonly WebApplicationFactory<Program> _factory;
+
+    public AccessControlTests()
+    {
+        var dbName = $"orb_access_{Guid.NewGuid():N}";
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("Auth:Discord:ClientId", "test-client");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<OrbDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<OrbDbContext>>();
+                services.AddDbContext<OrbDbContext>(o => o.UseInMemoryDatabase(dbName));
+            });
+        });
+    }
+
+    public void Dispose() => _factory.Dispose();
+
+    private HttpClient NewClient() => _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    private async Task<(HttpClient Client, Guid UserId, string Token)> LoginAsync(string callsign, bool admin)
+    {
+        var client = NewClient();
+        var resp = await client.PostAsJsonAsync("/api/dev/login", new { callsign, asAdmin = admin, createRelayToken = true });
+        resp.EnsureSuccessStatusCode();
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (client, body.GetProperty("user").GetProperty("id").GetGuid(), body.GetProperty("relayToken").GetProperty("rawToken").GetString()!);
+    }
+
+    [Fact]
+    public async Task RevokeAccess_EndsSessionTokenAndLiveView()
+    {
+        var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
+        var (member, memberId, token) = await LoginAsync("Kicked", admin: false);
+        var tokens = _factory.Services.GetRequiredService<ITokenService>();
+        Assert.NotNull(await tokens.ValidateBearerTokenAsync(token)); // now cached
+        var (_, live) = _factory.Services.GetRequiredService<FleetBroadcaster>().SubscribeAdminWebSocket(memberId);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsync($"/api/users/{adminId}/revoke-access", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsync($"/api/users/{adminId}/revoke-access", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync($"/api/users/{memberId}/revoke-access", null)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await member.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Null(await tokens.ValidateBearerTokenAsync(token));
+        await live.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await LoginAsync("Kicked", admin: false);
+        Assert.Null(await tokens.ValidateBearerTokenAsync(token)); // stays revoked after a new sign-in
+    }
+
+    [Fact]
+    public async Task WsTicket_StopsWorkingWhenAccessIsRevoked()
+    {
+        var (admin, _, _) = await LoginAsync("Boss", admin: true);
+        var (former, formerId, _) = await LoginAsync("FormerAdmin", admin: true);
+        async Task<string> TicketAsync() =>
+            (await (await former.PostAsync("/api/ws-ticket", null)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ticket").GetString()!;
+        Task<WebSocket> ConnectAsync(string path, string ticket) =>
+            _factory.Server.CreateWebSocketClient().ConnectAsync(new Uri($"ws://localhost{path}?ticket={ticket}"), CancellationToken.None);
+        async Task<WebSocketMessageType> FirstMessageAsync(WebSocket socket) =>
+            (await socket.ReceiveAsync(new byte[64 * 1024], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).MessageType;
+
+        using (var allowed = await ConnectAsync("/ws/fleet", await TicketAsync()))
+        {
+            Assert.Equal(WebSocketMessageType.Text, await FirstMessageAsync(allowed));
+        }
+
+        var replay = $"/ws/recordings/{Guid.NewGuid()}/replay";
+        var ok = await Assert.ThrowsAnyAsync<Exception>(async () => await ConnectAsync(replay, await TicketAsync()));
+        Assert.Contains("404", ok.Message); // let in, but there is no such recording
+
+        var (fleetTicket, replayTicket) = (await TicketAsync(), await TicketAsync());
+        (await admin.PostAsync($"/api/users/{formerId}/revoke-access", null)).EnsureSuccessStatusCode();
+
+        using var late = await ConnectAsync("/ws/fleet", fleetTicket);
+        Assert.Equal(WebSocketMessageType.Close, await FirstMessageAsync(late));
+        var refused = await Assert.ThrowsAnyAsync<Exception>(() => ConnectAsync(replay, replayTicket));
+        Assert.Contains("403", refused.Message);
+    }
+
+    [Fact]
+    public async Task RoleChange_AppliesToExistingSession()
+    {
+        var (admin, adminId, _) = await LoginAsync("Demoted", admin: true);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/users")).StatusCode);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            (await db.Users.FirstAsync(u => u.Id == adminId)).Role = UserRole.Member;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/users")).StatusCode);
+    }
+
+    [Fact]
+    public async Task OAuthCallback_RejectsStateFromAnotherBrowser()
+    {
+        var attacker = NewClient();
+        var login = await attacker.GetAsync("/api/auth/login/discord");
+        var state = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query)["state"];
+
+        var victim = await NewClient().GetAsync($"/api/auth/callback/discord?code=x&state={state}");
+        Assert.Equal(HttpStatusCode.BadRequest, victim.StatusCode);
+
+        // The browser that started it passes the state check (and then fails on the missing Discord secret)
+        var own = await attacker.GetAsync($"/api/auth/callback/discord?code=x&state={state}");
+        Assert.Equal(HttpStatusCode.Forbidden, own.StatusCode);
+    }
+
+    [Fact]
+    public async Task AdminEditedCallsign_SurvivesNextLogin()
+    {
+        var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
+        (await admin.PatchAsJsonAsync($"/api/users/{adminId}/callsign", new { callsign = "Renamed" })).EnsureSuccessStatusCode();
+
+        var (again, _, _) = await LoginAsync("Boss", admin: true);
+        var me = await again.GetFromJsonAsync<JsonElement>("/api/auth/me");
+        Assert.Equal("Renamed", me.GetProperty("callsign").GetString());
+    }
+
+    [Fact]
+    public async Task PilotProfile_RejectsUnusableRates()
+    {
+        var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/pilots/{adminId}/profile", new { positionHz = 0.000001 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/pilots/{adminId}/profile", new { positionHz = 2 })).StatusCode);
+    }
+
+    [Fact]
+    public void Production_RefusesLoginOpenToEveryDiscordAccount()
+    {
+        using var factory = _factory.WithWebHostBuilder(b => b.UseEnvironment("Production"));
+        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        Assert.Contains("GuildId", ex.ToString());
+    }
+}

@@ -1,9 +1,11 @@
 using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Orb.Server.Auth;
 using Orb.Server.Configuration;
+using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Protos.Relay.V1;
 using Orb.Server.State;
@@ -20,6 +22,7 @@ public static class AdminWebSocketHandler
             IOptions<ServerOptions> serverOptions,
             FleetStateStore stateStore,
             FleetBroadcaster broadcaster,
+            OrbDbContext db,
             ILoggerFactory loggerFactory) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
@@ -28,7 +31,7 @@ public static class AdminWebSocketHandler
                 return;
             }
 
-            if (!IsAllowedOrigin(context, serverOptions.Value) || !IsAuthorizedTelemetryViewer(context, tokenService))
+            if (!IsAllowedOrigin(context, serverOptions.Value) || GetTelemetryViewerId(context, tokenService) is not { } viewerId)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -38,9 +41,16 @@ public static class AdminWebSocketHandler
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             var ct = context.RequestAborted;
 
-            var (subId, reader) = broadcaster.SubscribeAdminWebSocket();
+            var (subId, reader) = broadcaster.SubscribeAdminWebSocket(viewerId);
             try
             {
+                // Checked only now that a revocation can find this subscription: a ticket may be older than one.
+                var viewer = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == viewerId, ct);
+                if (viewer is null || !AuthEndpoints.CanWatchFleet(viewer))
+                {
+                    return;
+                }
+
                 // Send immediate full fleet snapshot on connect
                 var snapshot = stateStore.CreateSnapshot();
                 var snapshotJson = WsJson.Serialize(new WsEnvelope(
@@ -154,48 +164,23 @@ public static class AdminWebSocketHandler
 
     public sealed record AdminAlertRequest(string Message, string? Kind = null, string? ShipName = null, string? Mode = null, string? Level = null);
 
-    public static bool IsAuthorizedTelemetryViewer(HttpContext context, ITokenService tokenService)
+    // The cookie principal is re-read from the database on every request (AuthEndpoints.ValidatePrincipalAsync).
+    private static Guid? GetTelemetryViewerId(HttpContext context, ITokenService tokenService)
     {
-        if (context.User.Identity?.IsAuthenticated == true
-            && (context.User.IsInRole(nameof(UserRole.Admin))
-                || context.User.HasClaim("orb:telemetry", "true")))
+        if ((context.User.IsInRole(nameof(UserRole.Admin)) || context.User.HasClaim("orb:telemetry", "true"))
+            && AuthEndpoints.TryGetUserId(context.User, out var userId))
         {
-            return true;
+            return userId;
         }
 
-        var ticket = context.Request.Query["ticket"].ToString();
-        if (!string.IsNullOrWhiteSpace(ticket))
-        {
-            var validated = tokenService.ConsumeWsTicket(ticket);
-            if (validated is not null && (validated.Role == UserRole.Admin || validated.CanViewTelemetry))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return tokenService.ConsumeWsTicket(context.Request.Query["ticket"].ToString())?.UserId;
     }
 
-    public static bool IsAuthorizedAdmin(HttpContext context, ITokenService tokenService)
-    {
-        if (context.User.Identity?.IsAuthenticated == true
-            && context.User.IsInRole(nameof(UserRole.Admin)))
-        {
-            return true;
-        }
-
-        var ticket = context.Request.Query["ticket"].ToString();
-        if (!string.IsNullOrWhiteSpace(ticket))
-        {
-            var validated = tokenService.ConsumeWsTicket(ticket);
-            if (validated is not null && validated.Role == UserRole.Admin)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    /// <summary>A ticket only says who it was issued to; the role is read again, as it may have been revoked since.</summary>
+    public static async Task<bool> IsAuthorizedAdminAsync(HttpContext context, ITokenService tokenService, OrbDbContext db) =>
+        context.User.IsInRole(nameof(UserRole.Admin))
+        || (tokenService.ConsumeWsTicket(context.Request.Query["ticket"].ToString()) is { } ticket
+            && await db.Users.AnyAsync(u => u.Id == ticket.UserId && u.Role == UserRole.Admin, context.RequestAborted));
 
     public static Task SendTextAsync(WebSocket socket, string text, CancellationToken ct)
     {

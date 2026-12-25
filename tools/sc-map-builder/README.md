@@ -45,7 +45,7 @@ Basic JSON compilation and geometry-only GLB optimization (`--textures none`) wo
    - Locate your local Star Citizen `Data.p4k` (read-only).
    - Use [`scdatatools`](https://github.com/StarCitizenTools/scdatatools) or `unp4k` to extract starmap DataForge records (system/body hierarchy, radii, orbits, reference frame names) and `.socpak` Object Container layouts (module transforms, positions, quaternions, scales).
    - Convert the extracted records into:
-     - `universe/<system-id>.json` matching `UniverseSystemData` in [`web/src/types/assets.ts`](../../web/src/types/assets.ts) (optional fields supported by the renderer: `referenceFrameAliases`, `texturePath`, `textures.{lowRes,standard}`, `innerRadiusMeters`, `outerRadiusMeters`, `inclinationDeg`).
+     - `universe/<system-id>.json` matching `UniverseSystemData` in [`web/src/types/assets.ts`](../../web/src/types/assets.ts). `compile-universe.mjs` writes these for you, see [below](#compile-the-universe-compile-universemjs) (optional fields supported by the renderer: `referenceFrameAliases`, `texturePath`, `textures.{lowRes,standard}`, `innerRadiusMeters`, `outerRadiusMeters`, `inclinationDeg`).
      - `pois/<poi-id>/manifest.json` matching `PoiManifest` in [`web/src/types/assets.ts`](../../web/src/types/assets.ts).
      - Optional `pois/<poi-id>/terrain.bin` (raw little-endian `Uint16Array` heightmap) paired with `manifest.terrain`:
        ```json
@@ -110,6 +110,53 @@ npm run extract -- --steps universe,planets,atmo,terrain,pois,textures,build `
 
 ---
 
+### Compile the Universe (`compile-universe.mjs`)
+
+Turns the extracted star map records and object containers into `universe/<system-id>.json`. The orchestrator runs it at the end of its `universe` step; on its own:
+
+```powershell
+node src/compile-universe.mjs `
+  --staging C:\orb-staging `
+  --output C:\orb-staging `
+  --report-coverage C:\orb-staging\audit\universe-coverage.json
+```
+
+It reads, from the staging folder, the `starmap` DataForge records, `global.ini` and the system and body `.socpak` files (in `universe/raw-dcb` and `universe/raw-p4k`, where the orchestrator puts them).
+
+- Every POI gets a `poiType` from the rules in `src/poi-taxonomy.mjs`, matched in order against record and container names. `category` keeps its coarse v1 value.
+- `frameType` is `surface` up to 6% of the body radius above the ground, `orbital` beyond.
+- `quantumTarget` comes from the record's type and quantum travel data. Containers without a star map record leave it out.
+- `confidence` is absent for places the star map knows, `inferred` for containers recognised by name only, `procedural` for spots a mission or event may fill.
+- Not in the extracted data, so never written: `security`, `gateState`, `hasLootAnchors`, orbital markers, and the extent of asteroid belts.
+
+**Coverage workflow.** The report puts every container in exactly one group: bodies, mapped, deduplicated, without coordinates, part of a mapped place, or unmapped. The run fails if the groups do not add up. After a game update:
+
+1. Run the compile and open the report.
+2. Look for real places in `unmappedClasses` (the 50 largest groups, with an example each) and at the `unclassified` POIs, which show up as `other`.
+3. Add or widen a line in `RULES`, add a case to `poi-taxonomy.test.mjs`, and run again.
+
+---
+
+### Models for Every POI (`export-pois.mjs`)
+
+Exports the 3D models of the whole universe. Places share most of their containers (about 3,900 places use 4,000 models), so each is exported once and every manifest points at the shared copy. Needs `sharp`.
+
+```powershell
+# Every container, about 4 GB
+& $starbreaker p4k extract --p4k $p4k -o C:\orb-staging\p4k --regex '(?i)^Data\\ObjectContainers\\.*\.socpak$'
+
+node src/export-pois.mjs --staging C:\orb-staging --p4k $p4k --starbreaker $starbreaker --skip ..\..\map-assets\catalog.json
+node src/build-pack.mjs --input C:\orb-staging --output C:\orb-staging\pack --textures low
+```
+
+- Takes hours. It can be stopped and restarted: finished models are kept in `export-cache/<game build>-lod<N>/`, and failures are listed in `failed.json` there (delete the file to try them again). A game patch or another `--lod` starts a new folder; delete the old ones to free space.
+- `--skip` leaves out the POIs a pack already has, `--only <regex>` picks POIs by id. Build into that same pack: `build-pack.mjs` keeps the POIs and systems that a run does not rebuild. To drop places, build into an empty folder.
+- Interiors, loot, props and gas clouds are left out. Models get one flat colour per surface, so each is one draw call.
+
+Pyro and Nyx I have no orbit picture in the game files. `bake-planet-textures.mjs` makes an approximate one from the climate and height maps and the terrain pack.
+
+---
+
 ### POI Container Export & Coverage (`export-city.mjs`)
 
 A POI root `.socpak` is exported as its own geometry plus every child container below it, recursively (for example a landing pad holds a cargo pad, which holds a freight elevator). Child containers the exterior filter rejects (interiors, loot, lighting, ...) are not placed, but their children are still explored.
@@ -119,6 +166,10 @@ Every placement is either exported or listed with a reason. Each run writes `poi
 `--coverage-only` walks the whole tree, extracting XML as needed, and writes `audit/<slug>/export-report.json` without exporting any GLB. Use it to check a POI before a costly re-export.
 
 ## 4. Build & Validate Your Pack
+
+### Incremental, Parallel Builds
+
+Modules are optimized in parallel (`--concurrency`, default CPUs - 1, at most 8), and a rebuild into the same `--output` only redoes the modules whose input or options changed. The record is `.build-cache.json` in the output folder; `--no-cache` ignores it. It is only useful to the builder, so you need not publish it with the pack.
 
 ### Fast Holo / Clay Pack (Recommended — `--textures none`)
 
@@ -160,11 +211,22 @@ Verifies `catalog.json`, every `universe/*.json`, every `pois/*/manifest.json`, 
 node src/build-pack.mjs --validate ..\..\map-assets
 ```
 
+### Upgrade a v1 Pack
+
+Pack v2 adds the POI types and a POI index for search across systems. Without the extracted files, an existing v1 pack can be classified in place:
+
+```powershell
+node src/build-pack.mjs --upgrade ..\..\map-assets --output ..\..\map-assets
+```
+
+Only `catalog.json`, `index.json` and `universe/*.json` are written. `--output` is required; point it at another folder to look at the result first. An upgrade cannot add places the v1 pack never held, correct positions, or fill `quantumTarget` (the index then says 0): that takes a new compile.
+
 ### Output Structure
 
 ```text
 map-assets/
-├── catalog.json                  # Generated index (version, generatedAt, gameVersion, tiers, systems, pois)
+├── catalog.json                  # Entry point (version "2", poiIndexPath, generatedAt, gameVersion, tiers, systems, pois)
+├── index.json                    # PoiIndex: every POI of every system, one array per column
 ├── universe/
 │   └── <system-id>.json          # UniverseSystemData
 ├── planets/
@@ -186,7 +248,11 @@ map-assets/
 | `--game-version <str>` | `"custom"` | Build label written to `catalog.json` |
 | `--tiers <csv>` | `"universe,planets,pois"` | Subset of tiers to compile |
 | `--textures <none\|low\|standard>` | `"none"` | Strip textures (`none`) or retain/compress (`low`, `standard`) |
+| `--concurrency <n>` | CPUs - 1, max 8 | Modules optimized in parallel |
+| `--no-cache` | off | Rebuild every module; `.build-cache.json` is neither read nor written |
 | `--planet-res <512\|2048>` | `512` | Max equirectangular width for planet textures (with `sharp`) |
+| `--report-coverage <file>` | — | With `--input` or `--upgrade`: write POI numbers as JSON (by type, unclassified, without coordinates, without 3D) |
+| `--upgrade <dir>` | — | Turn a v1 pack into v2; requires `--output` |
 | `--validate <dir>` | — | Validate an existing pack and exit non-zero on errors |
 | `--init-template <dir>` | — | Create an empty staging folder structure with README |
 

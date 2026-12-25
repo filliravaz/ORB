@@ -128,7 +128,12 @@ export interface TerrainInitBodyMessage {
   frozenOcean?: boolean;
 }
 
-export type TerrainWorkerMessage = TerrainInitBodyMessage | TerrainTileRequest;
+export interface TerrainSetModsMessage {
+  t: 'setMods';
+  mods: TerrainModRect[];
+}
+
+export type TerrainWorkerMessage = TerrainInitBodyMessage | TerrainSetModsMessage | TerrainTileRequest;
 
 export interface TerrainTileResult {
   id: string;
@@ -154,6 +159,18 @@ interface ModGrid {
   cellSize: number;
   cells: Map<string, TerrainModRect[]>;
   oversized: TerrainModRect[];
+}
+
+/** Grid per mod list, so POI sampling and tile building blend overlapping mods in the same order. */
+const modGridCache = new WeakMap<TerrainModRect[], ModGrid | null>();
+
+function modGridFor(mods: TerrainModRect[]): ModGrid | null {
+  let grid = modGridCache.get(mods);
+  if (grid === undefined) {
+    grid = buildModGrid(mods, 2000);
+    modGridCache.set(mods, grid);
+  }
+  return grid;
 }
 
 function buildModGrid(mods: TerrainModRect[] | undefined, cellSize: number): ModGrid | null {
@@ -593,16 +610,7 @@ export function sampleModifiedTerrainHeightAtDir(
   const px = dir[0] * radius;
   const py = dir[1] * radius;
   const pz = dir[2] * radius;
-  if (mods && mods.length > 0) {
-    for (let m = 0; m < mods.length; m += 1) {
-      const mod = mods[m];
-      const w = modBlendWeight(px, py, pz, mod);
-      if (w > 0) {
-        h += (mod.targetHeight - h) * w;
-      }
-    }
-  }
-  return h;
+  return mods?.length ? applyModsWithWeight(h, px, py, pz, modGridFor(mods)).height : h;
 }
 
 let cachedBodyId: string | null = null;
@@ -651,6 +659,11 @@ export function initWorkerBody(msg: TerrainInitBodyMessage | null): void {
   cachedBodyEcoTiles = msg.ecoTiles ?? null;
   cachedBodyLuts = msg.luts ?? null;
   cachedBodyFrozenOcean = Boolean(msg.frozenOcean);
+}
+
+/** Replaces the flattening mods and keeps the rest of the cached body. */
+export function setWorkerMods(mods: TerrainModRect[]): void {
+  cachedBodyModGrid = buildModGrid(mods, 2000);
 }
 
 export function getCachedWorkerBodyId(): string | null {
@@ -995,6 +1008,10 @@ if (isWorkerContext) {
     const msg = event.data;
     if (msg && typeof msg === 'object' && 't' in msg && msg.t === 'initBody') {
       initWorkerBody(msg);
+      return;
+    }
+    if (msg && typeof msg === 'object' && 't' in msg && msg.t === 'setMods') {
+      setWorkerMods(msg.mods);
       return;
     }
     // Other workers import this module for its math; their messages are not tile requests

@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
-use ring::rand::SecureRandom;
 
 use crate::store::crypto::{self, KEY_LEN};
 
@@ -100,10 +99,10 @@ impl Store {
         let salt: Vec<u8> = match Self::meta_get_raw(&conn, META_SALT)? {
             Some(hex) => decode_hex(&hex).ok_or(StoreError::Salt)?,
             None => {
-                let mut salt = vec![0u8; 32];
-                ring::rand::SystemRandom::new()
-                    .fill(&mut salt)
-                    .map_err(|_| StoreError::Salt)?;
+                let salt = ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
+                    .map_err(|_| StoreError::Salt)?
+                    .expose()
+                    .to_vec();
                 Self::meta_set_raw(&conn, META_SALT, &encode_hex(&salt))?;
                 salt
             }
@@ -118,6 +117,20 @@ impl Store {
         let ikm = crypto::machine_ikm();
         drop(conn);
         self.key = crypto::derive_key(&salt, &ikm);
+        self.reencrypt_secrets_from(&crypto::derive_key(&salt, &crypto::fallback_ikm()))
+    }
+
+    /// Clients up to 0.1.0 never found the machine GUID on Windows and used the fallback key.
+    /// Moves their secrets to the real key, so nobody has to paste a token again.
+    fn reencrypt_secrets_from(&self, old_key: &[u8; KEY_LEN]) -> Result<(), StoreError> {
+        for name in [SECRET_RELAY_TOKEN, SECRET_SC_PASSPHRASE] {
+            if let Some((ct, nonce)) = self.secret_get_raw(name)?
+                && crypto::decrypt(&self.key, &ct, &nonce).is_err()
+                && let Ok(plain) = crypto::decrypt(old_key, &ct, &nonce)
+            {
+                self.secret_set(name, &plain)?;
+            }
+        }
         Ok(())
     }
 
@@ -146,15 +159,6 @@ impl Store {
     pub fn meta_set(&self, key: &str, value: &str) -> Result<(), StoreError> {
         let conn = self.conn.lock().unwrap();
         Self::meta_set_raw(&conn, key, value)
-    }
-
-    /// Current schema version. Used by tests and future migrations.
-    #[allow(dead_code)]
-    pub fn schema_version(&self) -> Result<i64, StoreError> {
-        Ok(self
-            .meta_get(META_SCHEMA_VERSION)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0))
     }
 
     pub fn migrated_from_toml(&self) -> bool {
@@ -203,18 +207,21 @@ impl Store {
 
     // ---- secrets (encrypted) ----
 
-    pub fn secret_get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let (ct, nonce) = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt =
-                conn.prepare("SELECT ciphertext, nonce FROM secrets WHERE name = ?1")?;
-            let mut rows = stmt.query(params![name])?;
-            let Some(row) = rows.next()? else {
-                return Ok(None);
-            };
-            (row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)
+    fn secret_get_raw(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT ciphertext, nonce FROM secrets WHERE name = ?1")?;
+        let mut rows = stmt.query(params![name])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
         };
-        Ok(Some(crypto::decrypt(&self.key, &ct, &nonce)?))
+        Ok(Some((row.get(0)?, row.get(1)?)))
+    }
+
+    pub fn secret_get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.secret_get_raw(name)? {
+            Some((ct, nonce)) => Ok(Some(crypto::decrypt(&self.key, &ct, &nonce)?)),
+            None => Ok(None),
+        }
     }
 
     pub fn secret_set(&self, name: &str, plaintext: &[u8]) -> Result<(), StoreError> {
@@ -323,7 +330,7 @@ mod tests {
     #[test]
     fn creates_db_and_meta() {
         let s = temp_store("meta");
-        assert!(s.schema_version().unwrap() == SCHEMA_VERSION);
+        assert_eq!(s.meta_get(META_SCHEMA_VERSION).unwrap(), Some(SCHEMA_VERSION.to_string()));
         assert!(s.meta_get(META_SALT).unwrap().is_some());
         assert!(!s.migrated_from_toml());
         assert!(s.is_empty().unwrap());
@@ -353,6 +360,19 @@ mod tests {
         s.secret_delete(SECRET_RELAY_TOKEN).unwrap();
         assert!(s.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
         assert!(!s.has_secret(SECRET_RELAY_TOKEN));
+    }
+
+    #[test]
+    fn secrets_of_the_fallback_key_are_moved_to_the_machine_key() {
+        let mut s = temp_store("rekey");
+        let real_key = s.key;
+        s.key = [7u8; KEY_LEN];
+        s.secret_set(SECRET_RELAY_TOKEN, b"tok-old").unwrap();
+        s.key = real_key;
+        assert!(s.secret_get(SECRET_RELAY_TOKEN).is_err());
+
+        s.reencrypt_secrets_from(&[7u8; KEY_LEN]).unwrap();
+        assert_eq!(s.secret_get(SECRET_RELAY_TOKEN).unwrap().unwrap(), b"tok-old");
     }
 
     #[test]

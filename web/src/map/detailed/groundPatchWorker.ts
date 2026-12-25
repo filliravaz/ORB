@@ -8,6 +8,7 @@ import {
 } from '../terrain/terrainBodyData.ts';
 import type { TerrainEcoTileInput } from '../terrain/terrainWorker.ts';
 import { resolveTerrainAssetUrl } from '../simple/groundedPoiHelpers.ts';
+import { isNearSurface } from '../shared/poiTaxonomy.ts';
 import type { TerrainPackIndex } from '../../types/assets.ts';
 import { buildGroundPatch, type GroundPatch, type GroundPoi } from './groundPatch.ts';
 
@@ -36,6 +37,9 @@ async function build(req: GroundPatchRequest): Promise<GroundPatchReply | null> 
   const index = (await (await get(`${base}/terrain/index.json`)).json()) as TerrainPackIndex;
   const entry = (index.bodies as Record<string, { radius: number; json: string; bin: string; ocean?: { level?: number } }>)?.[req.bodyId];
   if (!entry) return null;
+  // A pad would lift the ground up to a POI in orbit
+  const { x, y, z } = req.poi.origin;
+  if (!isNearSurface(Math.hypot(x, y, z), entry.radius)) return null;
   const meta = (await (await get(resolveTerrainAssetUrl(base, entry.json))).json()) as TerrainBodyMeta;
   // Gas giants ship a stub pack without a splat map: there is no ground to draw
   if (!meta.splatMap) return null;

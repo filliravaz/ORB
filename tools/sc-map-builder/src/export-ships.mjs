@@ -27,7 +27,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, openSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,6 +35,7 @@ import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { meshopt, quantize, simplify } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+import { assertNotGameData } from './export-overlays.mjs';
 import { countDocumentTriangles, stripProxyPrimitives } from './optimize-glb.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -109,31 +110,25 @@ export function parseArgs(argv) {
   return opts;
 }
 
-/** Refuses any path under the read-only LIVE game data directory. */
-export function assertNotGameData(p) {
-  const norm = path.resolve(p).replace(/\\/g, '/').toLowerCase();
-  if (norm.startsWith('d:/rsi/')) throw new Error(`Refusing to write under game data: ${p}`);
-}
-
 export function normGeom(p) {
   return String(p).replace(/\\/g, '/').replace(/^\/+/, '').trim().toLowerCase();
 }
 
 // ---------- step 1: DataCore dump and vehicle scan ----------
 
-function runProcess(command, args, { stdoutFile = null, logFile = null, timeoutMs = EXPORT_TIMEOUT_MS } = {}) {
+export function runProcess(command, args, { stdoutFile = null, logFile = null, timeoutMs = EXPORT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const outStream = stdoutFile ? createWriteStream(stdoutFile) : null;
+    const outFd = stdoutFile ? openSync(stdoutFile, 'w') : null;
     const logStream = logFile ? createWriteStream(logFile) : null;
-    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', outStream ?? 'pipe', 'pipe'] });
+    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', outFd ?? 'pipe', 'pipe'] });
+    if (outFd !== null) closeSync(outFd); // the child has its own handle
     let stderr = '';
-    if (!outStream) child.stdout?.on('data', (d) => { logStream?.write(d); });
+    child.stdout?.on('data', (d) => { logStream?.write(d); });
     child.stderr.on('data', (d) => { stderr += d; logStream?.write(d); });
     const timer = setTimeout(() => child.kill(), timeoutMs);
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
     child.on('close', (code) => {
       clearTimeout(timer);
-      outStream?.end();
       logStream?.end();
       resolve({ code, stderr });
     });
@@ -674,6 +669,8 @@ export async function main(argv = process.argv.slice(2), log = console.log) {
 
   // Step 2: group.
   const jobs = buildGroups(vehicles, { only: opts.only, limit: opts.limit });
+  // Going on would publish an empty index and delete the models of the last run.
+  if (jobs.length === 0) throw new Error('No ships matched; nothing was changed.');
   const aliasCount = jobs.reduce((s, j) => s + j.names.length, 0);
   log(`[ships] groups (base meshes): ${jobs.length}, class aliases: ${aliasCount}`);
   if (opts.dryRun) {

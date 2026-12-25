@@ -50,6 +50,8 @@ cp server/.env.example server/.env
 docker compose -f server/docker-compose.yml --env-file server/.env up --build
 ```
 
+This file is for development: the web container is not included, and PostgreSQL is only reachable from this machine.
+
 The server listens on HTTP `:8080` and gRPC `:5001`, with PostgreSQL on `:5432`.
 
 ### Web Dashboard (`web/`)
@@ -73,6 +75,23 @@ node tools/fake-telemetry.mjs
 cd client
 cargo run --release
 ```
+
+---
+
+## Self-Hosting (Docker)
+
+```bash
+cp .env.example .env   # then fill it in
+docker compose up -d
+```
+
+Set at least these values in `.env`:
+
+* `POSTGRES_PASSWORD` — required. An install that ran with the old default must keep `orb_dev_password` here until the password is changed inside PostgreSQL.
+* `Auth__FrontendBaseUrl` — the address people open in the browser. Live updates only work from there.
+* `Auth__Discord__ClientId`, `ClientSecret`, `RedirectUri` and `Auth__Discord__GuildId` — the server refuses to start in Production when Discord login has no guild. `Auth__Discord__AdminRoleId` decides who is an admin.
+
+Put a TLS proxy in front of port 80: it serves the dashboard and, under `/grpc`, the desktop clients. Port 5001 is only open on the machine itself; see `.env.example` to expose it with a certificate.
 
 ---
 

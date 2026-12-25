@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   buildTerrainBody,
   convertAleAtmo,
-  convertEcoR16Buffer,
   parseAleBuffer,
   readHeightmapBuffer,
   selectPreferredHeightmap,
-  swapUint16BeToLe,
+  mergeBodies,
 } from './convert-terrain.mjs';
 import { validatePlanetAtmo, validateTerrainIndex } from './schemas.mjs';
 
@@ -128,43 +130,6 @@ test('buildTerrainBody packs heightmap + splatMap and passes schema validation',
   assert.equal(check.valid, true, check.errors.join(', '));
 });
 
-test('swapUint16BeToLe byte-swaps big-endian ecosystem heights to little-endian', () => {
-  const be = Buffer.alloc(6);
-  be.writeUInt16BE(29977, 0); // 0x7519
-  be.writeUInt16BE(30027, 2); // 0x754b
-  be.writeUInt16BE(65534, 4); // 0xfffe
-  const le = swapUint16BeToLe(be);
-  assert.equal(le.readUInt16LE(0), 29977);
-  assert.equal(le.readUInt16LE(2), 30027);
-  assert.equal(le.readUInt16LE(4), 65534);
-});
-
-test('convertEcoR16Buffer decodes BE r16 and downsamples cleanly to LE uint16', () => {
-  // 4x4 big-endian tile with distinct quadrant values
-  const src = Buffer.alloc(4 * 4 * 2);
-  const quadVals = [1000, 2000, 3000, 4000];
-  for (let y = 0; y < 4; y += 1) {
-    for (let x = 0; x < 4; x += 1) {
-      const q = (y >= 2 ? 2 : 0) + (x >= 2 ? 1 : 0);
-      src.writeUInt16BE(quadVals[q], (y * 4 + x) * 2);
-    }
-  }
-  const out = convertEcoR16Buffer(src, 2);
-  assert.equal(out.width, 2);
-  assert.equal(out.height, 2);
-  assert.equal(out.bytes.length, 2 * 2 * 2);
-  assert.equal(out.bytes.readUInt16LE(0), 1000);
-  assert.equal(out.bytes.readUInt16LE(2), 2000);
-  assert.equal(out.bytes.readUInt16LE(4), 3000);
-  assert.equal(out.bytes.readUInt16LE(6), 4000);
-
-  // Full-resolution pass-through (dstSize >= side)
-  const full = convertEcoR16Buffer(src, 8);
-  assert.equal(full.width, 4);
-  assert.equal(full.bytes.readUInt16LE(0), 1000);
-  assert.equal(full.bytes.readUInt16LE(30), 4000);
-});
-
 test('selectPreferredHeightmap always prefers *_elev.dds over *_displ.r16', () => {
   assert.equal(
     selectPreferredHeightmap([
@@ -177,5 +142,20 @@ test('selectPreferredHeightmap always prefers *_elev.dds over *_displ.r16', () =
     selectPreferredHeightmap(['nyx1_displ.r16']),
     'nyx1_displ.r16',
   );
+  assert.equal(selectPreferredHeightmap(['nyx1_beach_elev.dds', 'nyx1_elev.dds']), 'nyx1_elev.dds');
   assert.equal(selectPreferredHeightmap([]), null);
+});
+
+test('mergeBodies keeps the bodies of earlier runs and refuses a damaged file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orb-terrain-'));
+  try {
+    const file = path.join(dir, 'terrain', 'index.json');
+    await mergeBodies(file, { a: 1, b: 1 }, { v: 1 });
+    await mergeBodies(file, { b: 2 }, { v: 1 });
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { v: 1, bodies: { a: 1, b: 2 } });
+    await fs.writeFile(file, '{"v":1,');
+    await assert.rejects(mergeBodies(file, { c: 1 }), /Cannot read/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

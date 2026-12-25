@@ -3,14 +3,11 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { EXPECTED_SKIP_REASONS, expandContainerTree } from './container-tree.mjs';
-import { openSocpak } from './socpak.mjs';
-import { p4kPathPattern } from './socpak.mjs';
+import { pathToFileURL } from 'node:url';
+import { composeFrame, EXPECTED_SKIP_REASONS, expandContainerTree, IDENTITY_FRAME } from './container-tree.mjs';
+import { embedTexturesInGlbs } from './embed-textures.mjs';
+import { openSocpak, p4kPathPattern, p4kStamp } from './socpak.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-export const EMBED_TEXTURES_SCRIPT = path.join(__dirname, 'embed-textures.mjs');
 
 // Matched against the file name only. Folder names are not content: a landing pad lives
 // in `surfaceop_ht_prop_a/` and must not be dropped because of that folder.
@@ -106,20 +103,27 @@ export function slugifyModuleId(nameOrPath) {
 
 /**
  * Parses all `<Child external="1" ...>` object container references from an
- * extracted Star Citizen `.bin.xml` file.
+ * extracted Star Citizen `.bin.xml` file. A nested child is placed relative to
+ * the child around it; its `position` / `rotationQuat` here are in the file's frame.
  */
 export function parseCityChildRefs(xmlText) {
   if (typeof xmlText !== 'string') return [];
   const refs = [];
-  const childRe = /<Child\s+([^>]*?)\s*\/?>/g;
-  let m;
-  while ((m = childRe.exec(xmlText))) {
+  const frames = [IDENTITY_FRAME];
+  for (const m of xmlText.matchAll(/<Child\s((?:[^>"]|"[^"]*")*?)(\/?)>|<\/Child>/g)) {
+    if (m[1] === undefined) {
+      if (frames.length > 1) frames.pop();
+      continue;
+    }
     const attrs = parseXmlAttrs(m[1]);
+    const { position, rotationQuat } = composeFrame(frames.at(-1), {
+      position: attrs.pos ? parseScPos(attrs.pos) : { x: 0, y: 0, z: 0 },
+      rotationQuat: attrs.rot ? parseScRotToThreeQuat(attrs.rot) : [0, 0, 0, 1],
+    });
+    if (!m[2]) frames.push({ position, rotationQuat });
     if (attrs.external !== '1' || !attrs.name) continue;
     const posixName = toPosix(attrs.name);
     const socpakFilename = path.posix.basename(posixName);
-    const position = attrs.pos ? parseScPos(attrs.pos) : { x: 0, y: 0, z: 0 };
-    const rotationQuat = attrs.rot ? parseScRotToThreeQuat(attrs.rot) : [0, 0, 0, 1];
     refs.push({
       name: posixName,
       socpakFilename,
@@ -138,29 +142,29 @@ export function parseCityChildRefs(xmlText) {
   return refs;
 }
 
+function compileModuleFilter(pattern) {
+  if (!pattern) return null;
+  if (pattern instanceof RegExp) return (value) => pattern.test(value);
+  const needle = String(pattern).toLowerCase();
+  return (value) => value.toLowerCase().includes(needle);
+}
+
 /**
  * Filters a referenced `.socpak` path to exterior city structures only,
  * skipping interiors, loot, props, audio, VFX, decals, lighting, rails,
  * transit cars, and temporary IAE event overlays. Supports optional
- * `includeRegex` and `excludeRegex` overrides.
+ * `includeRegex` and `excludeRegex` overrides (case-insensitive literal
+ * substring when passed as strings, or `RegExp` instances programmatically).
  */
 export function isExteriorCityModule(socpakPath, options = {}) {
   const normalized = toPosix(socpakPath || '').trim();
   if (!normalized || !/\.socpak$/i.test(normalized)) return false;
 
-  const includeRe = options.includeRegex
-    ? options.includeRegex instanceof RegExp
-      ? options.includeRegex
-      : new RegExp(options.includeRegex, 'i')
-    : null;
-  const excludeRe = options.excludeRegex
-    ? options.excludeRegex instanceof RegExp
-      ? options.excludeRegex
-      : new RegExp(options.excludeRegex, 'i')
-    : null;
+  const includeMatch = compileModuleFilter(options.includeRegex);
+  const excludeMatch = compileModuleFilter(options.excludeRegex);
 
-  if (includeRe && !includeRe.test(normalized)) return false;
-  if (excludeRe && excludeRe.test(normalized)) return false;
+  if (includeMatch && !includeMatch(normalized)) return false;
+  if (excludeMatch && excludeMatch(normalized)) return false;
 
   const filename = path.posix.basename(normalized);
   for (const pat of EXTERIOR_EXCLUDE_PATTERNS) {
@@ -310,12 +314,13 @@ export function containerCacheKey(socpak) {
 }
 
 /**
- * XML of a container, extracted from Data.p4k into staging/socpak-xml/<stem>-<hash>/ on first use.
+ * XML of a container, extracted from Data.p4k into staging/socpak-xml/<game build>/<stem>-<hash>/ on first use.
  * With `extract: false` (dry runs) only an existing extraction is used.
  */
 async function readContainerXml(socpak, { p4k, starbreaker, staging, extract = true }) {
   const { stem, dir, regex } = containerCacheKey(socpak);
-  const outDir = path.join(staging, 'socpak-xml', dir);
+  if (!p4k) return null; // a dry run may have none
+  const outDir = path.join(staging, 'socpak-xml', p4kStamp(p4k), dir);
   const cached = await findContainerXml(outDir, stem);
   if (cached) return cached;
 
@@ -521,8 +526,8 @@ Options:
   --materials <mode>         StarBreaker materials mode (default: textures)
   --max-res <px>             embed-textures.mjs max resolution (default: 256)
   --max-modules <n>          Limit number of unique .socpak modules exported
-  --include-regex <re>       Only include child .socpak paths matching regex
-  --exclude-regex <re>       Exclude child .socpak paths matching regex
+  --include-regex <text>     Only include child .socpak paths containing text (case-insensitive literal)
+  --exclude-regex <text>     Exclude child .socpak paths containing text (case-insensitive literal)
   --skip-existing            Reuse existing GLBs in staging/raw-modules/v1/
   --strict-coverage          Fail (before writing manifest.json) if any placement is dropped for an unexpected reason
   --coverage-only            Walk the whole container tree (extracting XML) and write audit/<slug>/export-report.json; no GLBs or manifest
@@ -793,21 +798,13 @@ export async function exportCity(opts) {
     console.log(
       `[textures] Embedding WebP textures (max-res ${opts.maxRes}) across ${exportedGlbs.length} GLB(s)...`,
     );
-    await runCommand(
-      process.execPath,
-      [
-        EMBED_TEXTURES_SCRIPT,
-        ...exportedGlbs,
-        '--in-place',
-        '--max-res',
-        String(opts.maxRes),
-        '--p4k',
-        opts.p4k,
-        '--starbreaker',
-        opts.starbreaker,
-      ],
-      { label: 'embed-textures.mjs' },
-    );
+    await embedTexturesInGlbs({
+      inputs: exportedGlbs,
+      inPlace: true,
+      maxRes: opts.maxRes,
+      p4kPath: opts.p4k,
+      starbreakerPath: opts.starbreaker,
+    });
   }
 
   // Build manifest.json preserving exact verified origin & rotationQuat

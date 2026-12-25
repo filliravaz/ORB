@@ -5,15 +5,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   computeShortHash,
   loadOptionalSharp,
-  optimizeGlbFile,
   TEXTURE_MODES,
 } from './optimize-glb.mjs';
+import { optimizeModules } from './module-pool.mjs';
+import { addPoiFields, buildPoiIndex, poiCoverage } from './poi-index.mjs';
 import {
   isSafeRelativePath,
   isTerrainAssetKey,
   VALID_TIERS,
   validateCatalog,
   validatePlanetAtmo,
+  validatePoiIndex,
   validatePoiManifest,
   validateTerrainIndex,
   validateUniverseSystem,
@@ -72,6 +74,12 @@ async function writeJsonFile(filePath, data) {
   await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
+/** For the large files: indentation would add about half to their size. */
+async function writeCompactJsonFile(filePath, data) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, JSON.stringify(data), 'utf8');
+}
+
 function isWithinDir(baseDir, targetPath) {
   const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -103,6 +111,7 @@ function printHelp() {
 Usage:
   node src/build-pack.mjs --input <stagingDir> [options]
   node src/build-pack.mjs --validate <packDir>
+  node src/build-pack.mjs --upgrade <packDir> --output <dir>
   node src/build-pack.mjs --init-template <stagingDir>
 
 Options:
@@ -112,22 +121,39 @@ Options:
   --tiers <csv>           Comma-separated tiers: universe,planets,terrain,pois (default: "universe,planets,pois")
   --textures <mode>       Module texture mode: none | low | standard (default: "none")
   --lods                  Emit simplified mid/far LOD GLBs and record lodPaths in manifest.json
+  --concurrency <n>       Parallel module workers (default: CPUs - 1, at most 8)
+  --no-cache              Rebuild every module; neither read nor write .build-cache.json
   --planet-res <px>       Planet equirectangular max width: 512 | 2048 (default: 512)
+  --report-coverage <file> Write POI numbers as JSON: types, unclassified, no coordinates, no 3D
+  --upgrade <dir>         Classify the POIs of a v1 pack; writes catalog, index and universe JSON
+                          to --output (required, may be the pack itself)
   --validate <dir>        Validate an existing map-assets/ pack and exit non-zero on errors
   --init-template <dir>   Create an empty staging folder structure with README.md
   -h, --help              Show this help text
 `);
 }
 
+function parseConcurrency(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`Invalid --concurrency "${value}". Expected a whole number of at least 1`);
+  }
+  return n;
+}
+
 function parseArgs(argv) {
   const opts = {
     input: null,
-    output: DEFAULT_OUTPUT_DIR,
+    output: null,
     gameVersion: 'custom',
     tiers: 'universe,planets,pois',
     textures: 'none',
     lods: false,
+    concurrency: undefined,
+    cache: true,
     planetRes: 512,
+    reportCoverage: null,
+    upgrade: null,
     validate: null,
     initTemplate: null,
     help: false,
@@ -167,10 +193,24 @@ function parseArgs(argv) {
       opts.textures = arg.slice('--textures='.length);
     } else if (arg === '--lods') {
       opts.lods = true;
+    } else if (arg === '--concurrency') {
+      opts.concurrency = parseConcurrency(readValue(arg, i++));
+    } else if (arg.startsWith('--concurrency=')) {
+      opts.concurrency = parseConcurrency(arg.slice('--concurrency='.length));
+    } else if (arg === '--no-cache') {
+      opts.cache = false;
     } else if (arg === '--planet-res') {
       opts.planetRes = Number(readValue(arg, i++));
     } else if (arg.startsWith('--planet-res=')) {
       opts.planetRes = Number(arg.slice('--planet-res='.length));
+    } else if (arg === '--report-coverage') {
+      opts.reportCoverage = readValue(arg, i++);
+    } else if (arg.startsWith('--report-coverage=')) {
+      opts.reportCoverage = arg.slice('--report-coverage='.length);
+    } else if (arg === '--upgrade') {
+      opts.upgrade = readValue(arg, i++);
+    } else if (arg.startsWith('--upgrade=')) {
+      opts.upgrade = arg.slice('--upgrade='.length);
     } else if (arg === '--validate') {
       opts.validate = readValue(arg, i++);
     } else if (arg.startsWith('--validate=')) {
@@ -303,6 +343,21 @@ async function copyHashedTerrainFile(absSrc, outputRoot, cache) {
   return outRel;
 }
 
+/** Catalog of the pack that is already in the output folder, or null. */
+async function readPreviousCatalog(outputRoot) {
+  const file = path.join(outputRoot, 'catalog.json');
+  if (!(await exists(file))) return null;
+  // Building on without it would drop everything this run does not rebuild.
+  const catalog = await readJsonFile(file).catch((err) => {
+    throw new Error(`Cannot read the existing pack ${file}: ${err.message}. Repair or delete it first.`);
+  });
+  const check = validateCatalog(catalog);
+  if (!check.valid) {
+    throw new Error(`The existing pack ${file} is invalid. Repair or delete it first:\n  - ${check.errors.join('\n  - ')}`);
+  }
+  return catalog;
+}
+
 /**
  * Builds a self-hosted `map-assets/` pack from a local operator staging folder.
  */
@@ -314,6 +369,9 @@ export async function buildPack({
   textures = 'none',
   lods = false,
   planetRes = 512,
+  reportCoverage = null,
+  concurrency,
+  cache = true,
 }) {
   const inputRoot = path.resolve(inputDir);
   const outputRoot = path.resolve(outputDir);
@@ -333,6 +391,7 @@ export async function buildPack({
   }
 
   await fs.mkdir(outputRoot, { recursive: true });
+  const previous = await readPreviousCatalog(outputRoot);
 
   const warnings = new Set();
   const warn = (msg) => {
@@ -351,6 +410,8 @@ export async function buildPack({
     rawModulesSeen: 0,
     uniqueModules: 0,
     deduplicatedModules: 0,
+    cachedModules: 0,
+    builtModules: 0,
     originalModuleBytes: 0,
     optimizedModuleBytes: 0,
     planetTextures: 0,
@@ -362,49 +423,6 @@ export async function buildPack({
 
   const producedTiers = [];
   const planetPathMap = new Map();
-  const modulePathMap = new Map(); // normalized lookup key -> "modules/<hash>.glb"
-  const optimizedByAbsPath = new Map(); // absolute source path -> optimize result
-  const optimizedByAssetPath = new Map(); // "modules/<hash>.glb" -> optimize result
-  const uniqueHashes = new Set();
-  const basenameCounts = new Map();
-  const basenameToAsset = new Map();
-
-  const registerModuleMapping = (key, assetPath) => {
-    const norm = toPosix(key).replace(/^\.?\//, '');
-    modulePathMap.set(norm, assetPath);
-    modulePathMap.set(norm.toLowerCase(), assetPath);
-  };
-
-  const optimizeAndTrack = async (absSourcePath, keyAliases = []) => {
-    const resolved = path.resolve(absSourcePath);
-    if (optimizedByAbsPath.has(resolved)) {
-      const existing = optimizedByAbsPath.get(resolved);
-      for (const alias of keyAliases) registerModuleMapping(alias, existing.assetPath);
-      return existing;
-    }
-
-    const res = await optimizeGlbFile(resolved, outputRoot, {
-      textures,
-      sharp,
-      lods,
-      onWarning: warn,
-    });
-    optimizedByAbsPath.set(resolved, res);
-    optimizedByAssetPath.set(res.assetPath, res);
-    stats.rawModulesSeen += 1;
-    stats.originalModuleBytes += res.originalBytes;
-    if (uniqueHashes.has(res.hash) || res.deduplicated) {
-      stats.deduplicatedModules += 1;
-    }
-    if (!uniqueHashes.has(res.hash)) {
-      uniqueHashes.add(res.hash);
-      stats.uniqueModules += 1;
-      stats.optimizedModuleBytes += res.optimizedBytes;
-    }
-
-    for (const alias of keyAliases) registerModuleMapping(alias, res.assetPath);
-    return res;
-  };
 
   // --- Tier: planets (equirectangular texture assets) ---
   if (enabledTiers.has('planets')) {
@@ -416,8 +434,8 @@ export async function buildPack({
       const ext = path.extname(filePath).toLowerCase();
       const rel = toPosix(path.relative(planetsDir, filePath));
 
-      // Color-grading LUTs under planets/cc/ are copied verbatim below (never resized).
-      if (rel.startsWith('cc/')) continue;
+      // LUTs in cc/ are copied verbatim below; raw/ and atmo-raw/ hold what extract-starbreaker found.
+      if (/^(cc|raw|atmo-raw)\//.test(rel)) continue;
 
       if (ext === '.dds') {
         warn(
@@ -582,27 +600,97 @@ export async function buildPack({
       MODEL_EXTS.has(path.extname(f).toLowerCase()),
     );
 
-    // For the LOD clean-up below: what an earlier build left here, and what the manifests name.
-    const modulesBefore = new Set(await walkFiles(path.join(outputRoot, 'modules')));
-    const referenced = new Set();
+    // Every model is collected before any is optimized, so one parallel run covers them all.
+    // A module is either { source: <file to optimize> } or { asset: <already packed path> }.
+    const moduleByKey = new Map();
+    const basenameCounts = new Map();
+    const moduleByBasename = new Map();
+    const sources = new Set();
+
+    const register = (key, module) => {
+      const norm = toPosix(key).replace(/^\.?\//, '');
+      moduleByKey.set(norm, module);
+      moduleByKey.set(norm.toLowerCase(), module);
+    };
 
     for (const filePath of rawModuleFiles) {
       const rel = toPosix(path.relative(rawModulesDir, filePath));
       const base = path.posix.basename(rel).toLowerCase();
+      const module = { source: path.resolve(filePath) };
+      sources.add(module.source);
       basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
-      const res = await optimizeAndTrack(filePath, [rel, `raw-modules/${rel}`]);
-      basenameToAsset.set(base, res.assetPath);
+      moduleByBasename.set(base, module);
+      register(rel, module);
+      register(`raw-modules/${rel}`, module);
     }
+
+    /** Finds the model a manifest names. */
+    const resolveRef = async (ref, poiDir, poiLabel) => {
+      const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
+      const lowerRef = rawRef.toLowerCase();
+
+      const baseName = path.posix.basename(lowerRef);
+      const known =
+        moduleByKey.get(rawRef) ??
+        moduleByKey.get(lowerRef) ??
+        (basenameCounts.get(baseName) === 1 ? moduleByBasename.get(baseName) : undefined);
+      if (known !== undefined) return known;
+
+      // Check direct staged file locations if not already in raw-modules/
+      const candidates = [
+        path.join(rawModulesDir, rawRef),
+        path.join(poiDir, rawRef),
+        path.join(inputRoot, rawRef),
+      ];
+      let resolvedCandidate = null;
+      for (const candidate of candidates) {
+        if (isWithinDir(inputRoot, candidate) && (await exists(candidate))) {
+          resolvedCandidate = candidate;
+          break;
+        }
+      }
+
+      if (!resolvedCandidate) {
+        throw new Error(`Missing module asset "${ref}" referenced by POI "${poiLabel}"`);
+      }
+
+      const ext = path.extname(resolvedCandidate).toLowerCase();
+      if (!MODEL_EXTS.has(ext)) {
+        throw new Error(
+          `Unsupported module format "${ext}" for "${ref}" in POI "${poiLabel}" (expected .glb or .gltf)`,
+        );
+      }
+
+      let module;
+      if (
+        rawRef.startsWith('modules/') &&
+        resolvedCandidate === path.join(inputRoot, rawRef) &&
+        /^[a-f0-9]{12}\.glb$/i.test(path.basename(rawRef))
+      ) {
+        // Already content-hashed module staged under input/modules/
+        const outModAbs = path.join(outputRoot, rawRef);
+        await fs.mkdir(path.dirname(outModAbs), { recursive: true });
+        if (!(await exists(outModAbs))) {
+          await fs.copyFile(resolvedCandidate, outModAbs);
+        }
+        module = { asset: rawRef };
+      } else {
+        module = { source: path.resolve(resolvedCandidate) };
+        sources.add(module.source);
+      }
+      register(rawRef, module);
+      return module;
+    };
 
     const poisInputDir = path.join(inputRoot, 'pois');
     const manifestFiles = (await walkFiles(poisInputDir)).filter(
       (f) => path.basename(f).toLowerCase() === 'manifest.json',
     );
 
+    const manifests = [];
     for (const manifestFile of manifestFiles) {
       const poiDir = path.dirname(manifestFile);
       const relFromPois = toPosix(path.relative(poisInputDir, manifestFile));
-      const relFolder = path.posix.dirname(relFromPois);
       const manifest = await readJsonFile(manifestFile);
 
       if (!manifest || typeof manifest !== 'object') {
@@ -612,80 +700,61 @@ export async function buildPack({
         throw new Error(`POI manifest is missing modules[]: ${manifestFile}`);
       }
 
+      const refs = [];
+      for (const mod of manifest.modules) {
+        const poiLabel = manifest.id ?? relFromPois;
+        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
+          throw new Error(`POI "${poiLabel}" contains a module without assetPath`);
+        }
+        const model = await resolveRef(mod.assetPath, poiDir, poiLabel);
+        const near =
+          typeof mod.nearPath === 'string' && mod.nearPath.trim()
+            ? await resolveRef(mod.nearPath, poiDir, poiLabel)
+            : null;
+        refs.push({ mod, model, near });
+      }
+      manifests.push({ poiDir, relFromPois, manifest, refs });
+    }
+
+    const files = [...sources];
+    const optimized = files.length
+      ? await optimizeModules(files, outputRoot, {
+          textures,
+          lods,
+          concurrency,
+          cache,
+          onWarning: warn,
+        })
+      : null;
+    const resultBySource = new Map(files.map((file, i) => [file, optimized.results[i]]));
+
+    if (optimized) {
+      const unique = new Map(optimized.results.map((res) => [res.hash, res.optimizedBytes]));
+      stats.rawModulesSeen = files.length;
+      stats.uniqueModules = unique.size;
+      stats.deduplicatedModules = files.length - unique.size;
+      stats.cachedModules = optimized.cached;
+      stats.builtModules = optimized.built;
+      stats.originalModuleBytes = optimized.results.reduce((sum, r) => sum + r.originalBytes, 0);
+      stats.optimizedModuleBytes = [...unique.values()].reduce((sum, bytes) => sum + bytes, 0);
+    }
+
+    /** Where a resolved model landed in the pack. */
+    const packed = (module) =>
+      module.source ? resultBySource.get(module.source) : { assetPath: module.asset };
+
+    const referenced = new Set();
+
+    for (const { poiDir, relFromPois, manifest, refs } of manifests) {
+      const relFolder = path.posix.dirname(relFromPois);
       const outPoiRelDir = relFolder === '.' ? `pois/${manifest.id}` : `pois/${relFolder}`;
       const outManifestRel = `${outPoiRelDir}/manifest.json`;
 
-      /** Packs one model the manifest names and returns where it landed. */
-      const packRef = async (ref) => {
-        const rawRef = ref.replace(/\\/g, '/').replace(/^\.?\//, '');
-        const lowerRef = rawRef.toLowerCase();
-
-        const baseName = path.posix.basename(lowerRef);
-        const known =
-          modulePathMap.get(rawRef) ??
-          modulePathMap.get(lowerRef) ??
-          (basenameCounts.get(baseName) === 1 ? basenameToAsset.get(baseName) : undefined);
-        if (known !== undefined) {
-          return { assetPath: known, lodPaths: optimizedByAssetPath.get(known)?.lodPaths };
-        }
-
-        // Check direct staged file locations if not already in raw-modules/
-        const candidates = [
-          path.join(rawModulesDir, rawRef),
-          path.join(poiDir, rawRef),
-          path.join(inputRoot, rawRef),
-        ];
-        let resolvedCandidate = null;
-        for (const candidate of candidates) {
-          if (isWithinDir(inputRoot, candidate) && (await exists(candidate))) {
-            resolvedCandidate = candidate;
-            break;
-          }
-        }
-
-        if (!resolvedCandidate) {
-          throw new Error(
-            `Missing module asset "${ref}" referenced by POI "${manifest.id ?? relFromPois}"`,
-          );
-        }
-
-        const ext = path.extname(resolvedCandidate).toLowerCase();
-        if (MODEL_EXTS.has(ext)) {
-          if (
-            rawRef.startsWith('modules/') &&
-            resolvedCandidate === path.join(inputRoot, rawRef) &&
-            /^[a-f0-9]{12}\.glb$/i.test(path.basename(rawRef))
-          ) {
-            // Already content-hashed module staged under input/modules/
-            const outModAbs = path.join(outputRoot, rawRef);
-            await fs.mkdir(path.dirname(outModAbs), { recursive: true });
-            if (!(await exists(outModAbs))) {
-              await fs.copyFile(resolvedCandidate, outModAbs);
-            }
-            registerModuleMapping(rawRef, rawRef);
-            return { assetPath: rawRef };
-          } else {
-            return optimizeAndTrack(resolvedCandidate, [rawRef]);
-          }
-        } else {
-          throw new Error(
-            `Unsupported module format "${ext}" for "${ref}" in POI "${manifest.id}" (expected .glb or .gltf)`,
-          );
-        }
-      };
-
-      for (const mod of manifest.modules) {
-        if (typeof mod?.assetPath !== 'string' || !mod.assetPath.trim()) {
-          throw new Error(
-            `POI "${manifest.id ?? relFromPois}" contains a module without assetPath`,
-          );
-        }
-        const packed = await packRef(mod.assetPath);
-        mod.assetPath = packed.assetPath;
-        if (packed.lodPaths) mod.lodPaths = { ...packed.lodPaths };
-        if (typeof mod.nearPath === 'string' && mod.nearPath.trim()) {
-          mod.nearPath = (await packRef(mod.nearPath)).assetPath;
-        }
+      for (const { mod, model, near } of refs) {
+        const { assetPath, lodPaths } = packed(model);
+        mod.assetPath = assetPath;
+        if (lodPaths) mod.lodPaths = { ...lodPaths };
+        if (near) mod.nearPath = packed(near).assetPath;
       }
 
       // Optional terrain heightmap (`terrain.bin`)
@@ -751,46 +820,78 @@ export async function buildPack({
         }
       }
 
-      await writeJsonFile(path.join(outputRoot, outManifestRel), manifest);
+      await writeCompactJsonFile(path.join(outputRoot, outManifestRel), manifest);
       detailedPoiManifestById.set(manifest.id, outManifestRel);
       poiEntries.push({
         id: manifest.id,
         name: manifest.name,
         systemId: manifest.systemId,
+        ...(manifest.parentBodyId ? { parentBodyId: manifest.parentBodyId } : {}),
         path: outManifestRel,
         hasDetailedModel: manifest.modules.length > 0,
+        // How far to stand back before the model has loaded.
+        ...(manifest.viewRadiusMeters > 0 ? { viewRadiusMeters: manifest.viewRadiusMeters } : {}),
       });
       stats.pois += 1;
     }
 
     // LODs are made before the manifests say which models they need, so near-only and unused
-    // models get some that nothing points at. Drop those this build added.
-    for (const { lodPaths } of optimizedByAbsPath.values()) {
-      for (const rel of [lodPaths?.mid, lodPaths?.far]) {
-        if (!rel || referenced.has(rel)) continue;
-        const abs = path.join(outputRoot, rel);
-        if (!modulesBefore.has(abs)) await fs.rm(abs, { force: true });
-      }
-    }
+    // models get some that nothing points at.
+    await optimized?.settle(referenced);
 
-    if (poiEntries.length > 0) {
-      producedTiers.push('pois');
-    }
   }
+
+  // POIs of the existing pack that this run did not build again stay in it.
+  for (const entry of previous?.pois ?? []) {
+    if (detailedPoiManifestById.has(entry.id) || !(await exists(path.join(outputRoot, entry.path)))) continue;
+    detailedPoiManifestById.set(entry.id, entry.path);
+    poiEntries.push(entry);
+  }
+  if (poiEntries.length > 0) producedTiers.push('pois');
 
   // --- Tier: universe (system hierarchy JSONs) ---
   const systemEntries = [];
+  let poiIndexPath;
+  const systems = [];
   if (enabledTiers.has('universe')) {
     const universeDir = path.join(inputRoot, 'universe');
-    const sysFiles = (await walkFiles(universeDir)).filter(
-      (f) => path.extname(f).toLowerCase() === '.json',
-    );
-
-    for (const sysFile of sysFiles) {
+    for (const sysFile of await walkFiles(universeDir)) {
       const rel = toPosix(path.relative(universeDir, sysFile));
-      const outRel = `universe/${rel}`;
-      const sysData = await readJsonFile(sysFile);
+      // extract-starbreaker leaves the game's own records in universe/raw-dcb/.
+      if (path.extname(rel).toLowerCase() !== '.json' || rel.startsWith('raw-')) continue;
+      systems.push({ rel, sysData: await readJsonFile(sysFile) });
+    }
+  }
+  // Systems of the existing pack that this run did not build stay in it, with links to new POIs updated.
+  const builtSystems = new Set(systems.map(({ sysData }) => sysData.id));
+  for (const { id, path: rel } of previous?.systems ?? []) {
+    if (builtSystems.has(id)) continue;
+    systems.push({
+      rel: rel.replace(/^universe\//, ''),
+      sysData: await readJsonFile(path.join(outputRoot, rel)),
+    });
+  }
+  if (enabledTiers.has('universe') || systems.length > 0) {
+    const allSystems = systems.map(({ sysData }) => sysData);
+    const systemIds = allSystems.map((s) => s.id);
+    for (const sysData of allSystems) {
+      addPoiFields(sysData, systemIds);
+      for (const poi of sysData.pois ?? []) {
+        if (poi.category && !poiCategoryById.has(poi.id)) {
+          poiCategoryById.set(poi.id, poi.category);
+        }
+        const builtManifest = detailedPoiManifestById.get(poi.id);
+        if (builtManifest) {
+          poi.manifestPath = builtManifest;
+          poi.hasDetailedManifest = true;
+        }
+      }
+    }
+    // Before validation, which stops at the bad POIs this report lists.
+    if (reportCoverage) await writeJsonFile(path.resolve(reportCoverage), poiCoverage(allSystems));
 
+    for (const { rel, sysData } of systems) {
+      const outRel = `universe/${rel}`;
       const check = validateUniverseSystem(sysData);
       if (!check.valid) {
         throw new Error(
@@ -805,18 +906,7 @@ export async function buildPack({
         }
       }
 
-      for (const poi of sysData.pois ?? []) {
-        if (poi.category && !poiCategoryById.has(poi.id)) {
-          poiCategoryById.set(poi.id, poi.category);
-        }
-        const builtManifest = detailedPoiManifestById.get(poi.id);
-        if (builtManifest) {
-          poi.manifestPath = builtManifest;
-          poi.hasDetailedManifest = true;
-        }
-      }
-
-      await writeJsonFile(path.join(outputRoot, outRel), sysData);
+      await writeCompactJsonFile(path.join(outputRoot, outRel), sysData);
       systemEntries.push({
         id: sysData.id,
         name: sysData.name,
@@ -829,6 +919,8 @@ export async function buildPack({
 
     if (systemEntries.length > 0) {
       producedTiers.push('universe');
+      poiIndexPath = 'index.json';
+      await writeCompactJsonFile(path.join(outputRoot, poiIndexPath), buildPoiIndex(allSystems, gameVersion));
     }
   }
 
@@ -840,11 +932,12 @@ export async function buildPack({
   }
 
   const orderedTiers = ['universe', 'planets', 'terrain', 'pois'].filter((t) =>
-    producedTiers.includes(t),
+    producedTiers.includes(t) || previous?.tiers?.includes(t),
   );
 
   const catalog = {
-    version: '1',
+    version: '2',
+    ...(poiIndexPath ? { poiIndexPath } : {}),
     generatedAt: new Date().toISOString(),
     gameVersion,
     tiers: orderedTiers,
@@ -867,6 +960,42 @@ export async function buildPack({
     stats,
     warnings: Array.from(warnings),
   };
+}
+
+/**
+ * Turns a v1 pack into v2 without the extracted game files: classifies its POIs and writes the JSON
+ * files that change (catalog, index, universe). Models, textures and manifests are not touched.
+ */
+export async function upgradePack({ packDir, outputDir, reportCoverage = null }) {
+  if (!outputDir) throw new Error('--upgrade needs --output <dir> (it may be the pack itself)');
+  const packRoot = path.resolve(packDir);
+  const outputRoot = path.resolve(outputDir);
+
+  const catalog = await readJsonFile(path.join(packRoot, 'catalog.json'));
+  const check = validateCatalog(catalog);
+  if (!check.valid) throw new Error(`Invalid catalog.json:\n  - ${check.errors.join('\n  - ')}`);
+
+  const systems = await Promise.all(catalog.systems.map((s) => readJsonFile(path.join(packRoot, s.path))));
+  const systemIds = catalog.systems.map((s) => s.id);
+  systems.forEach((sysData, i) => {
+    addPoiFields(sysData, systemIds);
+    const result = validateUniverseSystem(sysData);
+    if (!result.valid) {
+      throw new Error(`Invalid ${catalog.systems[i].path}:\n  - ${result.errors.join('\n  - ')}`);
+    }
+  });
+
+  // Nothing is written before every system has passed, so a bad pack is never left half upgraded.
+  const poiIndexPath = 'index.json';
+  for (const [i, sysData] of systems.entries()) {
+    await writeCompactJsonFile(path.join(outputRoot, catalog.systems[i].path), sysData);
+  }
+  await writeCompactJsonFile(path.join(outputRoot, poiIndexPath), buildPoiIndex(systems, catalog.gameVersion));
+  await writeJsonFile(path.join(outputRoot, 'catalog.json'), { ...catalog, version: '2', poiIndexPath });
+
+  const coverage = poiCoverage(systems);
+  if (reportCoverage) await writeJsonFile(path.resolve(reportCoverage), coverage);
+  return { outputRoot, coverage };
 }
 
 /**
@@ -909,6 +1038,7 @@ export async function validatePack(packDir) {
   }
 
   const knownSystemIds = new Set();
+  const universePoiIds = [];
 
   for (const sysEntry of catalog.systems) {
     knownSystemIds.add(sysEntry.id);
@@ -962,10 +1092,31 @@ export async function validatePack(packDir) {
     }
 
     for (const poiSummary of sysData.pois ?? []) {
+      universePoiIds.push(poiSummary.id);
       await checkOptionalAssetRef(poiSummary.manifestPath, `poi "${poiSummary.id}".manifestPath`);
     }
 
     summary.systems += 1;
+  }
+
+  if (catalog.poiIndexPath) {
+    const indexPath = path.join(root, catalog.poiIndexPath);
+    if (!(await exists(indexPath))) {
+      errors.push(`Missing POI index referenced by catalog: ${catalog.poiIndexPath}`);
+    } else {
+      try {
+        const index = await readJsonFile(indexPath);
+        const res = validatePoiIndex(index);
+        errors.push(...res.errors.map((e) => `[${catalog.poiIndexPath}] ${e}`));
+        // Search opens what the index lists, so it must hold exactly the POIs of the universe files.
+        if (res.valid && [...index.id].sort().join('\n') !== [...universePoiIds].sort().join('\n')) {
+          errors.push(`[${catalog.poiIndexPath}] does not list the same POIs as the universe files`);
+        }
+        summary.checkedFiles += 1;
+      } catch (err) {
+        errors.push(`Failed to parse ${catalog.poiIndexPath}: ${err.message}`);
+      }
+    }
   }
 
   for (const poiEntry of catalog.pois) {
@@ -1159,6 +1310,11 @@ export async function validatePack(packDir) {
   };
 }
 
+function printPoiCoverage({ totalPois, byType, unclassified, without3d }) {
+  console.log(`     POIs: ${totalPois} | unclassified: ${unclassified.length} | without 3D: ${without3d}`);
+  console.log(`     by type: ${Object.entries(byType).map(([type, n]) => `${type} ${n.total}`).join(', ')}`);
+}
+
 async function runCli(argv) {
   const opts = parseArgs(argv);
   if (opts.help) {
@@ -1166,13 +1322,13 @@ async function runCli(argv) {
     return;
   }
 
-  const actions = [opts.initTemplate, opts.validate, opts.input].filter(Boolean);
+  const actions = [opts.initTemplate, opts.validate, opts.upgrade, opts.input].filter(Boolean);
   if (actions.length === 0) {
     printHelp();
-    throw new Error('Specify one of: --input <dir>, --validate <dir>, or --init-template <dir>');
+    throw new Error('Specify one of: --input <dir>, --upgrade <dir>, --validate <dir>, or --init-template <dir>');
   }
   if (actions.length > 1) {
-    throw new Error('Use only one mode at a time: --input, --validate, or --init-template');
+    throw new Error('Use only one mode at a time: --input, --upgrade, --validate, or --init-template');
   }
 
   if (opts.initTemplate) {
@@ -1199,14 +1355,28 @@ async function runCli(argv) {
     return;
   }
 
+  if (opts.upgrade) {
+    const { outputRoot, coverage } = await upgradePack({
+      packDir: opts.upgrade,
+      outputDir: opts.output,
+      reportCoverage: opts.reportCoverage,
+    });
+    console.log(`[ok] Wrote catalog.json, index.json and universe/ (pack v2) to ${outputRoot}`);
+    printPoiCoverage(coverage);
+    return;
+  }
+
   const res = await buildPack({
     inputDir: opts.input,
-    outputDir: opts.output,
+    outputDir: opts.output ?? undefined,
     gameVersion: opts.gameVersion,
     tiers: opts.tiers,
     textures: opts.textures,
     lods: opts.lods,
     planetRes: opts.planetRes,
+    reportCoverage: opts.reportCoverage,
+    concurrency: opts.concurrency,
+    cache: opts.cache,
   });
 
   console.log(`[ok] Wrote pack to ${res.outputRoot}`);
@@ -1218,7 +1388,7 @@ async function runCli(argv) {
   );
   if (res.stats.rawModulesSeen > 0) {
     console.log(
-      `     modules: ${res.stats.uniqueModules} unique (${res.stats.deduplicatedModules} deduplicated) | ${formatBytes(res.stats.originalModuleBytes)} -> ${formatBytes(res.stats.optimizedModuleBytes)}`,
+      `     modules: ${res.stats.uniqueModules} unique (${res.stats.deduplicatedModules} deduplicated) | ${formatBytes(res.stats.originalModuleBytes)} -> ${formatBytes(res.stats.optimizedModuleBytes)} | cached ${res.stats.cachedModules}, built ${res.stats.builtModules}`,
     );
   }
 }

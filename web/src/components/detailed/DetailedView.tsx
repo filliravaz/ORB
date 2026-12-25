@@ -36,7 +36,6 @@ import {
 import {
   classifyPilotStatus,
   getInjuredLimbs,
-  hasActiveSosAlert,
 } from '../../map/detailed/SquadOverlayLayer';
 import {
   OVERLAY_COLORS,
@@ -47,8 +46,10 @@ import {
 import { SYNTHETIC_POI_ID } from '../../map/detailed/syntheticPoi';
 import type { TacticalLook } from '../../map/detailed/TacticalMaterials';
 import { useFleetStore } from '../../store/fleetStore';
+import { getActiveSosCallsigns } from '../flat/telemetryHelpers';
 import { useViewStore } from '../../store/viewStore';
 import { NightVisionButton } from '../NightVisionButton';
+import { SurveyModeControl } from './SurveyModeControl';
 import type {
   CatalogPoiEntry,
   MapAssetCatalog,
@@ -112,6 +113,8 @@ export function DetailedView() {
   );
   const [selectedOptionId, setSelectedOptionId] =
     useState<string>(SYNTHETIC_POI_ID);
+  /** What to load; `selectedOptionId` is what the engine reports as shown. */
+  const [requestedPoiId, setRequestedPoiId] = useState(activePoiId);
   const [loading, setLoading] = useState(false);
   const [loadProgress, setLoadProgress] = useState<{
     loaded: number;
@@ -177,14 +180,14 @@ export function DetailedView() {
     };
   }, []);
 
-  // Load initial POI or react to `activePoiId` changes from SimpleView
+  // Load the requested POI, from the local folder when one is open
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
 
-    if (activePoiId && activePoiId !== SYNTHETIC_POI_ID) {
+    if (requestedPoiId && requestedPoiId !== SYNTHETIC_POI_ID) {
       if (localFileMap && localCatalog) {
-        const localMatch = localCatalog.pois.find((p) => p.id === activePoiId);
+        const localMatch = localCatalog.pois.find((p) => p.id === requestedPoiId);
         if (localMatch) {
           void engine.loadPoiFromLocal(
             localMatch.id,
@@ -195,7 +198,7 @@ export function DetailedView() {
         }
       }
 
-      const httpMatch = assetCatalog?.pois.find((p) => p.id === activePoiId);
+      const httpMatch = assetCatalog?.pois.find((p) => p.id === requestedPoiId);
       if (httpMatch) {
         void engine.loadPoiFromHttp(
           httpMatch.id,
@@ -208,37 +211,12 @@ export function DetailedView() {
 
     // Default immediately to Synthetic Tactical Bunker when no external POI is active
     engine.loadSyntheticBunker();
-  }, [activePoiId, assetCatalog, assetBaseUrl, localFileMap, localCatalog]);
+  }, [requestedPoiId, assetCatalog, assetBaseUrl, localFileMap, localCatalog]);
 
-  const handleLoadSynthetic = useCallback(() => {
-    setSelectedOptionId(SYNTHETIC_POI_ID);
-    engineRef.current?.loadSyntheticBunker();
+  const handlePoiSelect = useCallback((poiId: string) => {
+    setSelectedOptionId(poiId);
+    setRequestedPoiId(poiId);
   }, []);
-
-  const handlePoiSelect = useCallback(
-    (poiId: string) => {
-      setSelectedOptionId(poiId);
-      const engine = engineRef.current;
-      if (!engine) return;
-
-      if (poiId === SYNTHETIC_POI_ID) {
-        engine.loadSyntheticBunker();
-        return;
-      }
-
-      if (localFileMap && localCatalog) {
-        const entry = localCatalog.pois.find((p) => p.id === poiId);
-        if (entry) {
-          void engine.loadPoiFromLocal(entry.id, localFileMap, entry.path);
-          return;
-        }
-      }
-
-      const httpEntry = assetCatalog?.pois.find((p) => p.id === poiId);
-      void engine.loadPoiFromHttp(poiId, assetBaseUrl, httpEntry?.path);
-    },
-    [assetBaseUrl, assetCatalog, localCatalog, localFileMap],
-  );
 
   const handleLocalFolderChange = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
@@ -247,6 +225,8 @@ export function DetailedView() {
 
       setErrorMessage(null);
       const fileMap = buildLocalFileMap(files);
+      // Reset input so re-selecting the same folder triggers onChange
+      e.target.value = '';
       const discovered = await discoverLocalCatalog(fileMap);
 
       if (!discovered || discovered.pois.length === 0) {
@@ -259,18 +239,9 @@ export function DetailedView() {
       setLocalFileMap(fileMap);
       setLocalCatalog(discovered);
 
-      const firstPoi = discovered.pois[0];
-      setSelectedOptionId(firstPoi.id);
-      await engineRef.current?.loadPoiFromLocal(
-        firstPoi.id,
-        fileMap,
-        firstPoi.path,
-      );
-
-      // Reset input so re-selecting the same folder triggers onChange
-      e.target.value = '';
+      handlePoiSelect(discovered.pois[0].id);
     },
-    [],
+    [handlePoiSelect],
   );
 
   const handleLookChange = useCallback((nextLook: TacticalLook) => {
@@ -335,19 +306,21 @@ export function DetailedView() {
     [selectPilot],
   );
 
+  const sosCallsigns = useMemo(() => getActiveSosCallsigns(alerts), [alerts]);
+
   const sortedPilots = useMemo(() => {
     const list = Object.values(pilotsRecord);
     const rank = { critical: 0, injured: 1, healthy: 2 } as const;
     return list.sort((a, b) => {
-      const aSos = hasActiveSosAlert(a, alerts) ? -1 : 0;
-      const bSos = hasActiveSosAlert(b, alerts) ? -1 : 0;
+      const aSos = sosCallsigns.has(a.callsign.trim().toLowerCase()) ? -1 : 0;
+      const bSos = sosCallsigns.has(b.callsign.trim().toLowerCase()) ? -1 : 0;
       if (aSos !== bSos) return aSos - bSos;
       const ra = rank[classifyPilotStatus(a)];
       const rb = rank[classifyPilotStatus(b)];
       if (ra !== rb) return ra - rb;
       return a.callsign.localeCompare(b.callsign);
     });
-  }, [pilotsRecord, alerts]);
+  }, [pilotsRecord, sosCallsigns]);
 
   const originZ = loadedManifest?.origin?.z ?? 0;
 
@@ -434,7 +407,7 @@ export function DetailedView() {
 
           <button
             type="button"
-            onClick={handleLoadSynthetic}
+            onClick={() => handlePoiSelect(SYNTHETIC_POI_ID)}
             className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               poiSource === 'synthetic'
                 ? 'border-white/[0.16] bg-[#171a22] text-[#f1f5f9]'
@@ -548,7 +521,7 @@ export function DetailedView() {
                 <div className="flex flex-col gap-1.5">
                   {sortedPilots.map((pilot) => {
                     const status = classifyPilotStatus(pilot);
-                    const isSos = hasActiveSosAlert(pilot, alerts);
+                    const isSos = sosCallsigns.has(pilot.callsign.trim().toLowerCase());
                     const isSelected = selectedPilotId === pilot.pilotId;
                     const hp = pilot.status?.actorHealth?.health;
                     const hpPct =
@@ -716,6 +689,7 @@ export function DetailedView() {
           </button>
 
           <NightVisionButton />
+          <SurveyModeControl disabled={!rendererSettings.groundVisible} />
 
           {/* LIFT / ZONE OVERLAY TOGGLES (hidden when the POI has none) */}
           {OVERLAY_KINDS.some((kind) => overlay.counts[kind] > 0) && (

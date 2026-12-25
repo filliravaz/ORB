@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Document } from '@gltf-transform/core';
-import { containersOf, modulesFromPlacements, fitTriangles, thinDocument } from './city-lod.mjs';
+import { containersOf, keptModules, modulesFromPlacements, fitTriangles, thinDocument } from './city-lod.mjs';
 
 test('containersOf names each asset after its first placement, not a numbered repeat', () => {
   const got = containersOf([
@@ -74,4 +74,9 @@ test('modulesFromPlacements keeps same-named containers from different folders a
   const got = modulesFromPlacements([at('a/hab.socpak'), at('b/hab.socpak'), at('A/hab.socpak')], 'landingZone');
   assert.deepEqual(got.map((m) => m.assetPath), ['hab', 'hab~2', 'hab']);
   assert.deepEqual([...containersOf(got).values()], ['hab', 'hab-02']);
+});
+
+test('keptModules keeps the staged modules that a partial run did not export', () => {
+  const staged = [{ id: 'dome', assetPath: 'old' }, { id: 'hab', assetPath: 'old' }];
+  assert.deepEqual(keptModules(staged, [{ id: 'hab', assetPath: 'new' }]), [staged[0]]);
 });

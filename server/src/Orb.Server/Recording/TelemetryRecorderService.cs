@@ -33,6 +33,7 @@ public sealed class TelemetryRecorderService(
     ILogger<TelemetryRecorderService> logger) : BackgroundService
 {
     private readonly Lock _stateLock = new();
+    private readonly SemaphoreSlim _startStop = new(1, 1);
     private readonly Channel<Guid> _compressionQueue = Channel.CreateUnbounded<Guid>();
 
     private ActiveRecordingRun? _activeRun;
@@ -61,6 +62,22 @@ public sealed class TelemetryRecorderService(
         Guid? startedByUserId,
         CancellationToken ct = default)
     {
+        await _startStop.WaitAsync(ct);
+        try
+        {
+            return await StartRecordingCoreAsync(name, startedByUserId, ct);
+        }
+        finally
+        {
+            _startStop.Release();
+        }
+    }
+
+    private async Task<RecordingSession> StartRecordingCoreAsync(
+        string? name,
+        Guid? startedByUserId,
+        CancellationToken ct)
+    {
         var (_, _, isCritical) = recordingStore.CheckDiskSpace();
         if (isCritical)
         {
@@ -77,9 +94,7 @@ public sealed class TelemetryRecorderService(
 
         var now = DateTimeOffset.UtcNow;
         var sessionId = Guid.NewGuid();
-        var resolvedName = string.IsNullOrWhiteSpace(name)
-            ? $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC"
-            : name.Trim();
+        var resolvedName = SanitizeRecordingName(name, now);
 
         var session = new RecordingSession
         {
@@ -92,6 +107,8 @@ public sealed class TelemetryRecorderService(
             StorageRelativePath = sessionId.ToString("N")
         };
 
+        recordingStore.EnsureSessionDirectory(sessionId);
+
         using (var scope = scopeFactory.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
@@ -99,14 +116,12 @@ public sealed class TelemetryRecorderService(
             await db.SaveChangesAsync(ct);
         }
 
-        recordingStore.EnsureSessionDirectory(sessionId);
-
         var capacity = Math.Max(1024, options.Value.ChannelCapacity);
         var channel = Channel.CreateBounded<RecordedLine>(new BoundedChannelOptions(capacity)
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite
+            FullMode = BoundedChannelFullMode.Wait // TryWrite returns false when full, so drops are counted
         });
 
         var run = new ActiveRecordingRun(sessionId, resolvedName, now, channel);
@@ -114,7 +129,7 @@ public sealed class TelemetryRecorderService(
         // Register non-blocking tap on broadcaster
         var tapId = broadcaster.RegisterRecordingTap((envelope, json) =>
         {
-            var offsetMs = Math.Max(0, envelope.Ts - run.StartedAtMs);
+            var offsetMs = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - run.StartedAtMs); // envelope.Ts is the pilot's clock
             var pilots = stateStore.OnlinePilotCount;
             if (pilots > run.PeakPilotCount)
             {
@@ -138,11 +153,28 @@ public sealed class TelemetryRecorderService(
         }
 
         run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run), CancellationToken.None);
-        logger.LogInformation("Started telemetry recording {SessionId} ({Name})", sessionId, resolvedName);
+        logger.LogInformation(
+            "Started telemetry recording {SessionId} ({Name})",
+            sessionId,
+            resolvedName.Replace("\r", string.Empty).Replace("\n", string.Empty));
         return session;
     }
 
     public async Task<RecordingSession?> StopRecordingAsync(Guid? expectedSessionId = null, CancellationToken ct = default)
+    {
+        await _startStop.WaitAsync(ct);
+        try
+        {
+            // Once started, a stop always finishes: a closed browser tab must not leave it half done.
+            return await StopRecordingCoreAsync(expectedSessionId);
+        }
+        finally
+        {
+            _startStop.Release();
+        }
+    }
+
+    private async Task<RecordingSession?> StopRecordingCoreAsync(Guid? expectedSessionId)
     {
         ActiveRecordingRun? run;
         lock (_stateLock)
@@ -177,7 +209,11 @@ public sealed class TelemetryRecorderService(
         using (var scope = scopeFactory.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
-            entity = await db.RecordingSessions.FirstOrDefaultAsync(r => r.Id == run.SessionId, ct);
+            entity = await db.RecordingSessions.FirstOrDefaultAsync(r => r.Id == run.SessionId);
+            if (run.Failed)
+            {
+                return entity; // the writer already stored the reason
+            }
             if (entity is not null)
             {
                 entity.EndedAt = endedAt;
@@ -187,7 +223,7 @@ public sealed class TelemetryRecorderService(
                 entity.DroppedFrameCount = Interlocked.Read(ref run.DroppedFrameCount);
                 entity.FileSizeBytes = rawSize;
                 entity.Status = RecordingStatus.Finalizing;
-                await db.SaveChangesAsync(ct);
+                await db.SaveChangesAsync();
             }
         }
 
@@ -326,9 +362,9 @@ public sealed class TelemetryRecorderService(
                 return;
             }
 
-            await currentWriter.FlushAsync();
-            await currentWriter.DisposeAsync();
+            var writer = currentWriter;
             currentWriter = null;
+            await writer.DisposeAsync(); // flushes
 
             chunks.Add(new RecordingChunkInfo(
                 chunkIndex++,
@@ -379,33 +415,35 @@ public sealed class TelemetryRecorderService(
             return true;
         }
 
-        var stoppedForDiskSpace = false;
+        const string diskFull = "Stopped: insufficient free disk space.";
+        string? failure = null;
         try
         {
             // Always open chunk 0 immediately with an initial keyframe
             if (!await OpenChunkAsync(0))
             {
-                stoppedForDiskSpace = true;
+                failure = diskFull;
                 return;
             }
 
             await foreach (var line in run.Channel.Reader.ReadAllAsync())
             {
+                // Streams write in parallel, so lines can arrive a moment out of order; replay needs them sorted.
                 lastOffsetMs = Math.Max(lastOffsetMs, line.OffsetMs);
 
-                if (line.OffsetMs - currentChunkStartMs >= chunkDurationMs)
+                if (lastOffsetMs - currentChunkStartMs >= chunkDurationMs)
                 {
                     await CloseCurrentChunkAsync();
-                    if (!await OpenChunkAsync(line.OffsetMs))
+                    if (!await OpenChunkAsync(lastOffsetMs))
                     {
-                        stoppedForDiskSpace = true;
+                        failure = diskFull;
                         break;
                     }
                 }
 
                 if (currentWriter is not null)
                 {
-                    await currentWriter.WriteLineAsync($"{line.OffsetMs}\t{line.Json}");
+                    await currentWriter.WriteLineAsync($"{lastOffsetMs}\t{line.Json}");
                     currentChunkFrames++;
                 }
             }
@@ -413,13 +451,23 @@ public sealed class TelemetryRecorderService(
         catch (Exception ex)
         {
             logger.LogError(ex, "Chunk writer failed for recording {SessionId}", run.SessionId);
+            failure = $"Recording failed: {ex.Message}";
         }
         finally
         {
-            await CloseCurrentChunkAsync();
-
-            if (stoppedForDiskSpace)
+            try
             {
+                await CloseCurrentChunkAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not close the last chunk of recording {SessionId}", run.SessionId);
+                failure ??= $"Recording failed: {ex.Message}";
+            }
+
+            if (failure is not null)
+            {
+                run.Failed = true;
                 broadcaster.UnregisterRecordingTap(run.TapId);
                 run.Channel.Writer.TryComplete();
                 lock (_stateLock)
@@ -443,16 +491,35 @@ public sealed class TelemetryRecorderService(
                         entity.DroppedFrameCount = Interlocked.Read(ref run.DroppedFrameCount);
                         entity.FileSizeBytes = recordingStore.CalculateDirectorySize(recordingStore.GetSessionDirectory(run.SessionId));
                         entity.Status = RecordingStatus.Failed;
-                        entity.ErrorMessage = "Stopped: insufficient free disk space.";
+                        entity.ErrorMessage = failure;
                         await db.SaveChangesAsync();
                     }
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Failed to mark disk-full recording {SessionId} as Failed", run.SessionId);
+                    logger.LogError(ex, "Failed to mark recording {SessionId} as Failed", run.SessionId);
                 }
             }
         }
+    }
+
+    private static string SanitizeRecordingName(string? name, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC";
+        }
+
+        var cleaned = new string(name
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty)
+            .Where(c => !char.IsControl(c))
+            .ToArray())
+            .Trim();
+
+        return string.IsNullOrWhiteSpace(cleaned)
+            ? $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC"
+            : cleaned;
     }
 
     private sealed class ActiveRecordingRun(
@@ -468,6 +535,7 @@ public sealed class TelemetryRecorderService(
         public Channel<RecordedLine> Channel { get; } = channel;
         public Guid TapId { get; set; }
         public Task? WriterTask { get; set; }
+        public volatile bool Failed;
         public long FrameCount;
         public long DroppedFrameCount;
         public volatile int PeakPilotCount;

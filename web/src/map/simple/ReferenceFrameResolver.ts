@@ -4,8 +4,7 @@ import type {
   UniverseSystemData,
 } from '../../types/assets';
 import type { PositionDto } from '../../types/telemetry';
-import { isGroundedSurfacePoi } from './groundedPoiHelpers.ts';
-import { isSurfacePoi } from './poiVisibility.ts';
+import { isGroundedPoi } from './poiVisibility.ts';
 import { isSpinningBodyKind, type BodyFixedRef } from './bodyFrame.ts';
 
 export interface Float64Vec3 {
@@ -174,9 +173,6 @@ export class ReferenceFrameResolver {
       // Surface POIs are body-fixed: their offset from the parent body centre is in the spin frame.
       const parentId = poi.parentBodyId ?? null;
       const parent = parentId ? bodies.find((b) => b.id === parentId) : undefined;
-      const parentKind = parent ? (parent.kind ?? '') : undefined;
-      const surface = parent !== undefined &&
-        isGroundedSurfacePoi(isSurfacePoi(poi.category, parentKind), poi.category, parentKind);
       const bodyCenter: Float64Vec3 | null = parent
         ? {
             x: Number(parent.position?.x ?? 0),
@@ -185,7 +181,7 @@ export class ReferenceFrameResolver {
           }
         : null;
       const anchorLocal: Float64Vec3 | null =
-        surface && bodyCenter
+        bodyCenter && isGroundedPoi(poi, parent)
           ? { x: origin.x - bodyCenter.x, y: origin.y - bodyCenter.y, z: origin.z - bodyCenter.z }
           : null;
 

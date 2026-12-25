@@ -5,6 +5,7 @@ import {
   ALL_STEPS,
   ATMO_DCB_FILTERS,
   BUILD_PACK_SCRIPT,
+  COMPILE_UNIVERSE_SCRIPT,
   EMBED_TEXTURES_SCRIPT,
   TERRAIN_P4K_REGEXES,
   UNIVERSE_DCB_FILTERS,
@@ -111,13 +112,13 @@ describe('extract-starbreaker buildExtractionPlan', () => {
       ],
       {},
     );
-    const plan = buildExtractionPlan(opts, { glbFiles: ['C:\\orb staging\\raw-modules\\hab.glb'] });
+    const plan = buildExtractionPlan(opts);
     const texStep = plan.find((p) => p.step === 'textures');
     assert.ok(texStep);
     assert.equal(texStep.args[0], EMBED_TEXTURES_SCRIPT);
     assert.ok(texStep.args.includes('--normals'));
     assert.ok(texStep.args.includes('1024'));
-    assert.ok(texStep.args.includes('C:\\orb staging\\raw-modules\\hab.glb'));
+    assert.ok(texStep.args.at(-1).endsWith('raw-modules'));
 
     const buildSteps = plan.filter((p) => p.step === 'build');
     assert.equal(buildSteps.length, 2);
@@ -142,6 +143,10 @@ describe('extract-starbreaker buildExtractionPlan', () => {
       universeP4k.map((p) => p.args[p.args.indexOf('--regex') + 1]),
       UNIVERSE_P4K_REGEXES,
     );
+
+    const compile = plan.findIndex((p) => p.args[0] === COMPILE_UNIVERSE_SCRIPT);
+    assert.equal(plan[compile].step, 'universe');
+    assert.ok(compile > plan.indexOf(universeP4k.at(-1)), 'compiles after everything is extracted');
 
     const atmoDcb = plan.filter((p) => p.step === 'atmo' && p.args[0] === 'dcb');
     assert.deepEqual(
@@ -182,5 +187,35 @@ describe('extract-starbreaker runExtraction --dry-run', () => {
     assert.ok(plan.length > 0);
     assert.ok(logs.some((line) => line.startsWith('[dry-run:')));
     assert.ok(logs.some((line) => line.startsWith('[note]')));
+  });
+
+  it('escapes backslashes and quotes in dry-run command output', async () => {
+    const logs = [];
+    const opts = parseArgs(
+      [
+        '--p4k',
+        'C:\\Game\\Dir "Quoted"\\Data.p4k',
+        '--starbreaker',
+        'C:\\Tools\\starbreaker.exe',
+        '--staging',
+        'C:\\orb staging\\',
+        '--steps',
+        'pois',
+        '--socpaks',
+        'demo',
+        '--dry-run',
+      ],
+      {},
+    );
+    await runExtraction(opts, {
+      execute: async () => {},
+      log: (msg) => logs.push(msg),
+    });
+
+    const poiLine = logs.find((line) => line.startsWith('[dry-run:pois] '));
+    assert.ok(poiLine, 'expected a [dry-run:pois] line');
+    assert.ok(poiLine.includes('"C:\\\\Tools\\\\starbreaker.exe"'), poiLine);
+    assert.ok(poiLine.includes('"C:\\\\Game\\\\Dir \\"Quoted\\"\\\\Data.p4k"'), poiLine);
+    assert.ok(poiLine.includes('\\\\demo.glb"'), poiLine);
   });
 });

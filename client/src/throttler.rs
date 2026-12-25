@@ -18,6 +18,18 @@ use crate::proto::orb::relay::v1::{
 use crate::state::{SharedHudState, SharedTelemetryProfile, TelemetryView, now_ms};
 
 const FAST_INTERVAL: Duration = Duration::from_millis(200); // 5 Hz position (HUD fallback cadence)
+
+/// Time between two sends; `None` when the rate is 0, which turns the category off.
+fn send_interval(hz: f32) -> Option<Duration> {
+    // The floor keeps a tiny rate from overflowing `Duration`.
+    (hz > 0.0).then(|| Duration::from_secs_f32(1.0 / hz.max(0.01)))
+}
+
+/// The game's 0..1 ratios as the 0..100 the relay protocol uses.
+fn percent(ratio: f32) -> f32 {
+    ratio * 100.0
+}
+
 const SLOW_INTERVAL: Duration = Duration::from_millis(1000); // 1 Hz status (unused once profile-driven)
 
 pub struct TelemetryThrottler {
@@ -41,10 +53,11 @@ struct SlowFields {
     locomotion: String,
     crew_role: String,
     hydrogen_fuel: f32,
-    quantum_fuel: f32,
+    quantum_fuel: Option<f32>,
     boost_reserves: f32,
     uec_balance: i64,
-    actor_health: f32,
+    /// `None` until the game reports vitals: 0 would read as a dying pilot.
+    actor_health: Option<f32>,
     actor_oxygen: f32,
     crime_stat: u32,
     player_name: String,
@@ -139,14 +152,16 @@ impl TelemetryThrottler {
         {
             self.last_ship_name = vehicle_state.name.clone();
             self.last_ship_class = vehicle_state.class_name.clone();
-            let pkt = ClientPacket {
-                timestamp_ms: ts,
-                payload: Some(client_packet::Payload::Event(DiscreteEvent {
-                    kind: DiscreteEventKind::ShipChanged as i32,
-                    detail: format!("{} ({})", vehicle_state.name, vehicle_state.class_name),
-                })),
-            };
-            let _ = self.relay_tx.try_send(pkt);
+            if !cat_disabled(TelemetryCategory::Events) {
+                let pkt = ClientPacket {
+                    timestamp_ms: ts,
+                    payload: Some(client_packet::Payload::Event(DiscreteEvent {
+                        kind: DiscreteEventKind::ShipChanged as i32,
+                        detail: format!("{} ({})", vehicle_state.name, vehicle_state.class_name),
+                    })),
+                };
+                let _ = self.relay_tx.try_send(pkt);
+            }
         }
 
         // 3. Check immediate CrimeStat change
@@ -156,7 +171,10 @@ impl TelemetryThrottler {
                 let had_prev = self.last_crime_stat.is_some();
                 self.last_crime_stat = Some(cs);
                 self.cached_slow.crime_stat = cs;
-                if had_prev || cs > 0 {
+                if (had_prev || cs > 0)
+                    && !cat_disabled(TelemetryCategory::Events)
+                    && !field_off("crime_stat")
+                {
                     let pkt = ClientPacket {
                         timestamp_ms: ts,
                         payload: Some(client_packet::Payload::Event(DiscreteEvent {
@@ -195,18 +213,20 @@ impl TelemetryThrottler {
             } else {
                 format!("{title} — {objective}")
             };
-            let pkt = ClientPacket {
-                timestamp_ms: ts,
-                payload: Some(client_packet::Payload::Event(DiscreteEvent {
-                    kind: DiscreteEventKind::ContractUpdated as i32,
-                    detail,
-                })),
-            };
-            let _ = self.relay_tx.try_send(pkt);
+            if !cat_disabled(TelemetryCategory::Events) && !field_off("contracts") {
+                let pkt = ClientPacket {
+                    timestamp_ms: ts,
+                    payload: Some(client_packet::Payload::Event(DiscreteEvent {
+                        kind: DiscreteEventKind::ContractUpdated as i32,
+                        detail,
+                    })),
+                };
+                let _ = self.relay_tx.try_send(pkt);
+            }
         }
 
         // 5. Extract vehicle snapshot values shared by HUD & 5Hz/1Hz packets
-        let mut hull = 0.0_f32;
+        let mut hull: Option<f32> = None;
         let mut shield_level = 0.0_f32;
         let mut shield_faces = Vec::new();
         let mut master_mode = "---".to_string();
@@ -222,7 +242,7 @@ impl TelemetryThrottler {
         let mut annunciators: Option<AnnunciatorStates> = None;
 
         if let Some(vs) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
-            hull = vs.health.map(|h| h * 100.0).unwrap_or(0.0);
+            hull = vs.health.map(percent);
             if let Some(shields) = &vs.shields {
                 shield_level = shields.level;
                 shield_faces = shields.faces.clone();
@@ -299,9 +319,7 @@ impl TelemetryThrottler {
         // 6. Send StatusUpdate at the profile's status_hz (1 Hz by default).
         // A blacklisted STATUS category skips the send entirely and leaves
         // last_slow_send untouched so the next enabled frame still fires.
-        let status_interval =
-            (status_hz > 0.0).then(|| Duration::from_secs_f32(1.0 / status_hz));
-        if let Some(si) = status_interval
+        if let Some(si) = send_interval(status_hz)
             && now.duration_since(self.last_slow_send) >= si
             && !cat_disabled(TelemetryCategory::Status)
         {
@@ -312,7 +330,7 @@ impl TelemetryThrottler {
                 self.cached_slow.ship_class = vs.class_name.clone();
                 if let Some(inst) = vs.flight.as_ref().and_then(|f| f.instruments.as_ref()) {
                     self.cached_slow.hydrogen_fuel = inst.hydrogen_fuel;
-                    self.cached_slow.quantum_fuel = inst.quantum_fuel.unwrap_or(0.0);
+                    self.cached_slow.quantum_fuel = inst.quantum_fuel;
                     if let Some(boost) = &inst.boost {
                         self.cached_slow.boost_reserves = boost.reserves;
                     }
@@ -385,11 +403,11 @@ impl TelemetryThrottler {
                     }
                 }
                 if let Some(v) = &actor.vitals {
-                    if let Some(h) = &v.health {
-                        self.cached_slow.actor_health = h.current;
+                    if let Some(h) = v.health.as_ref().filter(|h| h.max > 0.0) {
+                        self.cached_slow.actor_health = Some(percent(h.current / h.max));
                     }
-                    if let Some(o) = &v.oxygen {
-                        self.cached_slow.actor_oxygen = o.current;
+                    if let Some(o) = v.oxygen.as_ref().filter(|o| o.max > 0.0) {
+                        self.cached_slow.actor_oxygen = percent(o.current / o.max);
                     }
                 }
             }
@@ -437,6 +455,11 @@ impl TelemetryThrottler {
                 extra.remove("contract_title");
                 extra.remove("contract_objective");
             }
+            if field_off("location") {
+                extra.remove("jurisdiction");
+                extra.remove("armistice_zone");
+                extra.remove("qt_destination");
+            }
 
             let status = StatusUpdate {
                 callsign: profile_callsign.clone(),
@@ -461,8 +484,8 @@ impl TelemetryThrottler {
                 } else {
                     self.cached_slow.uec_balance
                 },
-                actor_health: Some(ActorHealthState {
-                    health: self.cached_slow.actor_health,
+                actor_health: self.cached_slow.actor_health.map(|health| ActorHealthState {
+                    health,
                     oxygen: self.cached_slow.actor_oxygen,
                     head: InjurySeverity::None as i32,
                     torso: InjurySeverity::None as i32,
@@ -471,11 +494,12 @@ impl TelemetryThrottler {
                     left_leg: InjurySeverity::None as i32,
                     right_leg: InjurySeverity::None as i32,
                 }),
-                ship_health: Some(ShipHealthState {
+                // Absent on foot, and when the game has no health for this ship.
+                ship_health: hull.map(|hull| ShipHealthState {
                     hull,
                     armor: 0.0,
-                    shield_level,
-                    shield_faces,
+                    shield_level: percent(shield_level),
+                    shield_faces: shield_faces.into_iter().map(percent).collect(),
                 }),
                 annunciators: if field_off("annunciators") {
                     None
@@ -499,9 +523,9 @@ impl TelemetryThrottler {
                     None
                 } else {
                     Some(FuelState {
-                        hydrogen: self.cached_slow.hydrogen_fuel,
-                        quantum: self.cached_slow.quantum_fuel,
-                        boost_reserves: self.cached_slow.boost_reserves,
+                        hydrogen: percent(self.cached_slow.hydrogen_fuel),
+                        quantum: self.cached_slow.quantum_fuel.map(percent),
+                        boost_reserves: percent(self.cached_slow.boost_reserves),
                     })
                 },
                 extra,
@@ -518,11 +542,7 @@ impl TelemetryThrottler {
         // position_hz. pos_hz <= 0 disables position sends but keeps the HUD on
         // the fallback cadence; a blacklisted POSITION category likewise skips
         // only the send while the HUD view keeps updating.
-        let pos_interval = if pos_hz > 0.0 {
-            Duration::from_secs_f32(1.0 / pos_hz)
-        } else {
-            FAST_INTERVAL
-        };
+        let pos_interval = send_interval(pos_hz).unwrap_or(FAST_INTERVAL);
         if now.duration_since(self.last_fast_send) < pos_interval {
             return;
         }
@@ -533,7 +553,7 @@ impl TelemetryThrottler {
             master_mode,
             speed,
             altitude,
-            health: hull,
+            health: hull.unwrap_or(0.0),
             shield_level,
             crime_stat: self.cached_slow.crime_stat,
             location: self.cached_slow.location.clone(),
@@ -560,7 +580,11 @@ impl TelemetryThrottler {
                 y: 0.0,
                 z: 0.0,
             }),
-            reference_frame: self.cached_slow.location.clone(),
+            reference_frame: if field_off("location") {
+                String::new()
+            } else {
+                self.cached_slow.location.clone()
+            },
             aim_direction: Some(Direction3 {
                 x: heading_rad.sin(),
                 y: heading_rad.cos(),
@@ -817,6 +841,68 @@ mod tests {
             status.annunciators.is_some(),
             "annunciators should be kept"
         );
+    }
+
+    /// Everything the throttler sends for one frame under this profile.
+    async fn packets_for(prof: TelemetryProfile, frame: TelemetryStreamResponse) -> Vec<ClientPacket> {
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(64);
+        let mut throttler = TelemetryThrottler::new(profile(prof), hud_state, relay_tx);
+        throttler.ingest(frame).await;
+        let mut packets = Vec::new();
+        while let Ok(pkt) = relay_rx.try_recv() {
+            packets.push(pkt);
+        }
+        packets
+    }
+
+    fn status_of(packets: &[ClientPacket]) -> &StatusUpdate {
+        packets
+            .iter()
+            .find_map(|p| match &p.payload {
+                Some(client_packet::Payload::Status(s)) => Some(s),
+                _ => None,
+            })
+            .expect("a Status packet")
+    }
+
+    #[tokio::test]
+    async fn game_ratios_are_sent_as_percent_and_missing_values_are_left_out() {
+        let packets = packets_for(TelemetryProfile::client_default(), synth_frame()).await;
+        let status = status_of(&packets);
+        let ship = status.ship_health.as_ref().unwrap();
+        assert_eq!((ship.hull, ship.shield_level), (100.0, 50.0));
+        assert_eq!(ship.shield_faces, vec![50.0; 4]);
+        let fuel = status.fuel.as_ref().unwrap();
+        assert_eq!((fuel.hydrogen, fuel.quantum), (50.0, Some(50.0)));
+        assert!(status.actor_health.is_none(), "no vitals must not read as 0 health");
+
+        let mut on_foot = synth_frame();
+        on_foot.vehicle = None;
+        let packets = packets_for(TelemetryProfile::client_default(), on_foot).await;
+        assert!(status_of(&packets).ship_health.is_none(), "no ship must not read as 0 hull");
+    }
+
+    #[tokio::test]
+    async fn disabled_location_and_events_are_not_sent_in_any_packet() {
+        use sc_telemetry_proto::v1::{ActorLocation, LocationName};
+        let mut frame = synth_frame();
+        let actor = frame.actor.as_mut().unwrap().state.as_mut().unwrap();
+        actor.crime_stat = 3;
+        actor.location = Some(ActorLocation {
+            hierarchy: vec![LocationName { display_name: "Secret Base".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        let shared = packets_for(TelemetryProfile::client_default(), frame.clone()).await;
+        assert!(format!("{shared:?}").contains("Secret Base"));
+        assert!(format!("{shared:?}").contains("CS 3"));
+
+        let mut prof = TelemetryProfile::client_default();
+        prof.disabled_fields = vec!["location".into()];
+        prof.disabled_categories = vec![TelemetryCategory::Events as i32];
+        let private = packets_for(prof, frame).await;
+        assert!(!format!("{private:?}").contains("Secret Base"));
+        assert!(!private.iter().any(|p| matches!(p.payload, Some(client_packet::Payload::Event(_)))));
     }
 
     // (d) client_default => both Position and Status appear over 2 s.

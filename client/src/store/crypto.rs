@@ -95,7 +95,7 @@ pub fn decrypt(key: &[u8; KEY_LEN], ciphertext: &[u8], nonce: &[u8]) -> Result<V
 
 /// Machine-bound input material for the HKDF.
 ///
-/// - Windows: reads `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`.
+/// - Windows: reads the `MachineGuid` value of `HKLM\SOFTWARE\Microsoft\Cryptography`.
 /// - Linux: reads `/etc/machine-id` (or `/var/lib/dbus/machine-id`).
 /// - Fallback: SHA-256 of hostname + username.
 pub fn machine_ikm() -> Vec<u8> {
@@ -116,6 +116,11 @@ pub fn machine_ikm() -> Vec<u8> {
             }
         }
     }
+    fallback_ikm()
+}
+
+/// Guessable, so only used where the machine has no ID.
+pub fn fallback_ikm() -> Vec<u8> {
     let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "unknown-host".to_string());
@@ -135,7 +140,7 @@ fn read_machine_guid() -> Option<String> {
     const KEY_READ: u32 = 0x20019;
     const REG_SZ: u32 = 1;
 
-    let sub_key: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\\MachineGuid\0"
+    let sub_key: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\0"
         .encode_utf16()
         .collect();
     let value_name: Vec<u16> = "MachineGuid\0".encode_utf16().collect();
@@ -179,9 +184,9 @@ mod tests {
     use super::*;
 
     fn salt() -> [u8; 32] {
-        let mut s = [0u8; 32];
-        ring::rand::SystemRandom::new().fill(&mut s).unwrap();
-        s
+        ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
+            .unwrap()
+            .expose()
     }
 
     #[test]
@@ -222,7 +227,8 @@ mod tests {
     }
 
     #[test]
-    fn machine_ikm_is_non_empty() {
-        assert!(!machine_ikm().is_empty());
+    #[cfg(windows)]
+    fn machine_ikm_uses_the_machine_guid() {
+        assert_ne!(machine_ikm(), fallback_ikm());
     }
 }

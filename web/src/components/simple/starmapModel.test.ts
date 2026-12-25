@@ -4,7 +4,7 @@ import { filterStarmapTree, type StarmapTree } from './starmapModel.ts';
 
 const body = (id: string, name: string) => ({ id, name });
 
-test('a matching child keeps its non-matching parents and drops siblings', () => {
+test('a kept child keeps its parents and drops siblings', () => {
   const tree = {
     star: body('s', 'Stanton'),
     bodies: [
@@ -22,7 +22,7 @@ test('a matching child keeps its non-matching parents and drops siblings', () =>
     poiTiers: new Map(),
   } as unknown as StarmapTree;
 
-  const out = filterStarmapTree(tree, ' grim ');
+  const out = filterStarmapTree(tree, new Set(), new Set(['a']));
   assert.equal(out.star, null);
   assert.deepEqual(out.bodies.map((n) => n.body.name), ['Crusader']);
   assert.deepEqual(out.bodies[0].moons[0].pois.map((p) => p.name), ['GrimHEX']);

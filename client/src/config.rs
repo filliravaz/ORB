@@ -44,7 +44,7 @@ impl Default for HotkeyConfig {
 pub struct ClientConfig {
     /// Local Star Citizen gRPC endpoint (default: 127.0.0.1:2942)
     pub sc_grpc_addr: String,
-    /// Remote ORB Relay gRPC-over-TLS endpoint (e.g. https://orb.example.com:8443)
+    /// Remote ORB Relay gRPC-over-TLS endpoint (e.g. https://orb.example.com/grpc)
     pub server_grpc_addr: String,
     /// Bearer token for remote relay authentication (encrypted in the store)
     pub auth_token: String,
@@ -155,7 +155,7 @@ mod tests {
         let s = temp_store("defaults");
         let cfg = ClientConfig::bootstrap(&s);
         assert_eq!(cfg.sc_grpc_addr, "127.0.0.1:2942");
-        assert_eq!(cfg.server_grpc_addr, "https://127.0.0.1:8443");
+        assert_eq!(cfg.server_grpc_addr, "https://127.0.0.1:5001");
         assert_eq!(cfg.callsign, "Pilot");
         assert_eq!(cfg.hotkeys.toggle_hud, "F8");
         assert!(cfg.auth_token.is_empty());

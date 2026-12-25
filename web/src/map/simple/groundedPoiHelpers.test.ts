@@ -8,6 +8,7 @@ import {
   type TerrainModRect,
 } from '../terrain/terrainWorker.ts';
 import {
+  changedTerrainMods,
   computeModuleGroundShiftMeters,
   computePoiFlatteningBasin,
   computePoiFlyDistanceMeters,
@@ -15,12 +16,13 @@ import {
   DEFAULT_DETAILED_LANDING_ZONE_FLY_DISTANCE_METERS,
   DEFAULT_DETAILED_POI_FLY_DISTANCE_METERS,
   DEFAULT_FALLBACK_POI_FLY_DISTANCE_METERS,
-  isGroundedSurfacePoi,
   matchCatalogPoi,
   normalizePoiKey,
+  outpostPad,
   resolveTerrainAssetUrl,
   shouldStreamDetailedPoi,
   shouldUseManifestRotationQuat,
+  terrainModTouchesTile,
 } from './groundedPoiHelpers.ts';
 
 const SAMPLE_CATALOG: CatalogPoiEntry[] = [
@@ -69,6 +71,38 @@ test('matchCatalogPoi prefers exact id match over normalized name match', () => 
     SAMPLE_CATALOG,
   );
   assert.equal(byName?.id, 'shubin-sm0-10');
+});
+
+test('outpostPad levels the ground under small places only', () => {
+  const at = (x: number, category?: string) => ({ position: [x, -20, 0], category });
+  assert.deepEqual(outpostPad([at(0, 'poi'), at(30, 'poi')]), { radius: 110, apron: 150 });
+  assert.equal(outpostPad([at(30, 'landingZone')]), null);
+  assert.equal(outpostPad([at(700, 'poi')]), null);
+  assert.equal(outpostPad([at(30)]), null);
+});
+
+test('matchCatalogPoi does not guess between places that share a name', () => {
+  const cave = (id: string): CatalogPoiEntry => ({
+    id, name: 'Cave 1', systemId: 'stanton', path: `pois/${id}/manifest.json`, hasDetailedModel: true,
+  });
+  const catalog = [cave('moon-a-cave'), cave('moon-b-cave')];
+  assert.equal(matchCatalogPoi({ id: 'moon-b-cave', name: 'Cave 1' }, catalog)?.id, 'moon-b-cave');
+  assert.equal(matchCatalogPoi({ id: 'moon-c-cave', name: 'Cave 1' }, catalog), null);
+});
+
+test('matchCatalogPoi does not take a namesake on another body or in another system', () => {
+  const race: CatalogPoiEntry = {
+    id: 'race-2c', name: 'Race course 2', systemId: 'stanton', parentBodyId: 'stanton2c',
+    path: 'pois/race-2c/manifest.json', hasDetailedModel: true,
+  };
+  const { parentBodyId: _, ...older } = race;
+  const poi = { id: 'race-1', name: 'Race course 2', systemId: 'stanton', parentBodyId: 'stanton1' };
+  assert.equal(matchCatalogPoi(poi, [race]), null);
+  assert.equal(matchCatalogPoi({ ...poi, parentBodyId: 'STANTON2C' }, [race]), race);
+  assert.equal(matchCatalogPoi({ ...poi, parentBodyId: null }, [race]), race);
+  assert.equal(matchCatalogPoi({ ...poi, id: 'RACE-2C' }, [race]), race, 'an id match ignores the place');
+  assert.equal(matchCatalogPoi(poi, [older])?.id, 'race-2c');
+  assert.equal(matchCatalogPoi({ ...poi, systemId: 'pyro' }, [older]), null);
 });
 
 test('matchCatalogPoi ignores entries without hasDetailedModel', () => {
@@ -158,16 +192,6 @@ test('computeModuleGroundShiftMeters seats module bottom flush at terrain height
   // Module pivot is 1,001,020 m from planet center, bottom is 12 m below pivot, terrain is +850 m
   const shift = computeModuleGroundShiftMeters(1_001_020, 1_000_000, 850, 12);
   assert.equal(shift, -158);
-});
-
-test('isGroundedSurfacePoi includes planetary landingZones while excluding orbital stations', () => {
-  assert.equal(isGroundedSurfacePoi(false, 'landingZone', 'planet'), true);
-  assert.equal(isGroundedSurfacePoi(false, 'landingzone', 'moon'), true);
-  assert.equal(isGroundedSurfacePoi(true, 'outpost', 'planet'), true);
-  assert.equal(isGroundedSurfacePoi(false, 'station', 'planet'), false);
-  assert.equal(isGroundedSurfacePoi(false, 'commArray', 'moon'), false);
-  assert.equal(isGroundedSurfacePoi(false, 'jumpPoint', 'planet'), false);
-  assert.equal(isGroundedSurfacePoi(false, 'landingZone', 'star'), false);
 });
 
 test('New Babbage 21 km flattening basin seats Commons domes and Spaceport within < 1 m', () => {
@@ -311,4 +335,15 @@ test('computePoiFlatteningBasin keeps landingZone tight, expands only outposts, 
   assert.equal(outpost.innerRadius, 2_200);
   assert.equal(outpost.apron, 2_500);
   assert.equal(outpost.totalRadius, 4_700);
+});
+
+test('changed flattening mods mark only the tiles they reach', () => {
+  const R = 1_000_000;
+  const a: TerrainModRect = { center: [R, 0, 0], radius: 500, targetHeight: 10, falloff: 0.3 };
+  const b: TerrainModRect = { center: [0, R, 0], radius: 500, targetHeight: 10, falloff: 0.3 };
+  assert.deepEqual(changedTerrainMods([a], [{ ...a }, b]), [b]);
+  assert.deepEqual(changedTerrainMods([a, b], [a]), [b]);
+  // A 3 km tile on a 4 km mountain, 3.2 km away along the ground: within reach
+  assert.equal(terrainModTouchesTile(a, R, { x: R + 4_000, y: 3_200, z: 0 }, 3_000), true);
+  assert.equal(terrainModTouchesTile(a, R, { x: R + 4_000, y: 9_000, z: 0 }, 3_000), false);
 });

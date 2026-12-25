@@ -119,7 +119,7 @@ public sealed class ExternalOAuthProvider(
 
         if (!isVerified)
         {
-            return Rejected($"User does not hold the required role for {ext.Name}.");
+            return Rejected($"User does not hold the required role for {ext.Name}.", subjectId);
         }
 
         return new ExternalUserVerificationResult(
@@ -199,8 +199,8 @@ public sealed class ExternalOAuthProvider(
         return true;
     }
 
-    private ExternalUserVerificationResult Rejected(string reason) =>
-        new(false, ProviderName, string.Empty, string.Empty, null, null, UserRole.Member, reason);
+    private ExternalUserVerificationResult Rejected(string reason, string subjectId = "") =>
+        new(false, ProviderName, subjectId, string.Empty, null, null, UserRole.Member, reason);
 
     private sealed class OAuthTokenResponse
     {

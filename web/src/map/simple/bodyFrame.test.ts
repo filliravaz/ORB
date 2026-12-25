@@ -114,7 +114,8 @@ test('resolver marks surface POI positions as body-fixed with a local offset', (
         category: 'station',
         parentBodyId: 'terra',
         referenceFrame: 'hab_frame',
-        position: { x: 1100, y: 2000, z: 3000 },
+        // 700 m from the centre of a 500 m body
+        position: { x: 1700, y: 2000, z: 3000 },
       },
     ],
   } as never);

@@ -10,6 +10,7 @@ const TOOL_ROOT = path.resolve(__dirname, '..');
 
 export const DEFAULT_OUTPUT_DIR = path.resolve(TOOL_ROOT, '../../map-assets');
 export const EMBED_TEXTURES_SCRIPT = path.join(__dirname, 'embed-textures.mjs');
+export const COMPILE_UNIVERSE_SCRIPT = path.join(__dirname, 'compile-universe.mjs');
 export const BUILD_PACK_SCRIPT = path.join(__dirname, 'build-pack.mjs');
 
 export const ALL_STEPS = [
@@ -41,9 +42,10 @@ export const ATMO_DCB_FILTERS = [
 ];
 
 // P4K --regex matches backslash-separated paths (e.g. Data\ObjectContainers\...).
-// System socpaks contain plaintext <ObjectContainer> XML with orbital pos/rot & starMapRecord UUIDs.
+// System and body socpaks contain plaintext <ObjectContainer> XML with pos/rot & starMapRecord UUIDs.
+// The body ones (planets and moons) list everything on the ground.
 export const UNIVERSE_P4K_REGEXES = [
-  '(?i)^Data\\\\ObjectContainers\\\\PU\\\\system\\\\(stanton\\\\stantonsystem|pyro\\\\pyrosystem|nyx\\\\nyxsystem)\\.socpak$',
+  '(?i)^Data\\\\ObjectContainers\\\\PU\\\\system\\\\(stanton|pyro|nyx)\\\\(stanton|pyro|nyx)(system|\\d+[a-z]?)\\.socpak$',
   '(?i)^Data\\\\Localization\\\\english\\\\global\\.ini$',
 ];
 
@@ -282,34 +284,11 @@ export async function loadSocpakNames(opts) {
   return Array.from(new Set(names));
 }
 
-async function findGlbFiles(dir) {
-  const found = [];
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.glb')) {
-        found.push(full);
-      }
-    }
-  }
-  return found.sort();
-}
-
 /**
  * Pure planner returning ordered `{ step, label, command, args, note? }` entries.
  * Never constructs shell strings so Windows paths with spaces stay safe.
  */
-export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [], glbFiles = [] } = {}) {
+export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [] } = {}) {
   const plan = [];
   const stepSet = new Set(opts.steps);
   const staging = path.resolve(opts.staging);
@@ -337,6 +316,20 @@ export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [], gl
         args: ['p4k', 'extract', '--p4k', p4k, '-o', p4kOutDir, '--regex', regex],
       });
     }
+    plan.push({
+      step: 'universe',
+      label: 'Compile universe/<system>.json',
+      command: process.execPath,
+      args: [
+        COMPILE_UNIVERSE_SCRIPT,
+        '--staging',
+        staging,
+        '--output',
+        staging,
+        '--report-coverage',
+        path.join(staging, 'audit', 'universe-coverage.json'),
+      ],
+    });
   }
 
   if (stepSet.has('planets')) {
@@ -429,9 +422,8 @@ export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [], gl
       String(maxRes),
     ];
     if (opts.normals) args.push('--normals');
-    const targets =
-      glbFiles.length > 0 ? glbFiles : [path.join(rawModulesDir, '<exported>.glb')];
-    args.push(...targets);
+    // The folder, not its files: the steps before this one still add some.
+    args.push(rawModulesDir);
     plan.push({
       step: 'textures',
       label: `Embed textures into staged GLBs (${opts.textures}, max ${maxRes}px)`,
@@ -476,7 +468,10 @@ export function buildExtractionPlan(opts, { socpakNames = opts.socpaks ?? [], gl
 }
 
 function formatCommand(command, args) {
-  const quote = (token) => (/\s|"/.test(token) ? `"${token.replace(/"/g, '\\"')}"` : token);
+  const quote = (token) => {
+    const str = String(token);
+    return /[\s"\\]/.test(str) ? `"${str.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : str;
+  };
   return [command, ...args].map(quote).join(' ');
 }
 
@@ -498,20 +493,15 @@ export async function runExtraction(opts, { execute = runCommand, log = console.
   const socpakNames = await loadSocpakNames(opts);
   const staging = path.resolve(opts.staging);
   const rawModulesDir = path.join(staging, 'raw-modules');
-  const glbFiles =
-    !opts.dryRun && opts.steps.includes('textures') && opts.textures !== 'none'
-      ? await findGlbFiles(rawModulesDir)
-      : [];
-
   if (opts.steps.includes('pois') && socpakNames.length === 0) {
     log('[warn] "pois" step enabled but no --socpaks or --socpak-list supplied; skipping socpak exports.');
   }
 
-  if (!opts.dryRun && opts.steps.includes('pois') && socpakNames.length > 0) {
+  if (!opts.dryRun && opts.steps.some((s) => s === 'pois' || s === 'textures')) {
     await fs.mkdir(rawModulesDir, { recursive: true });
   }
 
-  const plan = buildExtractionPlan(opts, { socpakNames, glbFiles });
+  const plan = buildExtractionPlan(opts, { socpakNames });
 
   for (const item of plan) {
     if (item.note) {
@@ -519,10 +509,6 @@ export async function runExtraction(opts, { execute = runCommand, log = console.
     }
     if (opts.dryRun) {
       log(`[dry-run:${item.step}] ${formatCommand(item.command, item.args)}`);
-      continue;
-    }
-    if (item.step === 'textures' && glbFiles.length === 0) {
-      log(`[skip:textures] No .glb files found in ${rawModulesDir}`);
       continue;
     }
     log(`[run:${item.step}] ${item.label}`);

@@ -2,6 +2,10 @@ using Orb.Server.Data.Entities;
 
 namespace Orb.Server.Auth;
 
+/// <param name="ProviderSubjectId">
+/// On a rejection: set only when the provider confirmed that this account no longer qualifies,
+/// so its existing access is revoked. Empty when the check itself failed.
+/// </param>
 public sealed record ExternalUserVerificationResult(
     bool IsAllowed,
     string Provider,

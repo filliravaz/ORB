@@ -16,13 +16,20 @@ export interface CatalogPoiEntry {
   id: string;
   name: string;
   systemId: string;
+  /** Body the place is on: names repeat from body to body. Absent in older packs and in open space. */
+  parentBodyId?: string;
   path: string;
   category?: string;
   hasDetailedModel?: boolean;
+  /** Radius that holds most of the model, for the camera distance. Absent in older packs. */
+  viewRadiusMeters?: number;
 }
 
 export interface MapAssetCatalog {
+  /** '1' or '2'. Version 2 adds the POI taxonomy fields and `poiIndexPath`; readers accept both. */
   version: string;
+  /** Compact index of every POI in every system (`PoiIndex`), pack v2 only. */
+  poiIndexPath?: string;
   generatedAt?: string;
   gameVersion?: string;
   tiers?: string[];
@@ -45,7 +52,55 @@ export interface CelestialBodyData {
   modelUrl?: string;
 }
 
-export interface PoiSummaryData {
+export const POI_TYPES = [
+  'landingZone',
+  'station',
+  'restStop',
+  'jumpGate',
+  'lagrangePoint',
+  'transitPoint',
+  'commArray',
+  'orbitalMarker',
+  'asteroidBase',
+  'asteroidCluster',
+  'outpost',
+  'settlement',
+  'camp',
+  'facility',
+  'onyxFacility',
+  'bunker',
+  'cave',
+  'derelict',
+  'wreck',
+  'salvageYard',
+  'resourceZone',
+  'raceTrack',
+  'eventSite',
+  'other',
+] as const;
+
+export type PoiType = (typeof POI_TYPES)[number];
+
+export type PoiFrameType = 'orbital' | 'surface' | 'interior';
+
+/** Taxonomy fields shared by universe POIs and index rows. All optional: v1 packs have none. */
+export interface PoiTaxonomyFields {
+  /** Fine-grained canonical type. `category` stays the coarse v1 value. */
+  poiType?: PoiType;
+  /** Whether the POI is fixed to its body's ground, floats in space, or sits inside another POI. */
+  frameType?: PoiFrameType;
+  quantumTarget?: boolean;
+  security?: 'armistice' | 'hostile';
+  /** Only for `jumpGate`. */
+  gateState?: 'open' | 'closed';
+  /** Only for `jumpGate`: id of the system on the other side. */
+  gateTargetSystemId?: string;
+  hasLootAnchors?: boolean;
+  /** `procedural` marks random or unconfirmed spawns; absent means confirmed by game data. */
+  confidence?: 'confirmed' | 'inferred' | 'procedural';
+}
+
+export interface PoiSummaryData extends PoiTaxonomyFields {
   id: string;
   name: string;
   category: string;
@@ -55,6 +110,21 @@ export interface PoiSummaryData {
   position: AssetVec3;
   manifestPath?: string;
   hasDetailedManifest?: boolean;
+}
+
+/** `index.json` (pack v2): one array per column, all the same length. */
+export interface PoiIndex {
+  version: '2';
+  gameVersion?: string;
+  count: number;
+  id: string[];
+  name: string[];
+  systemId: string[];
+  parentBodyId: (string | null)[];
+  poiType: PoiType[];
+  frameType: PoiFrameType[];
+  /** 0 or 1. */
+  quantumTarget: number[];
 }
 
 export interface UniverseSystemData {

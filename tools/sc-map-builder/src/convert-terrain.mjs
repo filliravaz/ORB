@@ -122,75 +122,6 @@ export function convertAleAtmo(aleJson) {
 }
 
 /**
- * Byte-swaps a big-endian 16-bit unsigned integer buffer to little-endian.
- * Star Citizen ecosystem `*_displ.r16` tiles are stored big-endian!
- * @param {Buffer} buf
- * @returns {Buffer}
- */
-export function swapUint16BeToLe(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length % 2 !== 0) {
-    throw new Error('swapUint16BeToLe expects a Buffer with even byte length');
-  }
-  const out = Buffer.allocUnsafe(buf.length);
-  for (let i = 0; i < buf.length; i += 2) {
-    out[i] = buf[i + 1];
-    out[i + 1] = buf[i];
-  }
-  return out;
-}
-
-/**
- * Decodes a Star Citizen big-endian square ecosystem `*_displ.r16` tile into
- * a little-endian `uint16le` buffer, optionally downsampling to `dstSize×dstSize`.
- * @param {Buffer} buf
- * @param {number} [dstSize=512]
- * @returns {{ width: number, height: number, bytes: Buffer }}
- */
-export function convertEcoR16Buffer(buf, dstSize = 512) {
-  if (!Buffer.isBuffer(buf) || buf.length === 0 || buf.length % 2 !== 0) {
-    throw new Error('Ecosystem .r16 buffer must have an even non-zero byte length');
-  }
-  const pixels = buf.length / 2;
-  const side = Math.round(Math.sqrt(pixels));
-  if (side * side !== pixels) {
-    throw new Error(`Ecosystem .r16 buffer is not square (${pixels} pixels)`);
-  }
-  if (!dstSize || dstSize >= side) {
-    return { width: side, height: side, bytes: swapUint16BeToLe(buf) };
-  }
-  const out = Buffer.allocUnsafe(dstSize * dstSize * 2);
-  const scale = side / dstSize;
-  const box = Math.max(1, Math.floor(scale));
-  if (box * dstSize === side) {
-    const area = box * box;
-    for (let y = 0; y < dstSize; y += 1) {
-      const sy0 = y * box;
-      for (let x = 0; x < dstSize; x += 1) {
-        const sx0 = x * box;
-        let sum = 0;
-        for (let dy = 0; dy < box; dy += 1) {
-          const rowOff = (sy0 + dy) * side;
-          for (let dx = 0; dx < box; dx += 1) {
-            sum += buf.readUInt16BE((rowOff + sx0 + dx) * 2);
-          }
-        }
-        out.writeUInt16LE(Math.round(sum / area), (y * dstSize + x) * 2);
-      }
-    }
-  } else {
-    for (let y = 0; y < dstSize; y += 1) {
-      const sy = Math.min(side - 1, Math.floor(y * scale));
-      const rowOff = sy * side;
-      for (let x = 0; x < dstSize; x += 1) {
-        const sx = Math.min(side - 1, Math.floor(x * scale));
-        out.writeUInt16LE(buf.readUInt16BE((rowOff + sx) * 2), (y * dstSize + x) * 2);
-      }
-    }
-  }
-  return { width: dstSize, height: dstSize, bytes: out };
-}
-
-/**
  * Selects the preferred global heightmap path from candidates, ALWAYS preferring
  * uncompressed 16-bit `*_elev.dds` over raw `*_displ.r16` (r = 0.9939 audit).
  * @param {string[]} candidates
@@ -198,7 +129,8 @@ export function convertEcoR16Buffer(buf, dstSize = 512) {
  */
 export function selectPreferredHeightmap(candidates) {
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
-  const elev = candidates.find((p) => /_elev\.dds$/i.test(p));
+  // Nyx I also has a `nyx1_beach_elev.dds`: the map of the body itself has the shortest name.
+  const elev = candidates.filter((p) => /_elev\.dds$/i.test(p)).sort((a, b) => a.length - b.length)[0];
   if (elev) return elev;
   const r16 = candidates.find((p) => /\.r16$/i.test(p));
   return r16 ?? candidates[0];
@@ -424,7 +356,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--body') {
-      // Format: bodyId:alePath[:heightmapPath]
+      // Format: bodyId|alePath[|heightmapPath]
       args.bodies.push(argv[++i]);
     } else if (a === '--out') {
       args.outDir = argv[++i];
@@ -437,11 +369,26 @@ function parseCliArgs(argv) {
   return args;
 }
 
+/** Writes `bodies` into a JSON file. Bodies of earlier runs stay in it. */
+export async function mergeBodies(file, bodies, fresh = {}) {
+  let existing = fresh;
+  try {
+    existing = JSON.parse(await fs.readFile(file, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error(`Cannot read ${file}: ${err.message}`);
+  }
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(
+    file,
+    JSON.stringify({ ...existing, bodies: { ...existing.bodies, ...bodies } }, null, 2),
+  );
+}
+
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.bodies.length === 0) {
     console.error(
-      'Usage: node convert-terrain.mjs --body <id>:<alePath>[:<r16OrDdsPath>] [--out <terrainDir>] [--atmo-out <atmoJsonPath>]',
+      'Usage: node convert-terrain.mjs --body "<id>|<alePath>[|<r16OrDdsPath>]" [--out <terrainDir>] [--atmo-out <atmoJsonPath>]',
     );
     process.exit(1);
   }
@@ -471,23 +418,11 @@ async function main() {
   }
 
   if (args.outDir && Object.keys(terrainBodies).length > 0) {
-    const indexPath = path.join(args.outDir, 'index.json');
-    await fs.writeFile(
-      indexPath,
-      JSON.stringify({ v: 1, bodies: terrainBodies }, null, 2),
-    );
+    await mergeBodies(path.join(args.outDir, 'index.json'), terrainBodies, { v: 1 });
   }
 
   if (args.atmoOut && Object.keys(atmoUpdates).length > 0) {
-    let existing = { bodies: {} };
-    try {
-      existing = JSON.parse(await fs.readFile(args.atmoOut, 'utf8'));
-    } catch {
-      // start fresh
-    }
-    existing.bodies = { ...(existing.bodies ?? {}), ...atmoUpdates };
-    await fs.mkdir(path.dirname(args.atmoOut), { recursive: true });
-    await fs.writeFile(args.atmoOut, JSON.stringify(existing, null, 2));
+    await mergeBodies(args.atmoOut, atmoUpdates);
   }
 
   console.log(

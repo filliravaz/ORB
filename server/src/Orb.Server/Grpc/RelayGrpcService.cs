@@ -15,6 +15,9 @@ public sealed class RelayGrpcService(
     OrbDbContext db,
     ILogger<RelayGrpcService> logger) : RelayService.RelayServiceBase
 {
+    private const int MaxPacketsPerSecond = 100; // a client at the highest allowed rates sends about 60
+    private const int MaxAlertChars = 500;
+
     public override async Task StreamRelay(
         IAsyncStreamReader<ClientPacket> requestStream,
         IServerStreamWriter<ServerPacket> responseStream,
@@ -30,52 +33,66 @@ public sealed class RelayGrpcService(
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var client = broadcaster.RegisterGrpcClient(auth.TokenId, auth.UserId, auth.Callsign, context.CancellationToken);
         var streamCt = client.DisconnectCts.Token;
-
-        // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
-        var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, context.CancellationToken);
-        if (profile is null)
-        {
-            profile = new PilotProfile { UserId = auth.UserId };
-            db.PilotProfiles.Add(profile);
-            await db.SaveChangesAsync(context.CancellationToken);
-        }
-        client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
-
-        // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
-        stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
-        broadcaster.DisconnectUser(auth.UserId, client.ConnectionId);
-        logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to gRPC relay", auth.Callsign, pilotId);
-
-        BroadcastPresence("pilotOnline", pilotId, auth.Callsign, nowMs);
-
-        // Background writer pumping ServerPacket outbound channel to this gRPC client
-        var writerTask = Task.Run(async () =>
-        {
-            try
-            {
-                await foreach (var packet in client.OutboundChannel.Reader.ReadAllAsync(streamCt))
-                {
-                    await responseStream.WriteAsync(packet, streamCt);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Normal disconnect
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "gRPC outbound writer ended for {Callsign}", auth.Callsign);
-            }
-        }, CancellationToken.None);
+        Task? writerTask = null;
 
         try
         {
+            // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
+            var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, context.CancellationToken);
+            if (profile is null)
+            {
+                profile = new PilotProfile { UserId = auth.UserId };
+                db.PilotProfiles.Add(profile);
+                await db.SaveChangesAsync(context.CancellationToken);
+            }
+            client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
+
+            // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
+            stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
+            broadcaster.DisconnectUser(auth.UserId, client.ConnectionId);
+            logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to gRPC relay", auth.Callsign, pilotId);
+
+            BroadcastPresence("pilotOnline", pilotId, auth.Callsign, nowMs);
+
+            // Background writer pumping ServerPacket outbound channel to this gRPC client
+            writerTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await foreach (var packet in client.OutboundChannel.Reader.ReadAllAsync(streamCt))
+                    {
+                        await responseStream.WriteAsync(packet, streamCt);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Normal disconnect
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "gRPC outbound writer ended for {Callsign}", auth.Callsign);
+                }
+            }, CancellationToken.None);
+
+            var windowStartMs = nowMs;
+            var windowPackets = 0;
             while (await requestStream.MoveNext(streamCt))
             {
+                var receivedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (receivedMs - windowStartMs >= 1000)
+                {
+                    windowStartMs = receivedMs;
+                    windowPackets = 0;
+                }
+                if (++windowPackets > MaxPacketsPerSecond)
+                {
+                    continue;
+                }
+
                 var pkt = requestStream.Current;
                 var ts = pkt.TimestampMs > 0
                     ? (long)pkt.TimestampMs
-                    : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    : receivedMs;
 
                 switch (pkt.PayloadCase)
                 {
@@ -111,8 +128,16 @@ public sealed class RelayGrpcService(
         }
         finally
         {
+            if (client.Replaced)
+            {
+                // Tells the client not to fight the newer connection by reconnecting at once.
+                context.Status = new Status(StatusCode.Aborted, "Replaced by a newer connection of the same account.");
+            }
             broadcaster.UnregisterGrpcClient(client.ConnectionId);
-            try { await writerTask; } catch { /* ignore */ }
+            if (writerTask is not null)
+            {
+                await writerTask;
+            }
 
             if (stateStore.RemovePilotIfConnection(pilotId, client.ConnectionId, out _))
             {
@@ -124,9 +149,8 @@ public sealed class RelayGrpcService(
         }
     }
 
-    private void HandlePosition(string pilotId, string defaultCallsign, PositionUpdate pos, long ts)
+    private void HandlePosition(string pilotId, string callsign, PositionUpdate pos, long ts)
     {
-        var callsign = string.IsNullOrWhiteSpace(pos.Callsign) ? defaultCallsign : pos.Callsign;
         var dto = new PositionDto(
             Callsign: callsign,
             Coords: pos.Coords is null ? null : new Vec3Dto(pos.Coords.X, pos.Coords.Y, pos.Coords.Z),
@@ -149,10 +173,8 @@ public sealed class RelayGrpcService(
         broadcaster.BroadcastToAdmins(new WsEnvelope("position", ts, pilotId, dto));
     }
 
-    private void HandleStatus(string pilotId, string defaultCallsign, StatusUpdate st, long ts)
+    private void HandleStatus(string pilotId, string callsign, StatusUpdate st, long ts)
     {
-        var callsign = string.IsNullOrWhiteSpace(st.Callsign) ? defaultCallsign : st.Callsign;
-
         ActorHealthDto? actorHealth = st.ActorHealth is null
             ? null
             : new ActorHealthDto(
@@ -203,7 +225,7 @@ public sealed class RelayGrpcService(
 
         FuelDto? fuel = st.Fuel is null
             ? null
-            : new FuelDto(st.Fuel.Hydrogen, st.Fuel.Quantum, st.Fuel.BoostReserves);
+            : new FuelDto(st.Fuel.Hydrogen, st.Fuel.HasQuantum ? st.Fuel.Quantum : null, st.Fuel.BoostReserves);
 
         var extra = st.Extra.Count > 0 ? new Dictionary<string, string>(st.Extra) : null;
 
@@ -277,7 +299,7 @@ public sealed class RelayGrpcService(
             return;
         }
 
-        var alert = stateStore.AddAlert(callsign, comms.Kind.ToString(), comms.Message, comms.ShipName, ts);
+        var alert = stateStore.AddAlert(callsign, comms.Kind.ToString(), Truncate(comms.Message), Truncate(comms.ShipName), ts);
         broadcaster.BroadcastToAdmins(new WsEnvelope("alert", ts, pilotId, alert));
         broadcaster.BroadcastToGrpcClients(new ServerPacket
         {
@@ -293,6 +315,8 @@ public sealed class RelayGrpcService(
             }
         });
     }
+
+    private static string Truncate(string text) => text.Length <= MaxAlertChars ? text : text[..MaxAlertChars];
 
     private void BroadcastPresence(string type, string pilotId, string callsign, long ts)
     {
@@ -318,7 +342,7 @@ public sealed class RelayGrpcService(
             PositionHz = profile.PositionHz,
             StatusHz = profile.StatusHz,
             Callsign = callsign,
-            DisabledFields = { profile.DisabledFields },
+            DisabledFields = { profile.DisabledFields.Where(f => f is not null) },
             DisabledCategories =
             {
                 profile.DisabledCategories

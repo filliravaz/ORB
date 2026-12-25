@@ -1,3 +1,7 @@
+import type { CelestialBodyData, PoiSummaryData } from '../../types/assets.ts';
+import { poiFrameOf } from '../shared/poiTaxonomy.ts';
+import { isSpinningBodyKind } from './bodyFrame.ts';
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -7,23 +11,49 @@ export interface Vec3 {
 export const SURFACE_POI_PROXIMITY_FACTOR = 3.5;
 export const SURFACE_POI_HEMISPHERE_DOT = 0.1;
 
-const MAJOR_POI_CATEGORIES = new Set([
-  'station',
-  'commarray',
-  'landingzone',
-  'jumppoint',
-]);
+/** Minor POIs show once the camera is within this many radii of their body (or of the POI itself). */
+export const BODY_REVEAL_RADII = 40;
+/** Same rule for POIs of the star or of deep space, as a fraction of the system radius. */
+export const DEEP_SPACE_REVEAL_FRACTION = 0.05;
 
-export function isSurfacePoiCategory(category: string | undefined): boolean {
-  return !MAJOR_POI_CATEGORIES.has((category ?? '').trim().toLowerCase());
+/**
+ * True when the POI is fixed to its planet's or moon's ground and turns with it. A POI inside
+ * another one says nothing about the ground, so it is judged by altitude.
+ */
+export function isGroundedPoi(
+  poi: Pick<PoiSummaryData, 'frameType' | 'position'>,
+  parent: Pick<CelestialBodyData, 'kind' | 'radiusMeters' | 'position'> | null | undefined,
+): boolean {
+  if (!parent || !isSpinningBodyKind(parent.kind)) return false;
+  const frame = poiFrameOf(poi, parent);
+  return (frame === 'interior' ? poiFrameOf({ position: poi.position }, parent) : frame) === 'surface';
 }
 
-export function isSurfacePoi(
-  category: string | undefined,
-  parentBodyKind: string | undefined,
-): boolean {
-  if (parentBodyKind !== 'planet' && parentBodyKind !== 'moon') return false;
-  return isSurfacePoiCategory(category);
+export interface PoiDisclosureInput {
+  /** POI_TYPE_INFO.major: worth showing at system zoom. */
+  major: boolean;
+  selected: boolean;
+  /** null without an active filter, otherwise whether the filter contains the POI. */
+  inFilter: boolean | null;
+  parentSelected: boolean;
+  /** Radius of the parent planet or moon; 0 for POIs of the star or of deep space. */
+  bodyRadiusMeters: number;
+  bodyDistanceMeters: number;
+  poiDistanceMeters: number;
+  systemRadiusMeters: number;
+}
+
+/** Progressive disclosure: which POIs are worth showing from here, before any occlusion test. */
+export function isPoiDisclosed(p: PoiDisclosureInput): boolean {
+  if (p.selected) return true;
+  if (p.inFilter !== null) return p.inFilter;
+  if (p.major || p.parentSelected) return true;
+  if (!(p.bodyRadiusMeters > 0)) {
+    return p.poiDistanceMeters < p.systemRadiusMeters * DEEP_SPACE_REVEAL_FRACTION;
+  }
+  // The POI's own distance matters for those parked far away from their body.
+  const reach = p.bodyRadiusMeters * BODY_REVEAL_RADII;
+  return p.bodyDistanceMeters < reach || p.poiDistanceMeters < reach;
 }
 
 /**
@@ -60,7 +90,7 @@ export function shouldShowSurfacePoi(
   const px = poiWorldPos.x - bodyWorldPos.x;
   const py = poiWorldPos.y - bodyWorldPos.y;
   const pz = poiWorldPos.z - bodyWorldPos.z;
-  const pLen = Math.hypot(px, py, pz);
+  const pLen = Math.sqrt(px * px + py * py + pz * pz);
   const cLen = Math.sqrt(camDistSq);
   if (pLen < 1e-6 || cLen < 1e-6) return true;
 

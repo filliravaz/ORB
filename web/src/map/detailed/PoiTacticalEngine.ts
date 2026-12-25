@@ -250,8 +250,11 @@ export class PoiTacticalEngine {
 
   loadSyntheticBunker(): void {
     this.cancelLoad();
+    this.clearActivePoi();
+    this.assetLoader.evictUnusedModules(new Set());
     this.callbacks.onError?.(null);
     this.callbacks.onLoadingChange?.(false);
+    this.callbacks.onLoadProgress?.(null);
     const result = buildSyntheticTacticalBunker();
     this.mountLoadedPoi(result);
   }
@@ -444,9 +447,9 @@ export class PoiTacticalEngine {
   }
 
   private readonly nearModules = new Map<string, { mod: PoiModuleInstance; url: string }>();
-  private readonly detail = new PoiDetailSwapper({
-    load: async (id, url) => {
-      const group = await this.assetLoader.loadModule(url, this.nearModules.get(id)!.mod);
+  private readonly detail: PoiDetailSwapper = new PoiDetailSwapper({
+    load: async (id, url, signal) => {
+      const group = await this.assetLoader.loadModule(url, this.nearModules.get(id)!.mod, signal);
       group.userData.__orbModuleUrl = url;
       // Parts without a texture keep their own colour instead of the clay fallback.
       group.traverse((obj) => {
@@ -464,7 +467,7 @@ export class PoiTacticalEngine {
       disposeTacticalRoot(group);
       const url = group.userData.__orbModuleUrl as string;
       const stillUsed = this.activePoiGroup?.children.some((c) => c.userData.__orbModuleUrl === url);
-      if (!stillUsed) this.assetLoader.releaseModule(url);
+      if (!stillUsed && this.detail.loadingUrl !== url) this.assetLoader.releaseModule(url);
     },
   });
 
@@ -534,6 +537,7 @@ export class PoiTacticalEngine {
         disposeTacticalRoot(result.group);
         return;
       }
+      this.assetLoader.evictUnusedModules(new Set(result.moduleUrls ?? []));
       this.mountLoadedPoi(result);
     } catch (err) {
       if (this.disposed || gen !== this.loadGeneration) return;

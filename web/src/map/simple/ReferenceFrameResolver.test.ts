@@ -81,3 +81,36 @@ test('ReferenceFrameResolver resolves exact, alias, prefix-stripped, and unknown
     isMapped: false,
   });
 });
+
+test('only POIs on the ground are body-fixed; orbital landing zones and asteroid bases are not', () => {
+  const poi = (id: string, category: string, altitude: number) => ({
+    id,
+    name: id,
+    category,
+    systemId: 'demo',
+    parentBodyId: 'terra',
+    position: { x: 1000 + 500 + altitude, y: 2000, z: 3000 },
+  });
+  const resolver = new ReferenceFrameResolver({
+    ...SYSTEM,
+    pois: [
+      poi('ground_city', 'landingZone', 5),
+      poi('orbit_city', 'landingZone', 600),
+      poi('orbit_rock', 'poi', 600),
+    ],
+  });
+  const fixed = (referenceFrame: string) =>
+    resolver.resolve({
+      callsign: 'A',
+      coords: { x: 1, y: 0, z: 0 },
+      referenceFrame,
+      aimDirection: null,
+      altitude: 0,
+      radarAltitude: 0,
+      speed: 0,
+      isLanded: false,
+    })?.bodyFixed;
+  assert.deepEqual(fixed('ground_city')?.local, { x: 506, y: 0, z: 0 });
+  assert.equal(fixed('orbit_city'), null);
+  assert.equal(fixed('orbit_rock'), null);
+});

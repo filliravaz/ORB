@@ -318,21 +318,21 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
           </div>
           <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 text-[11px] mono-telemetry">
             {[
-              { label: 'H2', val: clampPercent(fuel.hydrogen), nominal: 'bg-sky-400' },
-              { label: 'QT', val: clampPercent(fuel.quantum), nominal: 'bg-amber-400' },
-              { label: 'BST', val: clampPercent(fuel.boostReserves), nominal: 'bg-sky-400' },
+              { label: 'H2', val: fuel.hydrogen, nominal: 'bg-sky-400' },
+              { label: 'QT', val: fuel.quantum, nominal: 'bg-amber-400' },
+              { label: 'BST', val: fuel.boostReserves, nominal: 'bg-sky-400' },
             ].map((item) => (
               <div key={item.label} className="space-y-1">
                 <div className="flex justify-between">
                   <span className="text-[#64748b]">{item.label}</span>
                   <span className="text-[#f1f5f9] font-medium">
-                    {Math.round(item.val)}%
+                    {item.val === null ? '—' : `${Math.round(clampPercent(item.val))}%`}
                   </span>
                 </div>
                 <div className="h-2 rounded-full bg-[#171a22] overflow-hidden border border-white/[0.08]">
                   <div
-                    className={`h-full transition-[width] duration-300 ${integrityBarClass(item.val, item.nominal)}`}
-                    style={{ width: `${item.val}%` }}
+                    className={`h-full transition-[width] duration-300 ${integrityBarClass(clampPercent(item.val), item.nominal)}`}
+                    style={{ width: `${clampPercent(item.val)}%` }}
                   />
                 </div>
               </div>

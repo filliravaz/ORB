@@ -83,7 +83,7 @@ public sealed record AmmoDto(
 
 public sealed record FuelDto(
     float Hydrogen,
-    float Quantum,
+    float? Quantum,
     float BoostReserves);
 
 public sealed record StatusDto(

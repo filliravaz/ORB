@@ -74,6 +74,10 @@ export interface GroundPatch {
   water: Float32Array | null;
   /** Body centre expressed in the POI frame, negated (`planetPos = local + tileOrigin`). */
   tileOrigin: Vec3Tuple;
+  /** Altitude of the POI frame's origin above the body radius, in metres. */
+  originAltitude: number;
+  /** Lowest and highest altitude of the whole body, in metres. */
+  heightRange: [number, number];
   /** Ground height (local Y, metres) under the POI origin. */
   groundY: number;
 }
@@ -232,6 +236,11 @@ export function buildGroundPatch(
     indices,
     water: submerged ? water : null,
     tileOrigin,
+    originAltitude: placedRadius - R,
+    heightRange: [
+      body.heightmap.heightBias ?? 0,
+      (body.heightmap.heightBias ?? 0) + body.heightmap.heightScale,
+    ],
     groundY: toLocal(up, poi.pad ? placedRadius : R + heightAt(up))[1],
   };
 }

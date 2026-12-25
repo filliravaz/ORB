@@ -4,6 +4,7 @@ import { nightVisionUniform } from '../shared/nightVision.ts';
 import type {
   PlanetAtmoConfig,
   PlanetAtmoEntry,
+  PoiType,
   TerrainBodyEntry,
   TerrainOceanConfig,
   TerrainPackIndex,
@@ -16,12 +17,19 @@ import {
 } from '../shared/qualityPresets';
 import { AtmosphereLayer } from '../terrain/AtmosphereLayer';
 import { OceanLayer } from '../terrain/OceanLayer';
+import { POI_TYPE_INFO, poiTypeOf } from '../shared/poiTaxonomy';
+import { CircleBatch } from './circleBatch';
 import {
-  isSurfacePoi,
+  isGroundedPoi,
+  isPoiDisclosed,
   shouldShowSurfacePoi,
+  type PoiDisclosureInput,
 } from './poiVisibility';
-import { isGroundedSurfacePoi, resolveTerrainAssetUrl } from './groundedPoiHelpers';
-import { bodyRotationAngle, rotateAroundY } from './bodyRotation';
+import { GATE_COLORS, PoiMarkerLayer, gateLookOf, type PoiMarker } from './PoiMarkerLayer';
+import type { OccluderSphere } from './markerPicking';
+import { resolveTerrainAssetUrl } from './groundedPoiHelpers';
+import { bodyFixedToWorld, isSpinningBodyKind, type BodyFixedRef } from './bodyFrame';
+import { bodyRotationAngle } from './bodyRotation';
 import {
   clearSolarBodies,
   correctionForName,
@@ -55,30 +63,42 @@ export interface CelestialBodyRecord {
   shaderMat: THREE.ShaderMaterial | null;
   atmoLayer: AtmosphereLayer | null;
   oceanLayer: OceanLayer | null;
-  zoneMesh: THREE.LineLoop | null;
   baseColor: THREE.Color;
   atmoColor: THREE.Color;
   textureLoadedUrl: string | null;
   lastFinalRadius: number;
+  /** Distance to the camera in metres at the last update. */
+  cameraDistance: number;
 }
 
-export interface PoiRecord {
+export interface PoiRecord extends PoiMarker {
   data: ExtendedPoiSummary;
+  type: PoiType;
   worldPos: Float64Vec3;
-  group: THREE.Group;
-  pickMesh: THREE.Mesh;
-  ringMesh: THREE.Mesh;
-  color: THREE.Color;
+  /** Fixed to the ground of its planet or moon and turning with it. The one answer for everyone. */
+  grounded: boolean;
+  /** Grounded and minor: hidden from orbit and on the far side. Landing zones stay visible. */
   isSurface: boolean;
   parentBody: CelestialBodyRecord | null;
+  /** The marker was drawn this frame. */
   visibleNow: boolean;
+  /** `color` as CSS, for labels. */
+  cssColor: string;
+  major: boolean;
+  /** Offset from the parent body in its spin frame; null unless grounded. */
+  bodyFixed: BodyFixedRef | null;
+  parentDistance: number;
 }
 
 interface OrbitRecord {
   parentWorldPos: Float64Vec3;
-  line: THREE.LineLoop;
+  color: THREE.Color;
+  opacity: number;
   radiusMeters: number;
   yOffsetMeters: number;
+  /** Direction of the body on its orbit, where the circle starts. */
+  startCos: number;
+  startSin: number;
 }
 
 export interface BeltRecord {
@@ -469,15 +489,6 @@ function createStarGlowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCirclePoints(segments: number): THREE.Vector3[] {
-  const pts: THREE.Vector3[] = [];
-  for (let i = 0; i < segments; i++) {
-    const a = (i / segments) * Math.PI * 2;
-    pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
-  }
-  return pts;
-}
-
 function seededRandom(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -486,18 +497,12 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-function poiCategoryColor(category: string): number {
-  const c = category.toLowerCase();
-  if (c.includes('jump')) return 0xf59e0b;
-  if (c.includes('outpost') || c.includes('settlement')) return 0x10b981;
-  if (c.includes('station') || c.includes('relay')) return 0x38bdf8;
-  return 0x7dd3fc;
-}
-
 // Requested anisotropy; three.js clamps it to the GPU maximum.
 const TEXTURE_ANISOTROPY = 8;
 const ATMO_VISIBLE_DIST_MULT = 28;
 const OCEAN_VISIBLE_DIST_MULT = 16;
+/** Radar zone circle around a planet or moon, in displayed radii. */
+const ZONE_RADII = 2.15;
 
 export class CelestialLayer {
   public readonly root = new THREE.Group();
@@ -507,13 +512,28 @@ export class CelestialLayer {
   private allBodiesCache: CelestialBodyRecord[] | null = null;
   private allPoisCache: PoiRecord[] | null = null;
   private orbits: OrbitRecord[] = [];
+  private orbitLines: CircleBatch | null = null;
+  private zoneBodies: CelestialBodyRecord[] = [];
+  private zoneLines: CircleBatch | null = null;
+  private poiMarkers: PoiMarkerLayer | null = null;
+  private poiFilter: ReadonlySet<string> | null = null;
+  /** POIs passing every visibility rule this frame; array reused between frames. */
+  private readonly visiblePois: PoiRecord[] = [];
+  private readonly disclosure: PoiDisclosureInput = {
+    major: false,
+    selected: false,
+    inFilter: null,
+    parentSelected: false,
+    bodyRadiusMeters: 0,
+    bodyDistanceMeters: 0,
+    poiDistanceMeters: 0,
+    systemRadiusMeters: 0,
+  };
   private belts: BeltRecord[] = [];
   private systemId = '';
   private overlay: SystemOverlay | null = null;
   private dayHoursByBody = new Map<string, number>();
   private bodyAngles = new Map<string, number>();
-  // Surface POI offsets from their parent body centre; rotated with the body each frame.
-  private poiOffsets = new Map<string, Float64Vec3>();
   // Sphere poles are local +Y, which is game +Z (north) in the Y-up frame; bodies spin about +Y.
   // Body meshes: local +Y is the north pole and it stays on world +Y (game +Z), so no extra tilt.
   // Game spin axis (SC +Z) in the builder's Y-up frame.
@@ -523,11 +543,6 @@ export class CelestialLayer {
   private starGlowTexture: THREE.CanvasTexture | null = null;
 
   private sharedSphereGeo = new THREE.SphereGeometry(1, 48, 32);
-  private sharedPoiGeo = new THREE.OctahedronGeometry(1, 0);
-  private sharedPoiRingGeo = new THREE.RingGeometry(1.35, 1.65, 24);
-  private sharedCircleGeo = new THREE.BufferGeometry().setFromPoints(
-    createCirclePoints(128),
-  );
   private fallbackTexture = new THREE.DataTexture(
     new Uint8Array([128, 160, 192, 255]),
     1,
@@ -560,7 +575,6 @@ export class CelestialLayer {
     this.root.name = 'CelestialLayer';
     this.fallbackTexture.colorSpace = THREE.SRGBColorSpace;
     this.fallbackTexture.needsUpdate = true;
-    this.sharedPoiRingGeo.rotateX(-Math.PI / 2);
   }
 
   public setSystem(
@@ -618,6 +632,7 @@ export class CelestialLayer {
       this.addPoi(poi);
     }
 
+    this.buildBatches();
     this.applyVisibility();
     this.refreshDayHours();
     this.ensureOverlayLoaded(system.id, this.assetBaseUrl);
@@ -684,27 +699,41 @@ export class CelestialLayer {
   }
 
   private applyVisibility(): void {
-    for (const orbit of this.orbits) {
-      orbit.line.visible = this.visibility.orbits;
-    }
+    if (this.orbitLines) this.orbitLines.line.visible = this.visibility.orbits;
+    if (this.zoneLines) this.zoneLines.line.visible = this.visibility.zones;
     for (const belt of this.belts) {
       belt.points.visible = this.visibility.orbits;
     }
-    for (const poi of this.pois.values()) {
-      const allowed =
-        this.visibility.pois && (!poi.isSurface || this.visibility.surfacePois);
-      if (!allowed) {
-        poi.visibleNow = false;
-        poi.group.visible = false;
-      } else if (!poi.isSurface) {
-        poi.visibleNow = true;
-        poi.group.visible = true;
-      }
+    // POIs re-read the toggles on every update.
+  }
+
+  /**
+   * null = default progressive disclosure. A set = only those POI ids, from any distance.
+   * Cleared by setSystem.
+   */
+  public setPoiFilter(poiIds: ReadonlySet<string> | null): void {
+    this.poiFilter = poiIds;
+  }
+
+  /** Everything that is drawn with one call per kind, sized once per system. */
+  private buildBatches(): void {
+    if (this.orbits.length > 0) {
+      this.orbitLines = new CircleBatch(this.orbits);
+      this.root.add(this.orbitLines.line);
     }
-    for (const rec of this.bodies.values()) {
-      if (rec.zoneMesh) {
-        rec.zoneMesh.visible = this.visibility.zones;
-      }
+    if (this.zoneBodies.length > 0) {
+      this.zoneLines = new CircleBatch(
+        this.zoneBodies.map((rec) => ({
+          color: rec.atmoColor,
+          opacity: rec.data.kind === 'moon' ? 0.24 : 0.34,
+        })),
+      );
+      this.root.add(this.zoneLines.line);
+    }
+    if (this.pois.size > 0) {
+      const gates = this.getAllPois().filter((poi) => poi.gate !== null).length;
+      this.poiMarkers = new PoiMarkerLayer(this.pois.size, gates);
+      this.root.add(this.poiMarkers.root);
     }
   }
 
@@ -761,11 +790,11 @@ export class CelestialLayer {
       shaderMat: starMat,
       atmoLayer: null,
       oceanLayer: null,
-      zoneMesh: null,
       baseColor,
       atmoColor,
       textureLoadedUrl: null,
       lastFinalRadius: 1,
+      cameraDistance: Infinity,
     });
     this.allBodiesCache = null;
   }
@@ -792,17 +821,6 @@ export class CelestialLayer {
     mesh.userData = { kind: 'body', id: body.id, name: body.name };
     group.add(mesh);
 
-    // Subtle tactical radar zone ring around planets/moons
-    const zoneMat = new THREE.LineBasicMaterial({
-      color: atmoColor,
-      transparent: true,
-      opacity: body.kind === 'moon' ? 0.24 : 0.34,
-      depthWrite: false,
-    });
-    const zoneMesh = new THREE.LineLoop(this.sharedCircleGeo, zoneMat);
-    zoneMesh.scale.setScalar(2.2);
-    group.add(zoneMesh);
-
     this.root.add(group);
 
     const rec: CelestialBodyRecord = {
@@ -813,13 +831,14 @@ export class CelestialLayer {
       shaderMat: mat,
       atmoLayer: null,
       oceanLayer: null,
-      zoneMesh,
       baseColor,
       atmoColor,
       textureLoadedUrl: null,
       lastFinalRadius: 1,
+      cameraDistance: Infinity,
     };
     this.bodies.set(body.id, rec);
+    this.zoneBodies.push(rec);
     this.allBodiesCache = null;
 
     if (this.graphicsMode !== 'holo') {
@@ -841,19 +860,15 @@ export class CelestialLayer {
         : Math.hypot(dx, dz);
 
     if (orbitRadius > 0) {
-      const orbitMat = new THREE.LineBasicMaterial({
-        color: body.kind === 'moon' ? 0x94a3b8 : 0x7dd3fc,
-        transparent: true,
-        opacity: body.kind === 'moon' ? 0.12 : 0.17,
-        depthWrite: false,
-      });
-      const orbitLine = new THREE.LineLoop(this.sharedCircleGeo, orbitMat);
-      this.root.add(orbitLine);
+      const flatDist = Math.hypot(dx, dz);
       this.orbits.push({
         parentWorldPos: parentPos,
-        line: orbitLine,
+        color: new THREE.Color(body.kind === 'moon' ? 0x94a3b8 : 0x7dd3fc),
+        opacity: body.kind === 'moon' ? 0.12 : 0.17,
         radiusMeters: orbitRadius,
         yOffsetMeters: worldPos.y - parentPos.y,
+        startCos: flatDist > 0 ? dx / flatDist : 1,
+        startSin: flatDist > 0 ? dz / flatDist : 0,
       });
     }
   }
@@ -957,59 +972,52 @@ export class CelestialLayer {
       y: Number(poi.position?.y ?? 0),
       z: Number(poi.position?.z ?? 0),
     };
-    const color = new THREE.Color(poiCategoryColor(poi.category));
-
-    const group = new THREE.Group();
-    group.name = `poi:${poi.id}`;
-
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      wireframe: false,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const pickMesh = new THREE.Mesh(this.sharedPoiGeo, mat);
-    pickMesh.userData = { kind: 'poi', id: poi.id, name: poi.name };
-    group.add(pickMesh);
-
-    const ringMat = new THREE.MeshBasicMaterial({
-      color,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedPoiRingGeo, ringMat);
-    group.add(ringMesh);
+    const type = poiTypeOf(poi);
+    const { color: typeColor, major } = POI_TYPE_INFO[type];
+    const gate = type === 'jumpGate' ? gateLookOf(poi) : null;
+    const cssColor = gate && gate !== 'unknown' ? GATE_COLORS[gate] : typeColor;
 
     const parentBody = poi.parentBodyId
       ? (this.bodies.get(poi.parentBodyId) ?? null)
       : null;
-    const isSurface = isSurfacePoi(poi.category, parentBody?.data.kind);
-    const visibleNow = this.visibility.pois && !isSurface;
-    group.visible = visibleNow;
+    const grounded = isGroundedPoi(poi, parentBody?.data);
+    const offset = {
+      x: worldPos.x - (parentBody?.worldPos.x ?? 0),
+      y: worldPos.y - (parentBody?.worldPos.y ?? 0),
+      z: worldPos.z - (parentBody?.worldPos.z ?? 0),
+    };
 
-    // Landing zones keep their orbital marker (not `isSurface`) but still ride the spinning body.
-    if (parentBody && isGroundedSurfacePoi(isSurface, poi.category, parentBody.data.kind)) {
-      this.poiOffsets.set(poi.id, {
-        x: worldPos.x - parentBody.worldPos.x,
-        y: worldPos.y - parentBody.worldPos.y,
-        z: worldPos.z - parentBody.worldPos.z,
-      });
-    }
-    this.root.add(group);
     this.pois.set(poi.id, {
       data: poi,
+      type,
       worldPos,
-      group,
-      pickMesh,
-      ringMesh,
-      color,
-      isSurface,
+      grounded,
+      isSurface: grounded && !major,
       parentBody,
-      visibleNow,
+      visibleNow: false,
+      color: new THREE.Color(cssColor),
+      cssColor,
+      major,
+      gate,
+      exitDir: gate && poi.gateTargetSystemId ? this.outwardDir(worldPos) : null,
+      bodyFixed:
+        grounded && parentBody
+          ? { bodyId: parentBody.data.id, center: parentBody.worldPos, local: offset }
+          : null,
+      parentDistance: parentBody ? Math.hypot(offset.x, offset.y, offset.z) : 0,
+      view: { x: 0, y: 0, z: 0 },
+      viewDist: 0,
     });
     this.allPoisCache = null;
+  }
+
+  /** Away from the star. Packs do not say where other systems lie, so "out" stands for the exit. */
+  private outwardDir(worldPos: Float64Vec3): Float64Vec3 | null {
+    const x = worldPos.x - this.starWorldPos.x;
+    const y = worldPos.y - this.starWorldPos.y;
+    const z = worldPos.z - this.starWorldPos.z;
+    const len = Math.hypot(x, y, z);
+    return len > 0 ? { x: x / len, y: y / len, z: z / len } : null;
   }
 
   private createBodyMaterial(
@@ -1373,6 +1381,7 @@ export class CelestialLayer {
       const dy = rec.worldPos.y - cameraOrigin.y;
       const dz = rec.worldPos.z - cameraOrigin.z;
       const distMeters = Math.hypot(dx, dy, dz);
+      rec.cameraDistance = distMeters;
 
       rec.group.position.set(dx * worldScale, dy * worldScale, dz * worldScale);
 
@@ -1390,10 +1399,6 @@ export class CelestialLayer {
 
       if (isStar && this.starGlowSprite) {
         this.starGlowSprite.scale.set(finalRadius * 4.8, finalRadius * 4.8, 1);
-      }
-
-      if (rec.zoneMesh) {
-        rec.zoneMesh.scale.setScalar(finalRadius * 2.15);
       }
 
       // Lighting uses the sun position (Stanton: offset from the star centre); orbits do not.
@@ -1442,13 +1447,27 @@ export class CelestialLayer {
       }
     }
 
-    for (const orbit of this.orbits) {
-      const ox = (orbit.parentWorldPos.x - cameraOrigin.x) * worldScale;
-      const oy =
-        (orbit.parentWorldPos.y + orbit.yOffsetMeters - cameraOrigin.y) * worldScale;
-      const oz = (orbit.parentWorldPos.z - cameraOrigin.z) * worldScale;
-      orbit.line.position.set(ox, oy, oz);
-      orbit.line.scale.setScalar(orbit.radiusMeters * worldScale);
+    if (this.orbitLines?.line.visible) {
+      this.orbits.forEach((orbit, i) => {
+        this.orbitLines?.setCircle(
+          i,
+          (orbit.parentWorldPos.x - cameraOrigin.x) * worldScale,
+          (orbit.parentWorldPos.y + orbit.yOffsetMeters - cameraOrigin.y) * worldScale,
+          (orbit.parentWorldPos.z - cameraOrigin.z) * worldScale,
+          orbit.radiusMeters * worldScale,
+          orbit.startCos,
+          orbit.startSin,
+        );
+      });
+      this.orbitLines.commit();
+    }
+
+    if (this.zoneLines?.line.visible) {
+      this.zoneBodies.forEach((rec, i) => {
+        const { x, y, z } = rec.group.position;
+        this.zoneLines?.setCircle(i, x, y, z, rec.lastFinalRadius * ZONE_RADII);
+      });
+      this.zoneLines.commit();
     }
 
     for (const belt of this.belts) {
@@ -1460,58 +1479,112 @@ export class CelestialLayer {
       belt.points.scale.setScalar(worldScale);
     }
 
-    for (const poi of this.pois.values()) {
-      // Surface POIs and landing zones ride with their body's spin; orbital POIs keep their positions.
-      const offset = this.poiOffsets.get(poi.data.id);
-      if (offset && poi.parentBody) {
-        const rot = rotateAroundY(offset, this.bodyAngles.get(poi.parentBody.data.id) ?? 0);
-        poi.worldPos.x = poi.parentBody.worldPos.x + rot.x;
-        poi.worldPos.y = poi.parentBody.worldPos.y + rot.y;
-        poi.worldPos.z = poi.parentBody.worldPos.z + rot.z;
+    this.updatePois(cameraOrigin, worldScale, selectedKind, selectedId);
+  }
+
+  /** Moves the grounded POIs with their bodies and collects those to show. Does not allocate. */
+  private updatePois(
+    cameraOrigin: Float64Vec3,
+    worldScale: number,
+    selectedKind: 'body' | 'poi' | 'pilot' | null,
+    selectedId: string | null,
+  ): void {
+    const { pois: showPois, surfacePois: showSurface } = this.visibility;
+    const filter = this.poiFilter;
+    const rule = this.disclosure;
+    rule.systemRadiusMeters = this.systemBoundsRadiusMeters;
+    this.visiblePois.length = 0;
+
+    for (const poi of this.getAllPois()) {
+      const { parentBody: parent, worldPos } = poi;
+      if (poi.bodyFixed) {
+        bodyFixedToWorld(poi.bodyFixed, this.getBodySpinAngle(poi.bodyFixed.bodyId), worldPos);
       }
-      const isSelected = selectedKind === 'poi' && selectedId === poi.data.id;
-      let visible = this.visibility.pois;
-      if (visible && poi.isSurface) {
-        if (!this.visibility.surfacePois) {
-          visible = false;
-        } else if (poi.parentBody && !isSelected) {
-          const displayRadiusMeters =
-            worldScale > 0
-              ? Math.max(
-                  poi.parentBody.data.radiusMeters,
-                  poi.parentBody.lastFinalRadius / worldScale,
-                )
-              : poi.parentBody.data.radiusMeters;
-          visible = shouldShowSurfacePoi(
-            poi.worldPos,
-            poi.parentBody.worldPos,
-            displayRadiusMeters,
+      poi.visibleNow = false;
+      if (!showPois || (poi.isSurface && !showSurface)) continue;
+
+      let dx = worldPos.x - cameraOrigin.x;
+      let dy = worldPos.y - cameraOrigin.y;
+      let dz = worldPos.z - cameraOrigin.z;
+
+      rule.major = poi.major;
+      rule.selected = selectedKind === 'poi' && selectedId === poi.data.id;
+      rule.inFilter = filter ? filter.has(poi.data.id) : null;
+      rule.parentSelected =
+        parent !== null && selectedKind === 'body' && selectedId === parent.data.id;
+      rule.bodyRadiusMeters =
+        parent && isSpinningBodyKind(parent.data.kind) ? parent.data.radiusMeters : 0;
+      rule.bodyDistanceMeters = parent ? parent.cameraDistance : 0;
+      // Math.hypot is several times slower, and this runs for every POI on every frame.
+      rule.poiDistanceMeters = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (!isPoiDisclosed(rule)) continue;
+
+      if (parent) {
+        // From afar bodies are drawn larger than they are and swallow the POIs close to them.
+        const shownRadius = Math.max(
+          parent.data.radiusMeters,
+          worldScale > 0 ? parent.lastFinalRadius / worldScale : 0,
+        );
+        if (
+          poi.isSurface &&
+          !rule.selected &&
+          !shouldShowSurfacePoi(
+            worldPos,
+            parent.worldPos,
+            shownRadius,
             cameraOrigin,
-          );
+            rule.inFilter || rule.parentSelected ? Infinity : undefined,
+          )
+        ) {
+          continue;
+        }
+        const swallowed =
+          shownRadius > parent.data.radiusMeters * 1.001 && poi.parentDistance < shownRadius;
+        if (swallowed && (rule.selected || rule.inFilter)) {
+          // Asked for by name: lift the marker onto the drawn surface.
+          const lift = (shownRadius * 1.02) / Math.max(poi.parentDistance, 1) - 1;
+          dx += (worldPos.x - parent.worldPos.x) * lift;
+          dy += (worldPos.y - parent.worldPos.y) * lift;
+          dz += (worldPos.z - parent.worldPos.z) * lift;
+        } else if (swallowed && !poi.major) {
+          continue; // Nothing to see, and its label would point at nothing.
         }
       }
-      poi.visibleNow = visible;
-      if (poi.group.visible !== visible) {
-        poi.group.visible = visible;
-      }
-      if (!visible) continue;
 
-      const dx = poi.worldPos.x - cameraOrigin.x;
-      const dy = poi.worldPos.y - cameraOrigin.y;
-      const dz = poi.worldPos.z - cameraOrigin.z;
-      const distMeters = Math.hypot(dx, dy, dz);
-
-      poi.group.position.set(dx * worldScale, dy * worldScale, dz * worldScale);
-      const markerSize = Math.max(
-        distMeters * worldScale * (isSelected ? 0.011 : 0.0075),
-        1e-5,
-      );
-      poi.pickMesh.scale.setScalar(markerSize);
-      poi.pickMesh.rotation.y = elapsedSec * 0.9;
-      poi.ringMesh.scale.setScalar(
-        markerSize * (1.2 + 0.15 * Math.sin(elapsedSec * 3.0)),
-      );
+      poi.view.x = dx * worldScale;
+      poi.view.y = dy * worldScale;
+      poi.view.z = dz * worldScale;
+      poi.viewDist = Math.sqrt(dx * dx + dy * dy + dz * dz) * worldScale;
+      poi.visibleNow = true;
+      this.visiblePois.push(poi);
     }
+  }
+
+  /**
+   * Writes the marker instances. Runs after the 3D models are updated, because a POI shown as a
+   * model (`hasModel`) loses its marker.
+   */
+  public drawPoiMarkers(
+    elapsedSec: number,
+    cameraQuaternion: THREE.Quaternion,
+    selectedPoiId: string | null,
+    hoveredPoiId: string | null,
+    hasModel: (poiId: string) => boolean,
+  ): void {
+    if (!this.poiMarkers) return;
+    this.poiMarkers.begin(elapsedSec, cameraQuaternion);
+    let kept = 0;
+    for (const poi of this.visiblePois) {
+      const { id } = poi.data;
+      if (hasModel(id)) {
+        poi.visibleNow = false;
+        continue;
+      }
+      this.visiblePois[kept++] = poi;
+      this.poiMarkers.add(poi, id === selectedPoiId, id === hoveredPoiId);
+    }
+    this.visiblePois.length = kept;
+    this.poiMarkers.end();
   }
 
   /** Spin angle (radians) applied to a body at the last update; 0 for bodies that do not spin. */
@@ -1611,19 +1684,28 @@ export class CelestialLayer {
     this.applyVisibility();
   }
 
+  /** Body meshes only: markers are instanced and picked on screen (see markerPicking). */
   public getPickables(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
     for (const rec of this.bodies.values()) {
       if (rec.pickMesh) out.push(rec.pickMesh);
     }
-    if (this.visibility.pois) {
-      for (const poi of this.pois.values()) {
-        if (poi.visibleNow) {
-          out.push(poi.pickMesh);
-        }
-      }
-    }
     return out;
+  }
+
+  /** POIs whose marker was drawn this frame. The array is reused: do not keep it. */
+  public getVisiblePois(): readonly PoiRecord[] {
+    return this.visiblePois;
+  }
+
+  /** Bodies as drawn, slightly shrunk so POIs a little below the mean radius are not hidden. */
+  public getOccluders(): OccluderSphere[] {
+    return this.getAllBodies().map(({ group, lastFinalRadius }) => ({
+      x: group.position.x,
+      y: group.position.y,
+      z: group.position.z,
+      radius: lastFinalRadius * 0.98,
+    }));
   }
 
   public getBodyRecord(id: string): CelestialBodyRecord | undefined {
@@ -1679,7 +1761,6 @@ export class CelestialLayer {
     for (const rec of this.bodies.values()) {
       this.disposeBodyLayers(rec);
       if (rec.shaderMat) rec.shaderMat.dispose();
-      if (rec.zoneMesh) (rec.zoneMesh.material as THREE.Material).dispose();
       this.root.remove(rec.group);
     }
     for (const [key, tex] of this.textureCache.entries()) {
@@ -1696,11 +1777,15 @@ export class CelestialLayer {
       this.starGlowSprite = null;
     }
 
-    for (const orbit of this.orbits) {
-      (orbit.line.material as THREE.Material).dispose();
-      this.root.remove(orbit.line);
+    for (const batch of [this.orbitLines, this.zoneLines]) {
+      if (!batch) continue;
+      this.root.remove(batch.line);
+      batch.dispose();
     }
+    this.orbitLines = null;
+    this.zoneLines = null;
     this.orbits = [];
+    this.zoneBodies = [];
 
     for (const belt of this.belts) {
       this.disposeBelt(belt);
@@ -1708,14 +1793,15 @@ export class CelestialLayer {
     this.belts = [];
     this.dayHoursByBody.clear();
     this.bodyAngles.clear();
-    this.poiOffsets.clear();
     this.overlay = null;
 
-    for (const poi of this.pois.values()) {
-      (poi.pickMesh.material as THREE.Material).dispose();
-      (poi.ringMesh.material as THREE.Material).dispose();
-      this.root.remove(poi.group);
+    if (this.poiMarkers) {
+      this.root.remove(this.poiMarkers.root);
+      this.poiMarkers.dispose();
+      this.poiMarkers = null;
     }
+    this.poiFilter = null;
+    this.visiblePois.length = 0;
     this.pois.clear();
     this.allPoisCache = null;
   }
@@ -1723,9 +1809,6 @@ export class CelestialLayer {
   public dispose(): void {
     this.clearSystemObjects();
     this.sharedSphereGeo.dispose();
-    this.sharedPoiGeo.dispose();
-    this.sharedPoiRingGeo.dispose();
-    this.sharedCircleGeo.dispose();
     this.fallbackTexture.dispose();
     if (this.starGlowTexture) {
       this.starGlowTexture.dispose();

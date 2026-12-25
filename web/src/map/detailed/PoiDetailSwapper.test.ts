@@ -88,3 +88,36 @@ test('streamedPoiDetail puts the near model in its batch and releases it after l
   assert.equal(far.visible, true);
   assert.deepEqual(released, ['/assets/near.glb']);
 });
+
+test('a near model still loading when the camera leaves is aborted, and freed if it arrives anyway', async () => {
+  const far = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10));
+  far.name = 'a';
+  const batch = new THREE.Group().add(far);
+  const released: string[] = [];
+  let signal: AbortSignal | undefined;
+  let arrive!: (group: THREE.Group) => void;
+  const detail = streamedPoiDetail(
+    {
+      loadModule: (_url, _mod, s) => {
+        signal = s;
+        return new Promise<THREE.Group>((resolve) => {
+          arrive = resolve;
+        });
+      },
+      releaseModule: (url) => released.push(url),
+    },
+    [{ id: 'a', assetPath: 'far.glb', nearPath: 'near.glb', position: [0, 0, 0] }],
+    '/assets',
+  );
+  detail.register(batch);
+  detail.update(new THREE.Vector3(), 1000);
+  assert.deepEqual(detail.urls(), ['/assets/near.glb']);
+  detail.update(new THREE.Vector3(5000, 0, 0), 2000);
+  assert.equal(signal?.aborted, true);
+  arrive(new THREE.Group());
+  await tick();
+  assert.equal(batch.children.length, 1);
+  assert.equal(far.visible, true);
+  assert.deepEqual(released, ['/assets/near.glb']);
+  assert.deepEqual(detail.urls(), []);
+});

@@ -160,7 +160,7 @@ pub(crate) async fn run_mock_telemetry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fetcher::{BoxFuture, TelemetrySource, pump};
+    use crate::fetcher::{BoxFuture, TelemetrySource};
     use crate::proto::orb::relay::v1::{ClientPacket, DiscreteEventKind, TelemetryProfile, client_packet};
     use crate::state::HudState;
     use sc_telemetry_proto::v1::{EventsFrame, GameEvent, game_event::GameEventType};
@@ -288,7 +288,7 @@ mod tests {
 
         let mut prof = TelemetryProfile::client_default();
         prof.callsign = "TestPilot".to_string();
-        let throttler = TelemetryThrottler::new(
+        let mut throttler = TelemetryThrottler::new(
             Arc::new(RwLock::new(prof)),
             Arc::clone(&hud_state),
             relay_tx,
@@ -298,7 +298,10 @@ mod tests {
         let mut frames = vec![frame_a(), frame_b(), frame_c()];
         frames.extend(std::iter::repeat_with(frame_a).take(10));
 
-        pump(SyntheticSource::new(frames), throttler).await;
+        let mut source = SyntheticSource::new(frames);
+        while let Some(frame) = source.next_frame().await {
+            throttler.ingest(frame).await;
+        }
 
         let mut packets = Vec::new();
         while let Ok(pkt) = relay_rx.try_recv() {
@@ -334,7 +337,7 @@ mod tests {
         assert_eq!(s.ship_name, "SynthShip");
         let ship_health = s.ship_health.as_ref().expect("ship_health");
         assert_eq!(ship_health.hull, 100.0);
-        assert_eq!(ship_health.shield_level, 0.5);
+        assert_eq!(ship_health.shield_level, 50.0);
 
         // (2) Position carries speed, altitude and heading from frame A.
         assert!(!position.is_empty(), "expected at least one Position packet");

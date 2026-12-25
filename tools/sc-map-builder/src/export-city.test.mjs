@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import test, { describe, it } from 'node:test';
 import {
   findOriginInXml,
   isExteriorCityModule,
@@ -92,6 +92,46 @@ describe('export-city XML parsing and filtering', () => {
       }),
       false,
     );
+
+    // String includeRegex/excludeRegex match case-insensitively as literals (no regex injection / ReDoS)
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: 'newbab_sp_ext.socpak',
+      }),
+      true,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_extXsocpak.socpak', {
+        includeRegex: 'newbab_sp_ext.socpak',
+      }),
+      false,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: '(a+)+$',
+      }),
+      false,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        excludeRegex: '[invalid',
+      }),
+      true,
+    );
+
+    // RegExp instances remain supported programmatically
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        includeRegex: /sp_ext|dome/i,
+      }),
+      true,
+    );
+    assert.equal(
+      isExteriorCityModule('Data/loc/newbab/newbab_sp_ext.socpak', {
+        excludeRegex: /sp_ext\.socpak$/i,
+      }),
+      false,
+    );
   });
 
   it('finds verified origin entry in parent body XML', () => {
@@ -111,4 +151,17 @@ it('keys the container XML cache by full path, not file name', () => {
   const re = new RegExp(a.regex.replace('(?i)', ''), 'i');
   assert.ok(re.test('Data\\ObjectContainers\\a\\pad.socpak'));
   assert.ok(!re.test('Data\\ObjectContainers\\b\\pad.socpak'));
+});
+
+test('parseCityChildRefs places a nested child relative to the child around it', () => {
+  const half = Math.SQRT1_2;
+  const [outer, inner, next] = parseCityChildRefs(
+    '<Child external="1" name="a.socpak" pos="100,0,0" rot="' + half + ',0,0,' + half + '"><ChildObjectContainers>' +
+      '<Child external="1" name="b.socpak" pos="10,0,0" rot="1,0,0,0"/></ChildObjectContainers></Child>' +
+      '<Child external="1" name="c.socpak" pos="1,2,3" rot="1,0,0,0"/>',
+  );
+  assert.deepEqual(outer.position, { x: 100, y: 0, z: 0 });
+  // The outer child is turned 90 degrees: 10 m east becomes 10 m north, which is -z here.
+  assert.ok(Math.abs(inner.position.x - 100) < 1e-6 && Math.abs(inner.position.z + 10) < 1e-6);
+  assert.deepEqual(next.position, { x: 1, y: 3, z: -2 });
 });

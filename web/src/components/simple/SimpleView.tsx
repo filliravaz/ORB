@@ -18,10 +18,12 @@ import {
   filterStarmapTree,
   resolveSystemUrl,
 } from './starmapModel';
+import { countPois, filterPoiIds, NO_FILTER, type PoiFilter } from './starmapPoi';
+import { useLocalSearch, useRemoteSearch, type RemoteHit } from './useStarmapSearch';
 import { StarmapBottomBar, type StarmapCameraAction } from './StarmapBottomBar';
 import { StarmapInspector } from './StarmapInspector';
 import { StarmapLabelLayer } from './StarmapLabelLayer';
-import { StarmapLeftPanel } from './StarmapLeftPanel';
+import { DEEP_SPACE, StarmapLeftPanel } from './StarmapLeftPanel';
 import { CONDENSED_FONT, KEY_CAP, PANEL } from './starmapStyles';
 import { isTextEntryTarget } from '../../map/shared/orbitKeyboard';
 
@@ -75,7 +77,15 @@ export function SimpleView() {
   const [followingPilotId, setFollowingPilotId] = useState<string | null>(null);
   const [layers, setLayers] = useState<StarmapLayerToggles>(DEFAULT_LAYERS);
   const [query, setQuery] = useState('');
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [revealedPoiId, setRevealedPoiId] = useState<string | null>(null);
+  // Keyed by system so filters never carry over to one that lacks those types.
+  const [filterState, setFilterState] = useState<{ key: string; filter: PoiFilter }>({
+    key: '',
+    filter: NO_FILTER,
+  });
+  /** POI picked in another system, selected once that system has loaded. */
+  const pendingPoiRef = useRef<{ systemId: string; poiId: string } | null>(null);
 
   const activeFetchKey =
     !usingSynthetic && assetCatalog ? `${assetBaseUrl}::${activeSystemId}` : '';
@@ -188,9 +198,21 @@ export function SimpleView() {
     engineRef.current?.setSystem(systemData, assetBaseUrl);
   }, [systemData, assetBaseUrl]);
 
+  // Declared after the setSystem effect, so the engine already holds the new system.
+  useEffect(() => {
+    const pending = pendingPoiRef.current;
+    if (!pending) return;
+    const stillWanted = !usingSynthetic && activeSystemId === pending.systemId && !systemError;
+    if (stillWanted && !systemData) return;
+    pendingPoiRef.current = null;
+    if (stillWanted && systemData?.pois?.some((p) => p.id === pending.poiId)) {
+      setSelection({ kind: 'poi', id: pending.poiId });
+      engineRef.current?.flyToPoi(pending.poiId);
+    }
+  }, [systemData, systemError, activeSystemId, usingSynthetic]);
+
   // Hierarchy and label tiers are derived once per loaded system.
   const tree = useMemo(() => buildStarmapTree(systemData), [systemData]);
-  const visibleTree = useMemo(() => filterStarmapTree(tree, query), [tree, query]);
 
   useEffect(() => {
     labelLayerRef.current?.setTree(tree);
@@ -203,6 +225,46 @@ export function SimpleView() {
     }
     return ids;
   }, [systemData, assetCatalog]);
+
+  const systemKey = usingSynthetic ? 'demo' : activeFetchKey;
+  const filter = filterState.key === systemKey ? filterState.filter : NO_FILTER;
+  const changeFilter = useCallback(
+    (next: PoiFilter) => setFilterState({ key: systemKey, filter: next }),
+    [systemKey],
+  );
+  const filteredPoiIds = useMemo(
+    () => filterPoiIds(systemData?.pois ?? [], filter, detailedPoiIds),
+    [systemData, filter, detailedPoiIds],
+  );
+  const poiCounts = useMemo(
+    () => countPois(systemData?.pois ?? [], detailedPoiIds),
+    [systemData, detailedPoiIds],
+  );
+
+  // The engine drops the filter in setSystem, so this also re-applies it after a load.
+  useEffect(() => {
+    engineRef.current?.setPoiFilter(filteredPoiIds);
+  }, [filteredPoiIds, systemData, assetBaseUrl]);
+
+  const search = useLocalSearch(systemData, query);
+  const remoteHits = useRemoteSearch(
+    usingSynthetic ? null : assetCatalog,
+    assetBaseUrl,
+    activeSystemId,
+    query,
+  );
+
+  const visibleTree = useMemo(() => {
+    if (!search && !filteredPoiIds) return tree;
+    const poiIds = !search
+      ? filteredPoiIds!
+      : filteredPoiIds
+        ? new Set([...search.poiIds].filter((id) => filteredPoiIds.has(id)))
+        : search.poiIds;
+    // Filters are about POIs: while one is on, bodies only show as ancestors.
+    const bodyIds = search && !filteredPoiIds ? search.bodyIds : new Set<string>();
+    return filterStarmapTree(tree, bodyIds, poiIds);
+  }, [tree, search, filteredPoiIds]);
 
   const sosCallsigns = useMemo(() => getActiveSosCallsigns(alerts), [alerts]);
 
@@ -225,6 +287,20 @@ export function SimpleView() {
     return systemData.bodies.find((b) => b.id === effectiveSelection.id) ?? null;
   }, [effectiveSelection, systemData]);
 
+  // Open the list that holds a newly selected POI (e.g. one picked on the map).
+  if (selectedPoi && selectedPoi.id !== revealedPoiId) {
+    const parentId = selectedPoi.parentBodyId;
+    const onBody = systemData?.bodies.some((b) => b.id === parentId);
+    setRevealedPoiId(selectedPoi.id);
+    setExpanded((prev) => new Set(prev).add(onBody ? parentId! : DEEP_SPACE));
+  }
+
+  const selectedPoiParentName = selectedPoi?.parentBodyId
+    ? ([...(systemData?.bodies ?? []), ...(systemData?.star ? [systemData.star] : [])].find(
+        (b) => b.id === selectedPoi.parentBodyId,
+      )?.name ?? null)
+    : null;
+
   const defaultDetailedPoiId = useMemo(() => {
     if (selectedPoi) return selectedPoi.id;
     if (systemData?.pois && systemData.pois.length > 0) return systemData.pois[0].id;
@@ -242,8 +318,8 @@ export function SimpleView() {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const toggleCollapse = useCallback((bodyId: string) => {
-    setCollapsed((prev) => {
+  const toggleExpand = useCallback((bodyId: string) => {
+    setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(bodyId)) next.delete(bodyId);
       else next.add(bodyId);
@@ -270,6 +346,21 @@ export function SimpleView() {
     setSelection({ kind: 'poi', id: poiId });
     engineRef.current?.flyToPoi(poiId);
   }, []);
+
+  const selectRemote = useCallback(
+    (hit: RemoteHit) => {
+      const entry = assetCatalog?.systems.find(
+        (s) => s.id.toLowerCase() === hit.systemId.toLowerCase(),
+      );
+      const systemId = entry?.id ?? hit.systemId;
+      pendingPoiRef.current = { systemId, poiId: hit.id };
+      setSelection(null);
+      selectPilot(null);
+      setUsingSynthetic(false);
+      setActiveSystemId(systemId);
+    },
+    [assetCatalog, selectPilot, setActiveSystemId],
+  );
 
   const selectPilotRow = useCallback(
     (pilotId: string, fly: boolean) => {
@@ -441,17 +532,25 @@ export function SimpleView() {
                   query={query}
                   onQueryChange={setQuery}
                   onSelectSystem={(id) => {
+                    pendingPoiRef.current = null;
                     setSelection(null);
                     setUsingSynthetic(false);
                     setActiveSystemId(id);
                   }}
                   onSelectDemo={() => {
+                    pendingPoiRef.current = null;
                     setSelection(null);
                     setUsingSynthetic(true);
                   }}
                   tree={visibleTree}
-                  collapsed={collapsed}
-                  onToggleCollapse={toggleCollapse}
+                  matches={search}
+                  counts={poiCounts}
+                  filter={filter}
+                  onFilterChange={changeFilter}
+                  remoteHits={remoteHits}
+                  onSelectRemote={selectRemote}
+                  expanded={expanded}
+                  onToggleExpand={toggleExpand}
                   selectedKey={selectedKey}
                   detailedPoiIds={detailedPoiIds}
                   onFocusBody={focusBody}
@@ -490,6 +589,8 @@ export function SimpleView() {
                 poi={selectedPoi}
                 poiHas3D={selectedPoi ? detailedPoiIds.has(selectedPoi.id) : false}
                 body={selectedBody}
+                poiParentName={selectedPoiParentName}
+                catalog={usingSynthetic ? null : assetCatalog}
                 defaultDetailedPoiId={defaultDetailedPoiId}
                 isSos={
                   selectedPilot

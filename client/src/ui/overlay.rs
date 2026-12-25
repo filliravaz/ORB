@@ -39,7 +39,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         )
     };
 
-    let active_profile = app.profile.read().unwrap().clone();
+    let active_profile = app.hud_state.lock().unwrap().server_profile.clone();
     let compact = app.overlay.compact;
     let panel_fill = if interactive {
         egui::Color32::from_rgb(16, 19, 25)
@@ -339,12 +339,13 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             );
                         }
                         let ack_label = t_fmt("overlay.btn_ack", &[&app.config.hotkeys.ack_alert]);
+                        let callsign = app.profile.read().unwrap().callsign.clone();
                         if hud_btn(ui, &ack_label, OK)
                             && let Some(alert_id) = app
                                 .hud_state
                                 .lock()
                                 .unwrap()
-                                .latest_unacked_alert_id(&app.config.callsign)
+                                .latest_unacked_alert_id(&callsign)
                         {
                             app.send_comms(
                                 AlertKind::Ack,
@@ -510,7 +511,7 @@ fn hud_input(
     val: &mut String,
     width: f32,
     hint: &str,
-    password: bool,
+    masked: bool,
 ) -> egui::Response {
     egui::Frame::new()
         .fill(SURFACE_WELL)
@@ -524,7 +525,7 @@ fn hud_input(
                     .frame(false)
                     .font(egui::FontId::monospace(11.0))
                     .text_color(TXT)
-                    .password(password)
+                    .password(masked)
                     .hint_text(egui::RichText::new(hint).color(MUTED)),
             )
         })

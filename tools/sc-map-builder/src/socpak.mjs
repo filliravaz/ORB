@@ -2,6 +2,12 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 
+/** Changes with every game patch, so files cached from an older Data.p4k are not used again. */
+export function p4kStamp(p4k) {
+  const { size, mtimeMs } = fs.statSync(p4k);
+  return `${size.toString(36)}-${Math.trunc(mtimeMs).toString(36)}`;
+}
+
 export const escapeRegex = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Regex body matching an archive path with either separator; the caller adds the anchors. */

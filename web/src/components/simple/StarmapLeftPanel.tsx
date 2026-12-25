@@ -10,7 +10,11 @@ import {
 } from 'lucide-react';
 import type { PilotState } from '../../store/fleetStore';
 import type { CelestialBodyData, PoiSummaryData } from '../../types/assets';
+import { POI_TYPE_INFO } from '../../map/shared/poiTaxonomy';
 import { bodyTypeLabel, type BodyNode, type MoonNode, type StarmapTree } from './starmapModel';
+import { StarmapFilters } from './StarmapFilters';
+import { activeFilterCount, groupByType, type PoiCounts, type PoiFilter } from './starmapPoi';
+import type { RemoteHit } from './useStarmapSearch';
 import {
   CONDENSED_FONT,
   ICON_BUTTON,
@@ -38,8 +42,16 @@ export interface StarmapLeftPanelProps {
   onSelectSystem: (systemId: string) => void;
   onSelectDemo: () => void;
   tree: StarmapTree;
-  collapsed: ReadonlySet<string>;
-  onToggleCollapse: (bodyId: string) => void;
+  /** Set while searching; `total` can exceed the `shown` rows. */
+  matches: { shown: number; total: number } | null;
+  counts: PoiCounts;
+  filter: PoiFilter;
+  onFilterChange: (filter: PoiFilter) => void;
+  remoteHits: RemoteHit[];
+  onSelectRemote: (hit: RemoteHit) => void;
+  /** Bodies (and `DEEP_SPACE`) whose POIs are listed. */
+  expanded: ReadonlySet<string>;
+  onToggleExpand: (bodyId: string) => void;
   /** `${kind}:${id}` of the active selection, or null. */
   selectedKey: string | null;
   detailedPoiIds: ReadonlySet<string>;
@@ -68,8 +80,14 @@ export function StarmapLeftPanel(props: StarmapLeftPanelProps) {
     onSelectSystem,
     onSelectDemo,
     tree,
-    collapsed,
-    onToggleCollapse,
+    matches,
+    counts,
+    filter,
+    onFilterChange,
+    remoteHits,
+    onSelectRemote,
+    expanded,
+    onToggleExpand,
     selectedKey,
     detailedPoiIds,
     onFocusBody,
@@ -87,6 +105,7 @@ export function StarmapLeftPanel(props: StarmapLeftPanelProps) {
   } = props;
 
   const searching = query.trim().length > 0;
+  const filtering = activeFilterCount(filter) > 0;
   const hasTree = tree.star !== null || tree.bodies.length > 0 || tree.orphanPois.length > 0;
 
   return (
@@ -125,10 +144,14 @@ export function StarmapLeftPanel(props: StarmapLeftPanelProps) {
         onSelectDemo={onSelectDemo}
       />
 
+      <StarmapFilters counts={counts} filter={filter} onChange={onFilterChange} />
+
       <div className="flex items-center justify-between px-3 pt-2 pb-1.5">
         <span className={PANEL_HEADING}>
-          <span className="mono-telemetry text-[#e2e8f0]">{tree.positionCount}</span>{' '}
-          {searching ? 'matches' : 'positions'}
+          <span className="mono-telemetry text-[#e2e8f0]">
+            {matches && !filtering ? matches.total : tree.positionCount}
+          </span>{' '}
+          {searching || filtering ? 'matches' : 'positions'}
         </span>
         <span className="text-[10px] uppercase tracking-[0.12em] text-[#64748b]">
           Double-click to fly
@@ -136,14 +159,20 @@ export function StarmapLeftPanel(props: StarmapLeftPanelProps) {
       </div>
 
       <div className={`min-h-0 flex-1 overflow-y-auto px-1.5 pb-2 ${PANEL_DIVIDER}`}>
+        {matches && matches.total > matches.shown && (
+          <div className="px-2 pt-1.5 text-[10px] text-[#64748b]">
+            Best {matches.shown} shown. Type more to narrow.
+          </div>
+        )}
+
         {hasTree ? (
           <BodyTree
             tree={tree}
-            collapsed={collapsed}
-            forceOpen={searching}
+            expanded={expanded}
+            forceOpen={searching || filtering}
             selectedKey={selectedKey}
             detailedPoiIds={detailedPoiIds}
-            onToggleCollapse={onToggleCollapse}
+            onToggleExpand={onToggleExpand}
             onFocusBody={onFocusBody}
             onFlyBody={onFlyBody}
             onFocusPoi={onFocusPoi}
@@ -152,9 +181,11 @@ export function StarmapLeftPanel(props: StarmapLeftPanelProps) {
           />
         ) : (
           <div className="px-2 py-3 text-[11px] italic text-[#64748b]">
-            {searching ? 'Nothing matches that search.' : 'No celestial data loaded.'}
+            {searching || filtering ? 'Nothing matches in this system.' : 'No celestial data loaded.'}
           </div>
         )}
+
+        {remoteHits.length > 0 && <RemoteSection hits={remoteHits} onSelect={onSelectRemote} />}
 
         <PilotSection
           pilots={pilots}
@@ -236,13 +267,43 @@ function SystemTabs({
   );
 }
 
+const RemoteSection = memo(function RemoteSection({
+  hits,
+  onSelect,
+}: {
+  hits: RemoteHit[];
+  onSelect: (hit: RemoteHit) => void;
+}) {
+  return (
+    <section className="mt-3">
+      <div className={`${PANEL_HEADING} px-2 pb-1`}>Other systems</div>
+      {hits.map((hit) => (
+        <button
+          key={`${hit.systemId}:${hit.id}`}
+          type="button"
+          onClick={() => onSelect(hit)}
+          className={`${ROW_BASE} ${ROW_IDLE}`}
+        >
+          <MapPin className="h-3 w-3 shrink-0 text-[#64748b]" />
+          <span className="truncate text-[11px]" title={hit.typeLabel}>
+            {hit.name}
+          </span>
+          <span className={TAG}>{hit.systemName}</span>
+        </button>
+      ))}
+    </section>
+  );
+});
+
+export const DEEP_SPACE = 'deep-space';
+
 interface BodyTreeProps {
   tree: StarmapTree;
-  collapsed: ReadonlySet<string>;
+  expanded: ReadonlySet<string>;
   forceOpen: boolean;
   selectedKey: string | null;
   detailedPoiIds: ReadonlySet<string>;
-  onToggleCollapse: (bodyId: string) => void;
+  onToggleExpand: (bodyId: string) => void;
   onFocusBody: (bodyId: string) => void;
   onFlyBody: (bodyId: string) => void;
   onFocusPoi: (poiId: string) => void;
@@ -253,18 +314,18 @@ interface BodyTreeProps {
 /** Memoized so pilot telemetry ticks never re-render the hierarchy. */
 const BodyTree = memo(function BodyTree({
   tree,
-  collapsed,
+  expanded,
   forceOpen,
   selectedKey,
   detailedPoiIds,
-  onToggleCollapse,
+  onToggleExpand,
   onFocusBody,
   onFlyBody,
   onFocusPoi,
   onFlyPoi,
   onOpenPoiDetailed,
 }: BodyTreeProps) {
-  const isOpen = (id: string) => forceOpen || !collapsed.has(id);
+  const isOpen = (id: string) => forceOpen || expanded.has(id);
 
   const poiRow = (poi: PoiSummaryData, depth: number) => (
     <PoiRow
@@ -279,6 +340,19 @@ const BodyTree = memo(function BodyTree({
     />
   );
 
+  const poiGroups = (pois: PoiSummaryData[], depth: number) =>
+    groupByType(pois).map(([type, list]) => (
+      <div key={type} className="space-y-px">
+        <div
+          className="pt-1 text-[9px] uppercase tracking-[0.14em] text-[#64748b]"
+          style={{ paddingLeft: `${10 + depth * 14}px` }}
+        >
+          {POI_TYPE_INFO[type].label} · {list.length}
+        </div>
+        {list.map((p) => poiRow(p, depth))}
+      </div>
+    ));
+
   const moonRow = (moon: MoonNode) => (
     <div key={moon.body.id}>
       <BodyRow
@@ -286,13 +360,13 @@ const BodyTree = memo(function BodyTree({
         depth={1}
         poiCount={moon.pois.length}
         selected={selectedKey === `body:${moon.body.id}`}
-        expandable={false}
-        expanded={false}
-        onToggle={undefined}
+        expandable={moon.pois.length > 0}
+        expanded={isOpen(moon.body.id)}
+        onToggle={() => onToggleExpand(moon.body.id)}
         onFocus={onFocusBody}
         onFly={onFlyBody}
       />
-      {isOpen(moon.body.id) && moon.pois.map((p) => poiRow(p, 2))}
+      {isOpen(moon.body.id) && poiGroups(moon.pois, 2)}
     </div>
   );
 
@@ -313,7 +387,6 @@ const BodyTree = memo(function BodyTree({
       )}
 
       {tree.bodies.map((node: BodyNode) => {
-        const hasChildren = node.moons.length > 0 || node.pois.length > 0;
         const open = isOpen(node.body.id);
         return (
           <div key={node.body.id}>
@@ -322,28 +395,34 @@ const BodyTree = memo(function BodyTree({
               depth={0}
               poiCount={node.poiCount}
               selected={selectedKey === `body:${node.body.id}`}
-              expandable={hasChildren}
+              expandable={node.pois.length > 0}
               expanded={open}
-              onToggle={() => onToggleCollapse(node.body.id)}
+              onToggle={() => onToggleExpand(node.body.id)}
               onFocus={onFocusBody}
               onFly={onFlyBody}
             />
-            {open && (
-              <div className="space-y-px">
-                {node.moons.map(moonRow)}
-                {node.pois.map((p) => poiRow(p, 1))}
-              </div>
-            )}
+            <div className="space-y-px">
+              {node.moons.map(moonRow)}
+              {open && poiGroups(node.pois, 1)}
+            </div>
           </div>
         );
       })}
 
       {tree.orphanPois.length > 0 && (
         <div className="pt-2">
-          <div className="px-2 pb-1 text-[10px] uppercase tracking-[0.14em] text-[#64748b]">
-            Deep space
-          </div>
-          <div className="space-y-px">{tree.orphanPois.map((p) => poiRow(p, 0))}</div>
+          <button
+            type="button"
+            aria-expanded={isOpen(DEEP_SPACE)}
+            onClick={() => onToggleExpand(DEEP_SPACE)}
+            className="flex w-full cursor-pointer items-center gap-1 px-2 pb-1 text-[10px] uppercase tracking-[0.14em] text-[#64748b] hover:text-[#cbd5e1]"
+          >
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${isOpen(DEEP_SPACE) ? '' : '-rotate-90'}`}
+            />
+            Deep space · {tree.orphanPois.length}
+          </button>
+          {isOpen(DEEP_SPACE) && poiGroups(tree.orphanPois, 0)}
         </div>
       )}
     </div>
@@ -391,24 +470,26 @@ function BodyRow({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') onFocus(body.id);
+        // Enter on the nested expand button must not also focus the body.
+        if (e.key === 'Enter' && e.target === e.currentTarget) onFocus(body.id);
       }}
     >
       {expandable ? (
-        <span
-          role="button"
-          tabIndex={-1}
-          aria-label={expanded ? 'Collapse' : 'Expand'}
+        <button
+          type="button"
+          aria-label={`${expanded ? 'Hide' : 'Show'} POIs on ${body.name}`}
+          aria-expanded={expanded}
           onClick={(e) => {
             e.stopPropagation();
             onToggle?.();
           }}
+          onDoubleClick={(e) => e.stopPropagation()}
           className="-ml-1 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#64748b] hover:text-[#f8fafc]"
         >
           <ChevronDown
             className={`h-3 w-3 transition-transform ${expanded ? '' : '-rotate-90'}`}
           />
-        </span>
+        </button>
       ) : (
         <span className="inline-block w-3 shrink-0" />
       )}

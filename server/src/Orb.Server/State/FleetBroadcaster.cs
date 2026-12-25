@@ -11,12 +11,16 @@ public sealed record ActiveGrpcClient(
     Guid UserId,
     string Callsign,
     Channel<ServerPacket> OutboundChannel,
-    CancellationTokenSource DisconnectCts);
+    CancellationTokenSource DisconnectCts)
+{
+    /// <summary>Set when a newer stream of the same pilot took over.</summary>
+    public volatile bool Replaced;
+}
 
 public sealed class FleetBroadcaster
 {
     private readonly ConcurrentDictionary<Guid, ActiveGrpcClient> _grpcClients = new();
-    private readonly ConcurrentDictionary<Guid, Channel<string>> _adminSockets = new();
+    private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel)> _adminSockets = new();
     private readonly ConcurrentDictionary<Guid, Action<WsEnvelope, string>> _recordingTaps = new();
 
     public ActiveGrpcClient RegisterGrpcClient(
@@ -59,19 +63,21 @@ public sealed class FleetBroadcaster
         }
     }
 
-    public void DisconnectUser(Guid userId, Guid exceptConnectionId)
+    /// <param name="replacedBy">The pilot's new connection, which stays; null ends every stream.</param>
+    public void DisconnectUser(Guid userId, Guid? replacedBy = null)
     {
         foreach (var client in _grpcClients.Values)
         {
-            if (client.UserId == userId && client.ConnectionId != exceptConnectionId)
+            if (client.UserId == userId && client.ConnectionId != replacedBy)
             {
+                client.Replaced = replacedBy is not null;
                 try { client.DisconnectCts.Cancel(); }
                 catch (ObjectDisposedException) { }
             }
         }
     }
 
-    public (Guid SubscriptionId, ChannelReader<string> Reader) SubscribeAdminWebSocket()
+    public (Guid SubscriptionId, ChannelReader<string> Reader) SubscribeAdminWebSocket(Guid userId = default)
     {
         var id = Guid.NewGuid();
         var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(256)
@@ -80,15 +86,27 @@ public sealed class FleetBroadcaster
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest
         });
-        _adminSockets[id] = channel;
+        _adminSockets[id] = (userId, channel);
         return (id, channel.Reader);
     }
 
     public void UnsubscribeAdminWebSocket(Guid subscriptionId)
     {
-        if (_adminSockets.TryRemove(subscriptionId, out var channel))
+        if (_adminSockets.TryRemove(subscriptionId, out var socket))
         {
-            channel.Writer.TryComplete();
+            socket.Channel.Writer.TryComplete();
+        }
+    }
+
+    /// <summary>Ends the live dashboards of a user who may no longer watch the fleet.</summary>
+    public void CloseUserWebSockets(Guid userId)
+    {
+        foreach (var socket in _adminSockets.Values)
+        {
+            if (socket.UserId == userId)
+            {
+                socket.Channel.Writer.TryComplete();
+            }
         }
     }
 
@@ -116,7 +134,7 @@ public sealed class FleetBroadcaster
 
         var json = WsJson.Serialize(envelope);
 
-        foreach (var channel in _adminSockets.Values)
+        foreach (var (_, channel) in _adminSockets.Values)
         {
             channel.Writer.TryWrite(json);
         }

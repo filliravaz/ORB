@@ -33,7 +33,8 @@ export function isCriticalPilot(pilot: PilotState): boolean {
   const hull = pilot.status?.shipHealth?.hull;
   const ann = pilot.status?.annunciators;
   if (typeof actorHp === 'number' && actorHp <= 35) return true;
-  if (typeof hull === 'number' && hull <= 35) return true;
+  // A pilot who left a wreck is not in danger because of the wreck.
+  if (typeof hull === 'number' && hull <= 35 && !isPilotOnFoot(pilot)) return true;
   if (ann?.missileIncoming || ann?.hit?.toLowerCase().includes('major')) {
     return true;
   }
@@ -307,10 +308,6 @@ export interface FleetSummaryMetrics {
   critical: number;
   threats: number;
   qtSpooled: number;
-  avgHull: number | null;
-  avgShield: number | null;
-  avgHydrogen: number | null;
-  avgQuantum: number | null;
   avgActorHp: number | null;
 }
 
@@ -321,10 +318,6 @@ function average(values: number[]): number | null {
 }
 
 export function computeFleetSummary(pilots: PilotState[]): FleetSummaryMetrics {
-  const hulls: number[] = [];
-  const shields: number[] = [];
-  const hydrogens: number[] = [];
-  const quantums: number[] = [];
   const actorHps: number[] = [];
 
   let landed = 0;
@@ -343,14 +336,6 @@ export function computeFleetSummary(pilots: PilotState[]): FleetSummaryMetrics {
     if (pilotHasThreat(p)) threats += 1;
     if (p.status?.qdrvSpooled) qtSpooled += 1;
 
-    const ship = p.status?.shipHealth;
-    if (typeof ship?.hull === 'number') hulls.push(clampPercent(ship.hull));
-    if (typeof ship?.shieldLevel === 'number') shields.push(clampPercent(ship.shieldLevel));
-
-    const fuel = p.status?.fuel;
-    if (typeof fuel?.hydrogen === 'number') hydrogens.push(clampPercent(fuel.hydrogen));
-    if (typeof fuel?.quantum === 'number') quantums.push(clampPercent(fuel.quantum));
-
     const hp = p.status?.actorHealth?.health;
     if (typeof hp === 'number') actorHps.push(clampPercent(hp));
   }
@@ -363,10 +348,6 @@ export function computeFleetSummary(pilots: PilotState[]): FleetSummaryMetrics {
     critical,
     threats,
     qtSpooled,
-    avgHull: average(hulls),
-    avgShield: average(shields),
-    avgHydrogen: average(hydrogens),
-    avgQuantum: average(quantums),
     avgActorHp: average(actorHps),
   };
 }

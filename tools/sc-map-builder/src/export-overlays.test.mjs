@@ -11,7 +11,6 @@ import {
   toZoneEntry,
   parseBodyRotation,
   parseJsonObjectStream,
-  poiLocalToBody,
   rotateVec,
   assertNotGameData,
 } from './export-overlays.mjs';
@@ -40,7 +39,8 @@ describe('POI transform (body frame <-> POI root frame)', () => {
     const origin = { x: -328989.1, y: 572120.3, z: 752434.6 };
     const q = [0.17366207, 0.61993325, 0.43397915, 0.63022727];
     const local = { x: 12.5, y: -3.25, z: 40 };
-    const body = poiLocalToBody(local, origin, q);
+    const r = rotateVec(q, local);
+    const body = { x: origin.x + r.x, y: origin.y + r.y, z: origin.z + r.z };
     const back = bodyToPoiLocal(body, origin, q);
     close(back.x, local.x, 1e-6);
     close(back.y, local.y, 1e-6);
@@ -204,6 +204,7 @@ describe('output safety', () => {
   it('refuses any target inside the game install', () => {
     assert.throws(() => assertNotGameData('D:\\RSI\\StarCitizen\\LIVE\\Data\\x.json'));
     assert.throws(() => assertNotGameData('D:/RSI/StarCitizen/LIVE'));
+    assert.throws(() => assertNotGameData('D:/RSI/StarCitizen/PTU/x'));
     assert.doesNotThrow(() => assertNotGameData('D:\\orb-staging\\overlays'));
   });
 });

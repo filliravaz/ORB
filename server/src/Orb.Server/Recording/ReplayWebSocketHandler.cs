@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using Orb.Server.Auth;
 using Orb.Server.Configuration;
+using Orb.Server.Data;
 using Orb.Server.WebSockets;
 
 namespace Orb.Server.Recording;
@@ -21,6 +22,7 @@ public static class ReplayWebSocketHandler
             ITokenService tokenService,
             IOptions<ServerOptions> serverOptions,
             RecordingStore store,
+            OrbDbContext db,
             ILoggerFactory loggerFactory) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
@@ -30,7 +32,7 @@ public static class ReplayWebSocketHandler
             }
 
             if (!AdminWebSocketHandler.IsAllowedOrigin(context, serverOptions.Value)
-                || !AdminWebSocketHandler.IsAuthorizedAdmin(context, tokenService))
+                || !await AdminWebSocketHandler.IsAuthorizedAdminAsync(context, tokenService, db))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
@@ -45,10 +47,17 @@ public static class ReplayWebSocketHandler
 
             var logger = loggerFactory.CreateLogger("Orb.Server.Recording.Replay");
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            var ct = context.RequestAborted;
+            using var closed = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            var ct = closed.Token;
 
             var cmdChannel = Channel.CreateUnbounded<ReplayCommand>();
-            var receiveTask = ReadCommandsAsync(socket, cmdChannel.Writer, ct);
+            var receiveTask = ReadCommandsUntilClosedAsync();
+
+            async Task ReadCommandsUntilClosedAsync()
+            {
+                try { await ReadCommandsAsync(socket, cmdChannel.Writer, context.RequestAborted); }
+                finally { await closed.CancelAsync(); } // the viewer left: stop streaming the rest
+            }
 
             try
             {

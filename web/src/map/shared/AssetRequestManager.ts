@@ -11,11 +11,32 @@ export interface AssetRequestManagerOptions {
 
 export interface AssetRequestOptions {
   priority?: AssetPriority;
+  /**
+   * Rank within the priority, lowest first. Read each time a download slot frees up, so a value
+   * that follows the camera reorders the queue by itself.
+   */
+  order?: () => number;
   signal?: AbortSignal;
   /** Passed to `fetch(..., { cache })`. */
   cache?: RequestCache;
   /** Set `false` to bypass reading/writing the in-memory LRU cache while keeping in-flight deduplication. */
   useMemoryCache?: boolean;
+}
+
+export interface AssetRequestStats {
+  inFlight: number;
+  queued: number;
+  active: number;
+  cachedEntries: number;
+  cachedBytes: number;
+  maxCacheBytes: number;
+  /** Lifetime counters; take the difference of two readings to measure an interval. */
+  requests: number;
+  /** Decoded body bytes of completed downloads (not the compressed transfer size). */
+  bytesFetched: number;
+  cacheHits: number;
+  evictions: number;
+  aborted: number;
 }
 
 interface CacheEntry {
@@ -28,6 +49,8 @@ interface InFlightEntry {
   url: string;
   kind: 'buffer' | 'json';
   priority: number;
+  /** Live rank of each caller still waiting; the most urgent one counts. */
+  orders: Set<() => number>;
   cacheMode?: RequestCache;
   useMemoryCache: boolean;
   controller: AbortController;
@@ -58,6 +81,13 @@ function estimateStringBytes(text: string): number {
   return text.length * 2;
 }
 
+/** Entries without a live rank go first, as they did before ranks existed. */
+function orderOf(entry: InFlightEntry): number {
+  let best = Infinity;
+  for (const order of entry.orders) best = Math.min(best, order());
+  return entry.orders.size === 0 ? -Infinity : best;
+}
+
 export class AssetRequestManager {
   private readonly maxConcurrency: number;
   private readonly maxCacheBytes: number;
@@ -69,6 +99,7 @@ export class AssetRequestManager {
 
   private cacheBytes = 0;
   private activeCount = 0;
+  private readonly totals = { requests: 0, bytesFetched: 0, cacheHits: 0, evictions: 0, aborted: 0 };
 
   constructor(options: AssetRequestManagerOptions = {}) {
     this.maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
@@ -93,19 +124,15 @@ export class AssetRequestManager {
   /**
    * Returns current queue/cache diagnostics.
    */
-  getStats(): {
-    inFlight: number;
-    queued: number;
-    active: number;
-    cachedEntries: number;
-    cachedBytes: number;
-  } {
+  getStats(): AssetRequestStats {
     return {
       inFlight: this.inFlight.size,
       queued: this.queue.length,
       active: this.activeCount,
       cachedEntries: this.cache.size,
       cachedBytes: this.cacheBytes,
+      maxCacheBytes: this.maxCacheBytes,
+      ...this.totals,
     };
   }
 
@@ -145,6 +172,7 @@ export class AssetRequestManager {
     if (useMemoryCache) {
       const cached = this.getCached(key);
       if (cached) {
+        this.totals.cacheHits += 1;
         return Promise.resolve(cached.value);
       }
     }
@@ -154,19 +182,17 @@ export class AssetRequestManager {
 
     if (entry) {
       // Promote queued entry if the new caller needs it sooner
-      if (entry.state === 'queued' && priorityRank > entry.priority) {
-        entry.priority = priorityRank;
-        this.sortQueue();
-      }
+      entry.priority = Math.max(entry.priority, priorityRank);
     } else {
       entry = this.createEntry(key, url, kind, priorityRank, options.cache, useMemoryCache);
       this.inFlight.set(key, entry);
-      this.insertQueued(entry);
+      this.queue.push(entry);
       this.pump();
     }
 
     entry.callers += 1;
-    return this.attachCaller(entry, signal);
+    if (options.order) entry.orders.add(options.order);
+    return this.attachCaller(entry, signal, options.order);
   }
 
   private createEntry(
@@ -188,6 +214,7 @@ export class AssetRequestManager {
       url,
       kind,
       priority,
+      orders: new Set(),
       cacheMode,
       useMemoryCache,
       controller,
@@ -209,17 +236,19 @@ export class AssetRequestManager {
         init.cache = cacheMode;
       }
 
+      this.totals.requests += 1;
       const res = await doFetch(url, init);
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} loading ${url}`);
       }
 
+      const body = await res.arrayBuffer();
+      this.totals.bytesFetched += body.byteLength;
       let cacheEntry: CacheEntry;
       if (kind === 'buffer') {
-        const buffer = await res.arrayBuffer();
-        cacheEntry = { value: buffer, bytes: buffer.byteLength };
+        cacheEntry = { value: body, bytes: body.byteLength };
       } else {
-        const text = await res.text();
+        const text = new TextDecoder().decode(body);
         const parsed = JSON.parse(text) as unknown;
         cacheEntry = { value: parsed, bytes: estimateStringBytes(text) };
       }
@@ -247,6 +276,7 @@ export class AssetRequestManager {
   private attachCaller(
     entry: InFlightEntry,
     signal?: AbortSignal,
+    order?: () => number,
   ): Promise<ArrayBuffer | unknown> {
     if (!signal) {
       return entry.promise.then((res) => res.value);
@@ -259,6 +289,7 @@ export class AssetRequestManager {
         if (settled) return;
         settled = true;
         entry.callers = Math.max(0, entry.callers - 1);
+        if (order) entry.orders.delete(order);
         if (entry.callers === 0 && entry.state !== 'done') {
           this.cancelEntry(entry);
         }
@@ -293,6 +324,7 @@ export class AssetRequestManager {
       }
     }
     entry.state = 'done';
+    this.totals.aborted += 1;
     if (this.inFlight.get(entry.key) === entry) {
       this.inFlight.delete(entry.key);
     }
@@ -303,25 +335,25 @@ export class AssetRequestManager {
     }
   }
 
-  private sortQueue(): void {
-    this.queue.sort((a, b) => b.priority - a.priority);
-  }
-
-  /**
-   * Inserts a new entry keeping the queue ordered by descending priority, FIFO within a priority
-   * (same ordering as a stable `sortQueue()`), without re-sorting the whole queue per request.
-   */
-  private insertQueued(entry: InFlightEntry): void {
-    let idx = this.queue.length;
-    while (idx > 0 && this.queue[idx - 1].priority < entry.priority) {
-      idx -= 1;
+  /** Removes the most urgent entry: priority, then live rank, then arrival. The queue stays short. */
+  private takeNext(): InFlightEntry {
+    let best = 0;
+    let bestOrder = orderOf(this.queue[0]);
+    for (let i = 1; i < this.queue.length; i += 1) {
+      const lead = this.queue[i].priority - this.queue[best].priority;
+      if (lead < 0) continue;
+      const order = orderOf(this.queue[i]);
+      if (lead > 0 || order < bestOrder) {
+        best = i;
+        bestOrder = order;
+      }
     }
-    this.queue.splice(idx, 0, entry);
+    return this.queue.splice(best, 1)[0];
   }
 
   private pump(): void {
     while (this.activeCount < this.maxConcurrency && this.queue.length > 0) {
-      const next = this.queue.shift()!;
+      const next = this.takeNext();
       if (next.state !== 'queued') continue;
       next.state = 'active';
       next.countedActive = true;
@@ -355,6 +387,7 @@ export class AssetRequestManager {
       if (oldestKey === undefined) break;
       const oldest = this.cache.get(oldestKey);
       this.cache.delete(oldestKey);
+      this.totals.evictions += 1;
       if (oldest) {
         this.cacheBytes -= oldest.bytes;
       }

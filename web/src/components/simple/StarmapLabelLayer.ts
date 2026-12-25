@@ -1,6 +1,6 @@
 import type { ProjectedLabel } from '../../map/simple/FleetStarmapLayer';
-import { labelRank, labelTier, type LabelTier, type StarmapTree } from './starmapModel';
-import { declutter, type Rect } from './labelDeclutter';
+import { labelTier, type StarmapTree } from './starmapModel';
+import { declutter, labelScore, type Rect } from './labelDeclutter';
 
 const COLOR_PLANET = '#f8fafc';
 const COLOR_STATION = '#fb923c';
@@ -23,6 +23,9 @@ const GAP_PX = 3;
 const OFFSET_X = 10;
 const OFFSET_Y = -12;
 
+/** Labels on screen at once, not counting the ones that are always shown. */
+const MAX_VISIBLE_LABELS = 60;
+
 interface PoolEntry {
   root: HTMLDivElement;
   titleRow: HTMLDivElement;
@@ -34,7 +37,8 @@ interface PoolEntry {
   key: string;
   tx: number;
   ty: number;
-  visible: boolean;
+  /** Frame that last used the entry; older ones go back to the pool. */
+  frame: number;
 }
 
 /** Labels that must never be culled by declutter: the selection and every planet (not the star). */
@@ -44,21 +48,24 @@ function isAnchor(label: ProjectedLabel, tree: StarmapTree): boolean {
   return labelTier(label, tree) === 'planet';
 }
 
-function colorFor(label: ProjectedLabel, tier: LabelTier): string {
+function colorFor(label: ProjectedLabel, tree: StarmapTree | null): string {
   if (label.selected) return COLOR_SELECTED;
   if (label.kind === 'belt') return COLOR_BELT;
-  if (label.kind === 'pilot') return label.color;
-  return tier === 'station' ? COLOR_STATION : COLOR_PLANET;
+  // Pilots and POIs match their marker.
+  if (label.kind !== 'body') return label.color;
+  return tree && labelTier(label, tree) === 'station' ? COLOR_STATION : COLOR_PLANET;
 }
 
 /**
  * Imperative screen-label layer. Receives projected labels every frame from the
- * engine, declutters them by priority (selected > planets > moons > stations > rest)
- * and writes DOM only where a value changed.
+ * engine, declutters them by score (see labelScore) and writes DOM only where a value
+ * changed. DOM nodes exist only for placed labels and stay with their label while it shows.
  */
 export class StarmapLabelLayer {
   private readonly container: HTMLElement;
-  private readonly pool: PoolEntry[] = [];
+  private readonly active = new Map<string, PoolEntry>();
+  private readonly free: PoolEntry[] = [];
+  private frame = 0;
   private tree: StarmapTree | null = null;
 
   constructor(container: HTMLElement) {
@@ -71,10 +78,6 @@ export class StarmapLabelLayer {
 
   render(labels: ProjectedLabel[]): void {
     const tree = this.tree;
-    while (this.pool.length < labels.length) {
-      this.pool.push(this.createEntry());
-    }
-
     // Visibility pass: greedy placement in priority order.
     const visible = new Array<boolean>(labels.length).fill(false);
     const rects = new Array<Rect>(labels.length);
@@ -97,28 +100,40 @@ export class StarmapLabelLayer {
       declutter(
         rects,
         labels.map((l) => isAnchor(l, tree)),
-        labels.map((l) => labelRank(l, tree)),
+        labels.map((l) => labelScore(l, labelTier(l, tree))),
         visible,
+        MAX_VISIBLE_LABELS,
       );
     } else {
-      visible.fill(true);
+      visible.fill(true, 0, MAX_VISIBLE_LABELS);
     }
 
-    for (let i = 0; i < this.pool.length; i++) {
-      const entry = this.pool[i];
-      if (i >= labels.length || !visible[i]) {
-        if (entry.visible) {
-          entry.root.style.display = 'none';
-          entry.visible = false;
-        }
-        continue;
+    this.frame += 1;
+    for (let i = 0; i < labels.length; i++) {
+      const label = labels[i];
+      label.shown = visible[i];
+      if (!visible[i]) continue;
+      const key = `${label.kind}:${label.id}`;
+      let entry = this.active.get(key);
+      if (!entry) {
+        entry = this.free.pop() ?? this.createEntry();
+        entry.root.style.display = 'block';
+        this.active.set(key, entry);
       }
-      this.applyEntry(entry, labels[i], rects[i], tree);
+      entry.frame = this.frame;
+      this.applyEntry(entry, label, rects[i], tree);
+    }
+    for (const [key, entry] of this.active) {
+      if (entry.frame === this.frame) continue;
+      entry.root.style.display = 'none';
+      this.active.delete(key);
+      this.free.push(entry);
     }
   }
 
   dispose(): void {
-    this.pool.length = 0;
+    this.active.clear();
+    this.free.length = 0;
     this.container.replaceChildren();
   }
 
@@ -187,7 +202,7 @@ export class StarmapLabelLayer {
       key: '',
       tx: Number.NaN,
       ty: Number.NaN,
-      visible: false,
+      frame: 0,
     };
   }
 
@@ -197,11 +212,6 @@ export class StarmapLabelLayer {
     rect: Rect,
     tree: StarmapTree | null,
   ): void {
-    if (!entry.visible) {
-      entry.root.style.display = 'block';
-      entry.visible = true;
-    }
-
     const tx = Math.round(rect.x0);
     const ty = Math.round(rect.y0);
     if (tx !== entry.tx || ty !== entry.ty) {
@@ -210,11 +220,10 @@ export class StarmapLabelLayer {
       entry.ty = ty;
     }
 
-    const tier = tree ? labelTier(item, tree) : 'other';
     const badgeText = badgeFor(item);
     const sub = item.sublabel ?? '';
-    const color = colorFor(item, tier);
-    const key = `${item.id}|${item.label}|${sub}|${color}|${item.selected ? 1 : 0}|${badgeText}`;
+    const color = colorFor(item, tree);
+    const key = `${item.id}|${item.label}|${sub}|${color}|${item.selected ? 1 : 0}${item.hovered ? 1 : 0}|${badgeText}`;
     if (entry.key === key) return;
     entry.key = key;
 
@@ -222,7 +231,10 @@ export class StarmapLabelLayer {
       ? 'rgba(245, 158, 11, 0.85)'
       : item.hasSos
         ? 'rgba(239, 68, 68, 0.6)'
-        : 'rgba(255, 255, 255, 0.12)';
+        : item.hovered
+          ? 'rgba(255, 255, 255, 0.55)'
+          : 'rgba(255, 255, 255, 0.12)';
+    entry.root.style.zIndex = item.selected || item.hovered ? '1' : '';
     entry.marker.style.background = color;
     entry.titleRow.style.color = color;
     entry.titleText.data = item.label;

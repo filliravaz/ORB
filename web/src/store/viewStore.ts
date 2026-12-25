@@ -6,6 +6,12 @@ import {
   persistNightVision,
   readPersistedNightVision,
 } from '../map/shared/nightVision';
+import {
+  applySurveyMode,
+  persistSurveyMode,
+  readPersistedSurveyMode,
+  type SurveyMode,
+} from '../map/shared/surveyMode';
 
 export type ActiveView = 'flat' | 'simple' | 'detailed' | 'users';
 export type AssetStatus = 'loading' | 'ready' | 'missing';
@@ -20,12 +26,14 @@ interface ViewState {
   assetStatus: AssetStatus;
   graphicsMode: GraphicsMode;
   nightVision: boolean;
+  surveyMode: SurveyMode;
   loadAssetCatalog: () => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   setActiveSystemId: (systemId: string) => void;
   setGraphicsMode: (mode: GraphicsMode) => void;
   setNightVision: (on: boolean) => void;
   toggleNightVision: () => void;
+  setSurveyMode: (mode: SurveyMode) => void;
   openPoiInDetailedView: (poiId: string) => void;
 }
 
@@ -38,6 +46,7 @@ export const useViewStore = create<ViewState>((set, get) => ({
   assetStatus: 'loading',
   graphicsMode: 'standard',
   nightVision: readPersistedNightVision(),
+  surveyMode: readPersistedSurveyMode(),
 
   loadAssetCatalog: async () => {
     set({ assetStatus: 'loading' });
@@ -82,6 +91,12 @@ export const useViewStore = create<ViewState>((set, get) => ({
 
   toggleNightVision: () => get().setNightVision(!get().nightVision),
 
+  setSurveyMode: (surveyMode) => {
+    persistSurveyMode(surveyMode);
+    applySurveyMode(surveyMode);
+    set({ surveyMode });
+  },
+
   openPoiInDetailedView: (poiId) =>
     set({
       activePoiId: poiId,
@@ -97,5 +112,6 @@ export function watchNightVision(apply: (on: boolean) => void): () => void {
   });
 }
 
-// Apply the persisted night-vision state to the shared uniform at module load.
+// Apply the persisted display state to the shared uniforms at module load.
 applyNightVision(useViewStore.getState().nightVision);
+applySurveyMode(useViewStore.getState().surveyMode);
