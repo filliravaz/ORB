@@ -1,4 +1,5 @@
 pub mod client;
+#[cfg(not(windows))]
 pub mod overlay;
 pub mod theme;
 
@@ -22,8 +23,10 @@ use crate::tray::{self, TrayCommands};
 use crate::win32_overlay;
 
 /// Dedicated secondary viewport ID for the Client Control Center.
+#[cfg_attr(windows, allow(dead_code))]
 pub const CLIENT_VIEWPORT_ID_STR: &str = "orb_control_center";
 /// Dedicated secondary viewport ID for the transparent tactical HUD overlay.
+#[cfg_attr(windows, allow(dead_code))]
 pub const OVERLAY_VIEWPORT_ID_STR: &str = "orb_tactical_overlay";
 
 /// The single eframe application managing three independent OS viewports:
@@ -38,6 +41,7 @@ pub struct OrbHudApp {
     pub hotkeys: HotkeyHandle,
     pub ui: client::ClientUiState,
     pub overlay: OverlayGroup,
+    #[cfg_attr(windows, allow(dead_code))]
     pub overlay_dragging: bool,
     pub debug_mode: bool,
     /// One-shot flag to reposition the overlay viewport on the next frame.
@@ -45,6 +49,7 @@ pub struct OrbHudApp {
     /// Whether the Control Center window is currently open.
     client_visible: bool,
     /// One-shot flag to focus the Control Center window on the next frame.
+    #[cfg_attr(windows, allow(dead_code))]
     pending_client_focus: bool,
     /// True once the user explicitly quits from the tray or sidebar.
     quitting: bool,
@@ -52,13 +57,19 @@ pub struct OrbHudApp {
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
     relay_token_tx: watch::Sender<String>,
+    #[cfg_attr(windows, allow(dead_code))]
     root_hwnd: Option<isize>,
+    #[cfg_attr(windows, allow(dead_code))]
     client_hwnd: Option<isize>,
+    #[cfg_attr(windows, allow(dead_code))]
     overlay_hwnd: Option<isize>,
+    #[cfg_attr(windows, allow(dead_code))]
     last_overlay_click_through: Option<bool>,
+    #[cfg_attr(windows, allow(dead_code))]
     last_overlay_opacity_bits: u32,
     ctx_sent: bool,
     tray: Option<tray::TrayHandle>,
+    #[cfg_attr(windows, allow(dead_code))]
     tray_commands: Arc<TrayCommands>,
     client_icon: Option<Arc<egui::IconData>>,
     pub icon_texture: Option<egui::TextureHandle>,
@@ -147,6 +158,7 @@ impl OrbHudApp {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn send_comms(
         &self,
         kind: AlertKind,
@@ -236,17 +248,20 @@ impl OrbHudApp {
     }
 
     /// Close the Control Center to the system tray (keeping relay + overlay alive).
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn hide_client_to_tray(&mut self) {
         self.client_visible = false;
         self.client_hwnd = None;
     }
 
     /// Show and bring the Control Center to the foreground.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn show_client_window(&mut self) {
         self.client_visible = true;
         self.pending_client_focus = true;
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     fn drain_tray_commands(&mut self, ctx: &egui::Context) {
         if self.tray_commands.exit.swap(false, Ordering::Relaxed) {
             self.request_quit(ctx);

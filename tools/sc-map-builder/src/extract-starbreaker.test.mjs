@@ -216,6 +216,9 @@ describe('extract-starbreaker runExtraction --dry-run', () => {
     assert.ok(poiLine, 'expected a [dry-run:pois] line');
     assert.ok(poiLine.includes('"C:\\\\Tools\\\\starbreaker.exe"'), poiLine);
     assert.ok(poiLine.includes('"C:\\\\Game\\\\Dir \\"Quoted\\"\\\\Data.p4k"'), poiLine);
-    assert.ok(poiLine.includes('\\\\demo.glb"'), poiLine);
+    const expectedOut = path
+      .join(path.resolve('C:\\orb staging\\'), 'raw-modules', 'demo.glb')
+      .replace(/\\/g, '\\\\');
+    assert.ok(poiLine.includes(`"${expectedOut}"`), poiLine);
   });
 });

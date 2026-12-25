@@ -62,6 +62,7 @@ pub fn overlay_fill(opacity: f32, interactive: bool) -> egui::Color32 {
 }
 
 /// Overlay border colour — subtle hairline when locked, crisp cyan when interactive.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn overlay_border(interactive: bool) -> egui::Color32 {
     if interactive {
         PRIMARY_BORDER
@@ -179,6 +180,7 @@ pub fn paint_orb_mark(ui: &egui::Ui, center: egui::Pos2, radius: f32) {
 }
 
 /// Return semantic colour for a health/shield percentage (`0.0..=1.0`).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn gauge_color(fraction: f32) -> egui::Color32 {
     if fraction >= 0.55 {
         OK

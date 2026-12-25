@@ -33,6 +33,7 @@ pub struct TelemetryView {
     pub altitude: f32,
     pub health: f32,
     pub shield_level: f32,
+    #[cfg_attr(windows, allow(dead_code))]
     pub crime_stat: u32,
     pub location: String,
     pub contract_title: String,
@@ -45,6 +46,7 @@ pub struct AlertItem {
     pub kind: AlertKind,
     pub message: String,
     pub acked_by: Vec<String>,
+    #[cfg_attr(windows, allow(dead_code))]
     pub received_at: Instant,
 }
 
@@ -71,7 +73,9 @@ pub struct HudState {
     pub telemetry: TelemetryView,
     pub alerts: VecDeque<AlertItem>,
     pub last_notice: Option<String>,
+    #[cfg_attr(windows, allow(dead_code))]
     pub draft_message: String,
+    #[cfg_attr(windows, allow(dead_code))]
     pub sc_passphrase_draft: String,
     /// S9 consent flow: the pushed TelemetryProfile awaiting a pilot
     /// decision. Single slot — a strictly newer revision replaces it; the

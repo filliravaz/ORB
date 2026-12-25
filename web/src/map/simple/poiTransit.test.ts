@@ -7,6 +7,7 @@ import {
   resolvePoiTransitUrl,
   scZUpToThreeYUp,
   TRANSIT_TUBE_RADIUS_METERS,
+  type PoiTransitData,
 } from './poiTransit.ts';
 
 test('scZUpToThreeYUp maps SC axes (x, y, z) to Three.js (x, z, -y)', () => {
@@ -25,8 +26,55 @@ test('resolvePoiTransitUrl derives sibling transit.json URL from manifest path',
   );
 });
 
-test('new-babbage transit.json is valid and builds disposable tube & stop meshes', () => {
+test('buildPoiTransitGroup builds disposable tube & stop meshes from valid data', () => {
+  const fixture: PoiTransitData = {
+    referenceFrame: 'TestCity_LOC',
+    lines: [
+      {
+        name: 'Loop A',
+        closed: true,
+        points: [
+          [0, 10, 0],
+          [500, 12, 0],
+          [500, 14, 500],
+          [0, 11, 500],
+        ],
+      },
+      {
+        name: 'Spur B',
+        closed: false,
+        points: [
+          [0, 10, 0],
+          [-250, 10, -250],
+        ],
+      },
+    ],
+    stops: [
+      { name: 'Spaceport', position: [0, 10, 0], radius: 40 },
+      { name: 'Commons', position: [500, 14, 500] },
+    ],
+  };
+
+  assert.equal(isValidPoiTransitData(fixture), true);
+  assert.ok(TRANSIT_TUBE_RADIUS_METERS >= 18 && TRANSIT_TUBE_RADIUS_METERS <= 25);
+
+  const group = buildPoiTransitGroup(fixture);
+  assert.equal(group.children.length, fixture.lines.length + fixture.stops.length);
+
+  // Ensure all geometries/materials can be cleanly disposed
+  for (const child of group.children) {
+    const mesh = child as { geometry: { dispose: () => void }; material: { dispose: () => void } };
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  }
+});
+
+test('new-babbage transit.json (when staged locally) is valid and builds disposable meshes', (t) => {
   const url = new URL('../../../public/map-assets/pois/new-babbage/transit.json', import.meta.url);
+  if (!fs.existsSync(url)) {
+    t.skip('local map-assets not present');
+    return;
+  }
   const raw = JSON.parse(fs.readFileSync(url, 'utf8'));
   assert.equal(isValidPoiTransitData(raw), true);
   assert.equal(raw.referenceFrame, 'NewBabbage_LOC');
@@ -55,7 +103,6 @@ test('new-babbage transit.json is valid and builds disposable tube & stop meshes
 
   const group = buildPoiTransitGroup(raw);
   assert.equal(group.children.length, raw.lines.length + raw.stops.length);
-  assert.ok(TRANSIT_TUBE_RADIUS_METERS >= 18 && TRANSIT_TUBE_RADIUS_METERS <= 25);
 
   // Ensure all geometries/materials can be cleanly disposed
   for (const child of group.children) {

@@ -92,7 +92,7 @@ fn main() -> eframe::Result<()> {
     let (passphrase_tx, passphrase_rx) = mpsc::unbounded_channel::<String>();
     let (egui_ctx_tx, egui_ctx_rx) = watch::channel::<Option<egui::Context>>(None);
     let (relay_token_tx, relay_token_rx) = watch::channel(config.auth_token.clone());
-    let (hotkey_tx, mut hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
+    let (hotkey_tx, hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
 
     // Minimal single-worker Tokio runtime for the two lightweight gRPC streams.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -162,7 +162,7 @@ fn main() -> eframe::Result<()> {
     // relay stream, and global hotkeys.
     #[cfg(windows)]
     let hotkey_handle = {
-        let _ = (passphrase_rx, relay_token_rx, hotkey_tx, &mut hotkey_rx);
+        let _ = (passphrase_rx, relay_token_rx, hotkey_tx, hotkey_rx);
         hotkeys::HotkeyHandle::noop()
     };
 
