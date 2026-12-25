@@ -126,6 +126,7 @@ pub fn find_conflict(captured: &str, bindings: &[(HotkeyAction, &str)], skip: us
 }
 
 /// Messages pushed from the UI into the live hotkey listener.
+#[cfg_attr(not(windows), allow(dead_code))]
 enum HotkeyMsg {
     Config(HotkeyConfig),
     Mute(bool),

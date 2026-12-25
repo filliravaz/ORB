@@ -18,21 +18,28 @@ use crate::win32_overlay::ORB_ICON_ICO;
 
 /// Custom window message used to deliver tray events to the window subclass.
 #[cfg(windows)]
+#[allow(dead_code)]
 const WM_TRAYICON: u32 = 0x8001; // WM_APP + 1
 
 #[cfg(windows)]
+#[allow(dead_code)]
 const MENU_OPEN_CLIENT: usize = 1;
 #[cfg(windows)]
+#[allow(dead_code)]
 const MENU_TOGGLE_OVERLAY: usize = 2;
 #[cfg(windows)]
+#[allow(dead_code)]
 const MENU_TOGGLE_LOCK: usize = 3;
 #[cfg(windows)]
+#[allow(dead_code)]
 const MENU_RESET_OVERLAY: usize = 4;
 #[cfg(windows)]
+#[allow(dead_code)]
 const MENU_EXIT: usize = 5;
 
 /// Lock-free flags set by the tray window proc and drained on the egui thread.
 #[derive(Default)]
+#[cfg_attr(windows, allow(dead_code))]
 pub struct TrayCommands {
     pub show_client: Arc<AtomicBool>,
     pub toggle_overlay: AtomicBool,
@@ -44,6 +51,7 @@ pub struct TrayCommands {
 /// Shared state the tray message handler needs. Heap-allocated and passed to
 /// the subclass proc as `dwRefData`.
 #[cfg(windows)]
+#[allow(dead_code)]
 struct TrayData {
     hud_state: SharedHudState,
     commands: Arc<TrayCommands>,
@@ -59,6 +67,7 @@ pub struct TrayHandle {
 
 impl TrayHandle {
     /// Explicitly remove the tray icon immediately (used right before exit).
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn remove(&self) {
         #[cfg(windows)]
         {
@@ -174,6 +183,7 @@ pub(crate) unsafe fn resolve_orb_icon() -> (windows_sys::Win32::UI::WindowsAndMe
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 unsafe fn add_notify_icon(
     hwnd: windows_sys::Win32::Foundation::HWND,
     hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
@@ -195,6 +205,7 @@ unsafe fn add_notify_icon(
 }
 
 /// Register the tray icon and subclass `hwnd` to receive tray messages.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn register(
     hwnd: isize,
     hud_state: SharedHudState,
@@ -253,6 +264,7 @@ pub fn register(
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 unsafe extern "system" fn tray_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
     msg: u32,
@@ -336,6 +348,7 @@ unsafe extern "system" fn tray_proc(
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 unsafe fn show_menu(
     hwnd: windows_sys::Win32::Foundation::HWND,
     hud_state: &SharedHudState,

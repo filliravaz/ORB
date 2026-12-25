@@ -6,8 +6,10 @@ pub const ORB_ICON_ICO: &[u8] = include_bytes!("../../assets/orb-icon.ico");
 
 /// Unique native window title used for the secondary HUD overlay viewport so
 /// Win32 style helpers can locate its HWND independently of the control center.
+#[cfg_attr(windows, allow(dead_code))]
 pub const OVERLAY_WINDOW_TITLE: &str = "ORB Tactical Overlay";
 
+#[cfg_attr(windows, allow(dead_code))]
 pub fn extract_hwnd(frame: &eframe::Frame) -> Option<isize> {
     let handle = frame.window_handle().ok()?;
     match handle.as_raw() {
@@ -51,6 +53,7 @@ pub fn find_window_by_title(_title: &str) -> Option<isize> {
 
 /// Check whether a cached Win32 HWND is still valid.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn is_window_valid(hwnd: isize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
     unsafe { IsWindow(hwnd as windows_sys::Win32::Foundation::HWND) != 0 }
@@ -83,6 +86,7 @@ pub fn show_and_focus_window(_hwnd: isize) {}
 /// Mark the tiny off-screen root host window as a tool window so it never
 /// appears in Alt-Tab or the taskbar while keeping the event loop alive.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn hide_from_alt_tab(hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
@@ -112,17 +116,20 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+#[allow(dead_code)]
 #[cfg(not(windows))]
 pub fn hide_window(_hwnd: isize) {}
 
 /// Color-key background used exclusively by the HUD overlay viewport (`#010001`).
 /// Windows punches this exact pixel value out to 100% transparent via
 /// `LWA_COLORKEY`, avoiding WGL/GL alpha-framebuffer issues across GPU drivers.
+#[cfg_attr(windows, allow(dead_code))]
 pub const OVERLAY_COLOR_KEY: egui::Color32 = egui::Color32::from_rgb(1, 0, 1);
 
 /// Apply topmost, tool-window, layered color-key + opacity, and optional
 /// click-through styles ONLY to the dedicated HUD overlay HWND.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn apply_overlay_styles(hwnd: isize, click_through: bool, opacity: f32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
@@ -162,6 +169,7 @@ pub fn apply_overlay_styles(_hwnd: isize, _click_through: bool, _opacity: f32) {
 
 /// Outer window rectangle in physical screen pixels `(left, top, right, bottom)`.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
@@ -277,6 +285,7 @@ pub fn set_window_size(hwnd: isize, w_px: i32, h_px: i32) {
     }
 }
 
+#[allow(dead_code)]
 #[cfg(not(windows))]
 pub fn set_window_size(_hwnd: isize, _w_px: i32, _h_px: i32) {}
 
