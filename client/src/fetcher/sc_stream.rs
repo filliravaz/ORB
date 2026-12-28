@@ -280,8 +280,19 @@ mod tests {
 
     #[tokio::test]
     async fn switches_from_mock_to_stream_on_target_change() {
+        use sc_telemetry_proto::v1::{VehicleFrame, VehicleState};
+
+        let frames = vec![TelemetryStreamResponse {
+            vehicle: Some(VehicleFrame {
+                state: Some(VehicleState {
+                    name: "Aegis Gladius".to_string(),
+                    ..VehicleState::default()
+                }),
+            }),
+            ..TelemetryStreamResponse::default()
+        }];
         let mock = MockServer::builder()
-            .frames(sample_frames(15))
+            .frames(frames)
             .passphrase("orb-switch-pass")
             .start()
             .await;
@@ -322,8 +333,7 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let ship = hud_state.lock().unwrap().telemetry.ship_name.clone();
-                if !ship.is_empty() && ship != "Drake Cutlass Black" {
+                if hud_state.lock().unwrap().telemetry.ship_name == "Aegis Gladius" {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
