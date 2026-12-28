@@ -31,10 +31,13 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 151] = [
+static EN: [(&str, &str); 154] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
+    ("common.help_queued", "NOT SENT YET: sent on reconnect within 5 min"),
+    ("common.help_not_sent", "NOT SENT: call again if you still need help"),
+    ("common.help_comms_off", "NOT SENT: fleet comms are off in your profile"),
     // status.*
     ("status.offline", "OFFLINE"),
     ("status.connecting", "CONNECTING"),
@@ -196,10 +199,13 @@ static EN: [(&str, &str); 151] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 151] = [
+static IT: [(&str, &str); 154] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
+    ("common.help_queued", "NON ANCORA INVIATO: parte se torna online in 5 min"),
+    ("common.help_not_sent", "NON INVIATO: richiama se ti serve ancora aiuto"),
+    ("common.help_comms_off", "NON INVIATO: comunicazioni spente nel profilo"),
     // status.*
     ("status.offline", "OFFLINE"),
     ("status.connecting", "IN CONNESSIONE"),

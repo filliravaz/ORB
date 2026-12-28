@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use eframe::egui;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
@@ -8,11 +9,14 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 
 use crate::config::ClientConfig;
+use crate::i18n::t;
 use crate::proto::orb::relay::v1::{
-    ClientPacket, ServerPacket, client_packet, relay_service_client::RelayServiceClient,
+    AlertKind, ClientPacket, FleetComms, ServerPacket, client_packet, relay_service_client::RelayServiceClient,
     server_packet,
 };
-use crate::state::{AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile, profile_diff};
+use crate::state::{
+    AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms, profile_diff,
+};
 
 /// Pause after another PC took over this account. Reconnecting at once would make the two
 /// PCs throw each other out in a loop. Saving a token ends the pause.
@@ -37,6 +41,108 @@ async fn wait_after_replaced(
     }
 }
 
+/// A call for help older than this is not sent any more. The `common.help_queued` text names it.
+const HELP_MAX_AGE_MS: u64 = 5 * 60 * 1000;
+
+/// Sends the pilot's call for help. The server sends it back to everyone, the pilot included;
+/// until then the relay loop shows a local entry if it could not send it.
+pub fn call_for_help(
+    hud_state: &SharedHudState,
+    profile: &SharedTelemetryProfile,
+    relay_tx: &mpsc::Sender<ClientPacket>,
+) {
+    let comms_off = profile.read().unwrap().is_comms_disabled();
+    let mut hud = hud_state.lock().unwrap();
+    if comms_off {
+        hud.set_local_help(Some(t("common.help_comms_off")));
+        return;
+    }
+    hud.set_local_help(None);
+    let pkt = ClientPacket {
+        timestamp_ms: now_ms(),
+        payload: Some(client_packet::Payload::Comms(FleetComms {
+            kind: AlertKind::Help as i32,
+            message: t("common.comms_help").to_string(),
+            target_alert_id: String::new(),
+            ship_name: hud.telemetry.ship_name.clone(),
+        })),
+    };
+    if relay_tx.try_send(pkt).is_err() {
+        hud.set_local_help(Some(t("common.help_not_sent")));
+    }
+}
+
+fn is_help(pkt: &ClientPacket) -> bool {
+    matches!(&pkt.payload, Some(client_packet::Payload::Comms(c)) if c.kind == AlertKind::Help as i32)
+}
+
+fn is_decision(pkt: &ClientPacket) -> bool {
+    matches!(pkt.payload, Some(client_packet::Payload::Decision(_)))
+}
+
+/// Packets that must outlive a lost connection. They were never sent, so the next
+/// connection sends them once. Everything else is dropped: it would be stale.
+struct Unsent {
+    hud_state: SharedHudState,
+    profile: SharedTelemetryProfile,
+    egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
+    decisions: Vec<ClientPacket>,
+    /// Only the latest call: repeated presses must not pile up.
+    help: Option<ClientPacket>,
+}
+
+impl Unsent {
+    fn keep(&mut self, pkt: ClientPacket) {
+        if is_decision(&pkt) {
+            self.decisions.push(pkt);
+        } else if is_help(&pkt) {
+            self.help = Some(pkt);
+            self.show_help(Some(t("common.help_queued")));
+        }
+    }
+
+    /// Runs `wait` while emptying the channel: a full one would reject a call for help.
+    async fn keep_during<T>(
+        &mut self,
+        outbound_rx: &mut mpsc::Receiver<ClientPacket>,
+        wait: impl Future<Output = T>,
+    ) -> T {
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                out = &mut wait => return out,
+                Some(pkt) = outbound_rx.recv() => self.keep(pkt),
+            }
+        }
+    }
+
+    async fn replay(&mut self, stream_tx: &mpsc::Sender<ClientPacket>) {
+        while let Some(pkt) = self.decisions.first() {
+            if stream_tx.send(pkt.clone()).await.is_err() {
+                return;
+            }
+            self.decisions.remove(0);
+        }
+        let Some(pkt) = self.help.take() else { return };
+        if self.profile.read().unwrap().is_comms_disabled() {
+            self.show_help(Some(t("common.help_comms_off")));
+        } else if now_ms().saturating_sub(pkt.timestamp_ms) > HELP_MAX_AGE_MS {
+            self.show_help(Some(t("common.help_not_sent")));
+        } else if let Err(err) = stream_tx.send(pkt).await {
+            self.help = Some(err.0);
+        } else {
+            self.show_help(None);
+        }
+    }
+
+    fn show_help(&self, message: Option<&str>) {
+        self.hud_state.lock().unwrap().set_local_help(message);
+        if let Some(ctx) = self.egui_ctx_rx.borrow().as_ref() {
+            ctx.request_repaint();
+        }
+    }
+}
+
 pub async fn run_relay_loop(
     config: ClientConfig,
     hud_state: SharedHudState,
@@ -53,10 +159,13 @@ pub async fn run_relay_loop(
     // Highest telemetry-profile revision seen so far; monotonic across
     // reconnects so a re-pushed profile is only prompted when it is newer.
     let mut last_rev: u64 = 0;
-    // Profile decisions queued while offline: they must reach the server
-    // exactly once, so they are replayed after the next successful connect
-    // instead of being drained like stale telemetry.
-    let mut stashed_decisions: Vec<ClientPacket> = Vec::new();
+    let mut unsent = Unsent {
+        hud_state: hud_state.clone(),
+        profile: profile.clone(),
+        egui_ctx_rx: egui_ctx_rx.clone(),
+        decisions: Vec::new(),
+        help: None,
+    };
 
     // ORB_TOKEN precedence: `config.auth_token` is the effective token resolved
     // at bootstrap (env ORB_TOKEN > store secret) and seeds the watch channel.
@@ -71,7 +180,8 @@ pub async fn run_relay_loop(
         let server_grpc_addr = relay_addr_rx.borrow_and_update().clone();
         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connecting);
 
-        match connect_channel(&config, &server_grpc_addr).await {
+        let connect = connect_channel(&config, &server_grpc_addr);
+        match unsent.keep_during(&mut outbound_rx, connect).await {
             Ok(channel) => {
                 let auth_token = auth_token_rx.borrow_and_update().clone();
                 let mut client = RelayServiceClient::new(channel);
@@ -84,24 +194,12 @@ pub async fn run_relay_loop(
                     req.metadata_mut().insert("authorization", val);
                 }
 
-                match client.stream_relay(req).await {
+                match unsent.keep_during(&mut outbound_rx, client.stream_relay(req)).await {
                     Ok(response) => {
                         backoff = Duration::from_secs(1);
                         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
 
-                        // Replay decisions stashed while offline: they were
-                        // never sent, so this is their first and only attempt.
-                        let mut replayed = 0;
-                        while replayed < stashed_decisions.len() {
-                            if stream_tx.send(stashed_decisions[replayed].clone())
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                            replayed += 1;
-                        }
-                        stashed_decisions.drain(..replayed);
+                        unsent.replay(&stream_tx).await;
 
                         let mut inbound = response.into_inner();
 
@@ -109,11 +207,22 @@ pub async fn run_relay_loop(
                             tokio::select! {
                                 maybe_pkt = outbound_rx.recv() => {
                                     match maybe_pkt {
-                                        Some(pkt) => {
-                                            if stream_tx.send(pkt).await.is_err() {
+                                        Some(pkt) => match stream_tx.try_send(pkt) {
+                                            Ok(()) => {}
+                                            // The server stopped reading: telemetry can be
+                                            // dropped, the rest needs a new connection.
+                                            Err(TrySendError::Full(pkt))
+                                                if !is_help(&pkt) && !is_decision(&pkt) => {}
+                                            Err(err) => {
+                                                unsent.keep(err.into_inner());
+                                                set_status(
+                                                    &hud_state,
+                                                    &egui_ctx_rx,
+                                                    LinkStatus::Disconnected,
+                                                );
                                                 break;
                                             }
-                                        }
+                                        },
                                         None => return, // App shutting down
                                     }
                                 }
@@ -130,6 +239,11 @@ pub async fn run_relay_loop(
                                         }
                                         Ok(None) => {
                                             tracing::warn!("Relay stream closed by server");
+                                            set_status(
+                                                &hud_state,
+                                                &egui_ctx_rx,
+                                                LinkStatus::Disconnected,
+                                            );
                                             break;
                                         }
                                         Err(err) => {
@@ -179,36 +293,31 @@ pub async fn run_relay_loop(
         if reconnect_now {
             backoff = Duration::from_secs(1);
         } else if replaced {
-            wait_after_replaced(&hud_state, &mut auth_token_rx, REPLACED_PAUSE).await;
+            let pause = wait_after_replaced(&hud_state, &mut auth_token_rx, REPLACED_PAUSE);
+            unsent.keep_during(&mut outbound_rx, pause).await;
         } else {
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {
-                    backoff = (backoff * 2).min(max_backoff);
-                }
-                res = auth_token_rx.changed(), if token_rx_open => {
-                    if res.is_ok() {
-                        backoff = Duration::from_secs(1);
-                    } else {
-                        token_rx_open = false;
+            let wait = async {
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {
+                        backoff = (backoff * 2).min(max_backoff);
+                    }
+                    res = auth_token_rx.changed(), if token_rx_open => {
+                        if res.is_ok() {
+                            backoff = Duration::from_secs(1);
+                        } else {
+                            token_rx_open = false;
+                        }
+                    }
+                    res = relay_addr_rx.changed(), if addr_rx_open => {
+                        if res.is_ok() {
+                            backoff = Duration::from_secs(1);
+                        } else {
+                            addr_rx_open = false;
+                        }
                     }
                 }
-                res = relay_addr_rx.changed(), if addr_rx_open => {
-                    if res.is_ok() {
-                        backoff = Duration::from_secs(1);
-                    } else {
-                        addr_rx_open = false;
-                    }
-                }
-            }
-        }
-
-        // Drain stale telemetry while offline so we don't burst old frames on
-        // reconnect — but keep any profile decisions: they must reach the
-        // server exactly once, so they are replayed after the next connect.
-        while let Ok(pkt) = outbound_rx.try_recv() {
-            if matches!(pkt.payload, Some(client_packet::Payload::Decision(_))) {
-                stashed_decisions.push(pkt);
-            }
+            };
+            unsent.keep_during(&mut outbound_rx, wait).await;
         }
     }
 }
@@ -443,6 +552,93 @@ mod tests {
         drop(addr_tx);
         drop(outbound_tx);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn help_called_offline_is_kept_while_telemetry_floods_the_channel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let profile = Arc::new(RwLock::new(TelemetryProfile::client_default()));
+        let (outbound_tx, outbound_rx) = mpsc::channel::<ClientPacket>(4);
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let (_token_tx, token_rx) = watch::channel(String::new());
+        let config = ClientConfig {
+            server_grpc_addr: format!("http://{addr}"),
+            ..ClientConfig::default()
+        };
+        let (_addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
+        let handle = tokio::spawn(run_relay_loop(
+            config,
+            Arc::clone(&hud),
+            Arc::clone(&profile),
+            outbound_rx,
+            ctx_rx,
+            token_rx,
+            addr_rx,
+        ));
+
+        // 40 packets in 0.8 s: more than the channel holds during the first backoff.
+        for _ in 0..40 {
+            let _ = outbound_tx.try_send(ClientPacket::default());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        call_for_help(&hud, &profile, &outbound_tx);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(outbound_tx.capacity(), 4, "the loop must take the call at once");
+        assert_eq!(hud.lock().unwrap().alerts.len(), 1, "the pilot must see it is not sent");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn unsent_help_goes_out_once_after_reconnect() {
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let profile: SharedTelemetryProfile =
+            Arc::new(RwLock::new(TelemetryProfile::client_default()));
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let mut unsent = Unsent {
+            hud_state: Arc::clone(&hud),
+            profile: Arc::clone(&profile),
+            egui_ctx_rx: ctx_rx,
+            decisions: Vec::new(),
+            help: None,
+        };
+        let (tx, mut rx) = mpsc::channel::<ClientPacket>(8);
+        let mut help = || {
+            call_for_help(&hud, &profile, &tx);
+            rx.try_recv().unwrap()
+        };
+        let (stream_tx, mut stream_rx) = mpsc::channel::<ClientPacket>(8);
+
+        // Two presses: one entry on screen, one call sent, and the entry goes away.
+        unsent.keep(help());
+        let last = help();
+        unsent.keep(last.clone());
+        unsent.keep(ClientPacket::default());
+        assert_eq!(hud.lock().unwrap().alerts.len(), 1);
+        assert_eq!(hud.lock().unwrap().latest_unacked_alert_id("Vega"), None);
+        unsent.replay(&stream_tx).await;
+        assert_eq!(stream_rx.try_recv().unwrap(), last);
+        assert!(stream_rx.try_recv().is_err());
+        assert!(hud.lock().unwrap().alerts.is_empty());
+
+        // Too old: not sent, and the pilot can still see that.
+        let mut old = help();
+        old.timestamp_ms -= HELP_MAX_AGE_MS + 1000;
+        unsent.keep(old);
+        unsent.replay(&stream_tx).await;
+        assert!(stream_rx.try_recv().is_err());
+        assert_eq!(hud.lock().unwrap().alerts.len(), 1);
+
+        // Comms switched off while it waited: never sent.
+        unsent.keep(help());
+        profile.write().unwrap().disabled_categories =
+            vec![crate::proto::orb::relay::v1::TelemetryCategory::Comms as i32];
+        unsent.replay(&stream_tx).await;
+        assert!(stream_rx.try_recv().is_err());
+        assert!(unsent.help.is_none());
     }
 
     // ---------------------------------------------------------------------

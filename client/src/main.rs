@@ -27,7 +27,7 @@ use crate::hotkeys::HotkeyAction;
 use crate::proto::orb::relay::v1::{
     AlertKind, ClientPacket, FleetComms, TelemetryProfile, client_packet,
 };
-use crate::state::{AlertItem, HudState, LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms};
+use crate::state::{HudState, SharedHudState, SharedTelemetryProfile, now_ms};
 use crate::store::Store;
 use crate::throttler::TelemetryThrottler;
 use crate::tray::TrayCommands;
@@ -47,6 +47,12 @@ fn main() -> eframe::Result<()> {
             )
             .init();
         tracing::info!("ORB debug console enabled (--debug)");
+    }
+
+    // The `--settings` window is a child of the running instance, so it always starts.
+    #[cfg(windows)]
+    if !settings_only && !win32_hud::claim_single_instance() {
+        return Ok(());
     }
 
     // S2: the SQLite store is the source of truth; the TOML is migrated once.
@@ -305,36 +311,7 @@ fn spawn_hotkey_handler(
                     open_settings_flag.store(true, Ordering::Relaxed);
                 }
                 HotkeyAction::CallForHelp => {
-                    let (callsign, comms_disabled) = {
-                        let p = profile.read().unwrap();
-                        (p.callsign.clone(), p.is_comms_disabled())
-                    };
-                    let ship = {
-                        let mut guard = hud_state.lock().unwrap();
-                        // Online, the server sends the alert back to everyone, us included.
-                        if comms_disabled || guard.relay_status != LinkStatus::Connected {
-                            guard.push_alert(AlertItem {
-                                alert_id: format!("local-{ts}"),
-                                sender: callsign,
-                                kind: AlertKind::Help,
-                                message: i18n::t("common.comms_help").to_string(),
-                                acked_by: Vec::new(),
-                                received_at: std::time::Instant::now(),
-                            });
-                        }
-                        guard.telemetry.ship_name.clone()
-                    };
-                    if !comms_disabled {
-                        let _ = relay_tx.try_send(ClientPacket {
-                            timestamp_ms: ts,
-                            payload: Some(client_packet::Payload::Comms(FleetComms {
-                                kind: AlertKind::Help as i32,
-                                message: i18n::t("common.comms_help").to_string(),
-                                target_alert_id: String::new(),
-                                ship_name: ship,
-                            })),
-                        });
-                    }
+                    relay_client::call_for_help(&hud_state, &profile, &relay_tx);
                 }
                 HotkeyAction::AckAlert => {
                     let callsign = profile.read().unwrap().callsign.clone();
