@@ -176,9 +176,29 @@ public sealed class AccessControlTests : IDisposable
             dataControllerName = "Org",
             dataControllerContact = "ops@example.com",
             deletionRequestUrl = "https://example.com/delete",
-            retentionSummary = "30 days"
+            retentionSummary = "30 days",
+            dataLocation = "EU",
+            supervisoryAuthority = "EDPB"
         });
         Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            var saved = await db.LegalSettings.SingleAsync();
+            Assert.Equal("Org", saved.DataControllerName);
+            Assert.Equal("ops@example.com", saved.DataControllerContact);
+            Assert.Equal("https://example.com/delete", saved.DeletionRequestUrl);
+            Assert.Equal("30 days", saved.RetentionSummary);
+            Assert.Equal("EU", saved.DataLocation);
+            Assert.Equal("EDPB", saved.SupervisoryAuthority);
+        }
+
+        var fetched = await NewClient().GetFromJsonAsync<LegalInfoDto>("/api/legal");
+        Assert.NotNull(fetched);
+        Assert.Equal("Org", fetched.DataControllerName);
+        Assert.Equal("EU", fetched.DataLocation);
+        Assert.Equal("EDPB", fetched.SupervisoryAuthority);
     }
 
     [Fact]

@@ -92,3 +92,15 @@ public sealed class RecordingSession
     public string StorageRelativePath { get; set; } = string.Empty;
     public string? ErrorMessage { get; set; }
 }
+
+public sealed class LegalSettings
+{
+    public int Id { get; set; } = 1;
+    public string DataControllerName { get; set; } = string.Empty;
+    public string DataControllerContact { get; set; } = string.Empty;
+    public string DataLocation { get; set; } = string.Empty;
+    public string SupervisoryAuthority { get; set; } = string.Empty;
+    public string DeletionRequestUrl { get; set; } = string.Empty;
+    public string RetentionSummary { get; set; } = string.Empty;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
