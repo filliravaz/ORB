@@ -39,7 +39,8 @@ services:
       Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-true}"
       Server__TlsCertificatePath: "${Server__TlsCertificatePath:-}"
       Server__TlsCertificatePassword: "${Server__TlsCertificatePassword:-}"
-      # Docker's default network range, so the web container's X-Forwarded-For is believed.
+      # Default covers Docker bridge networks so the web container's X-Forwarded-For/Proto are accepted.
+      # On shared/multi-tenant hosts, narrow this to the exact IP or subnet of your reverse proxy.
       Server__TrustedProxies: "${Server__TrustedProxies:-172.16.0.0/12}"
       # The address in the browser's address bar; live updates are refused from any other.
       Server__AllowedOrigins__0: "${Server__AllowedOrigins__0:-${Auth__FrontendBaseUrl:-http://localhost}}"

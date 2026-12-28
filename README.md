@@ -6,6 +6,8 @@
 
 A lightweight, self-hosted Star Citizen telemetry system split into a Rust desktop client, a .NET 10 relay server, and a web-based Fleetview dashboard.
 
+**[Download the latest desktop client (Windows & Linux)](https://github.com/filliravaz/ORB/releases)** — grab the `orb-client-*-windows-x64.zip` or `orb-client-*-linux-x64.tar.gz` archive from the newest release.
+
 > **Pre-release status:** Core telemetry relay, auth, desktop overlay/client, and the **Flat fleet view** are functional. The **3D Map / Starmap view** and **Detailed POI view** (along with the `sc-map-builder` asset pipeline) are currently a **work in progress**, pending full 3D position data to be available in the Star Citizen Telemetry.
 
 ---

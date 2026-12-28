@@ -157,4 +157,47 @@ public sealed class AccessControlTests : IDisposable
         var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
         Assert.Contains("GuildId", ex.ToString());
     }
+
+    [Fact]
+    public async Task LegalDeletionRequestUrl_RejectsUnsafeSchemes()
+    {
+        var (admin, _, _) = await LoginAsync("Boss", admin: true);
+        var jsResp = await admin.PutAsJsonAsync("/api/legal", new
+        {
+            dataControllerName = "Org",
+            dataControllerContact = "ops@example.com",
+            deletionRequestUrl = "javascript:alert(1)",
+            retentionSummary = "30 days"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, jsResp.StatusCode);
+
+        var okResp = await admin.PutAsJsonAsync("/api/legal", new
+        {
+            dataControllerName = "Org",
+            dataControllerContact = "ops@example.com",
+            deletionRequestUrl = "https://example.com/delete",
+            retentionSummary = "30 days"
+        });
+        Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task UnverifiedAdmin_IsRejectedFromWebSockets()
+    {
+        var (admin, adminId, _) = await LoginAsync("UnverifiedBoss", admin: true);
+        var ticket = (await (await admin.PostAsync("/api/ws-ticket", null)).Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            (await db.Users.FirstAsync(u => u.Id == adminId)).IsVerified = false;
+            await db.SaveChangesAsync();
+        }
+
+        using var ws = await _factory.Server.CreateWebSocketClient()
+            .ConnectAsync(new Uri($"ws://localhost/ws/fleet?ticket={ticket}"), CancellationToken.None);
+        var first = await ws.ReceiveAsync(new byte[64 * 1024], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WebSocketMessageType.Close, first.MessageType);
+    }
 }

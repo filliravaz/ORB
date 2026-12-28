@@ -95,6 +95,8 @@ mod imp {
         hotkeys: HotkeyHandle,
         relay_tx: mpsc::Sender<ClientPacket>,
         relay_token_tx: watch::Sender<String>,
+        relay_addr_tx: watch::Sender<String>,
+        sc_target_tx: watch::Sender<(String, bool)>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         overlay: OverlayGroup,
         hwnd: HWND,
@@ -172,10 +174,18 @@ mod imp {
             } else {
                 i18n::Locale::En
             });
-            // shortcut: gRPC loops hold startup clones of addresses/mock_sc; restart to apply those.
-            st.config.server_grpc_addr = general.server_grpc_addr;
-            st.config.sc_grpc_addr = general.sc_grpc_addr;
-            st.config.mock_sc = general.mock_sc;
+            if general.server_grpc_addr != st.config.server_grpc_addr {
+                st.config.server_grpc_addr = general.server_grpc_addr.clone();
+                let _ = st.relay_addr_tx.send(general.server_grpc_addr);
+            }
+            if general.sc_grpc_addr != st.config.sc_grpc_addr || general.mock_sc != st.config.mock_sc
+            {
+                st.config.sc_grpc_addr = general.sc_grpc_addr.clone();
+                st.config.mock_sc = general.mock_sc;
+                let _ = st
+                    .sc_target_tx
+                    .send((general.sc_grpc_addr, general.mock_sc));
+            }
         }
         if let Ok(hk) = settings::get_hotkeys(&g) {
             let new_hk = crate::config::HotkeyConfig::from_group(&hk);
@@ -1215,6 +1225,8 @@ mod imp {
         hotkeys: HotkeyHandle,
         relay_tx: mpsc::Sender<ClientPacket>,
         relay_token_tx: watch::Sender<String>,
+        relay_addr_tx: watch::Sender<String>,
+        sc_target_tx: watch::Sender<(String, bool)>,
         passphrase_tx: mpsc::UnboundedSender<String>,
         open_settings_flag: Arc<AtomicBool>,
         open_settings_on_start: bool,
@@ -1296,6 +1308,8 @@ mod imp {
                 hotkeys,
                 relay_tx,
                 relay_token_tx,
+                relay_addr_tx,
+                sc_target_tx,
                 passphrase_tx,
                 overlay,
                 hwnd,

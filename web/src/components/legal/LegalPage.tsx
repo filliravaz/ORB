@@ -132,13 +132,31 @@ function Section({
   );
 }
 
+function safeExternalUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'mailto:'
+    ) {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function ControllerCard({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
+  const safeDeletionUrl = safeExternalUrl(legalInfo?.deletionRequestUrl);
   const hasAny = Boolean(
     legalInfo?.dataControllerName ||
       legalInfo?.dataControllerContact ||
       legalInfo?.dataLocation ||
       legalInfo?.supervisoryAuthority ||
-      legalInfo?.deletionRequestUrl,
+      safeDeletionUrl,
   );
 
   if (!hasAny) {
@@ -185,10 +203,10 @@ function ControllerCard({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
           </span>
         </div>
       )}
-      {legalInfo?.deletionRequestUrl && (
+      {safeDeletionUrl && (
         <div className="pt-2 border-t border-white/[0.07]">
           <a
-            href={legalInfo.deletionRequestUrl}
+            href={safeDeletionUrl}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 font-medium"

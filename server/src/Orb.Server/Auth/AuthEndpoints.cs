@@ -126,7 +126,7 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "Invalid or expired OAuth state." });
             }
             cache.Remove($"oauth_state:{state}");
-            httpContext.Response.Cookies.Delete(OAuthStateCookie);
+            httpContext.Response.Cookies.Delete(OAuthStateCookie, OAuthStateCookieOptions(httpContext));
 
             var result = await provider.ExchangeAndVerifyAsync(code, ct);
             if (!result.IsAllowed)
@@ -402,9 +402,12 @@ public static class AuthEndpoints
             }
 
             if (!string.IsNullOrWhiteSpace(req.DeletionRequestUrl)
-                && !Uri.TryCreate(req.DeletionRequestUrl.Trim(), UriKind.Absolute, out var uri))
+                && (!Uri.TryCreate(req.DeletionRequestUrl.Trim(), UriKind.Absolute, out var uri)
+                    || (uri.Scheme != Uri.UriSchemeHttps
+                        && uri.Scheme != Uri.UriSchemeHttp
+                        && uri.Scheme != Uri.UriSchemeMailto)))
             {
-                return Results.BadRequest(new { error = "Deletion request URL must be a valid absolute URL (e.g. https://... or mailto:...)." });
+                return Results.BadRequest(new { error = "Deletion request URL must be a valid https://, http://, or mailto: URL." });
             }
 
             return Results.Ok(legal.Update(req));
@@ -616,7 +619,20 @@ public static class AuthEndpoints
         broadcaster.CloseUserWebSockets(user.Id);
     }
 
-    internal static bool CanWatchFleet(User user) => user.Role == UserRole.Admin || user.CanViewTelemetry;
+    internal static bool CanWatchFleet(User user) =>
+        user.IsVerified && (user.Role == UserRole.Admin || user.CanViewTelemetry);
+
+    private static CookieOptions OAuthStateCookieOptions(HttpContext httpContext, TimeSpan? maxAge = null)
+    {
+        var isDevelopment = httpContext.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment();
+        return new CookieOptions
+        {
+            HttpOnly = true,
+            SameSite = SameSiteMode.Lax,
+            Secure = !isDevelopment || httpContext.Request.IsHttps,
+            MaxAge = maxAge
+        };
+    }
 
     private static IResult StartLogin(
         HttpContext httpContext,
@@ -627,14 +643,7 @@ public static class AuthEndpoints
         var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var lifetime = TimeSpan.FromMinutes(10);
         cache.Set($"oauth_state:{state}", providerId, lifetime);
-        var isDevelopment = httpContext.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment();
-        httpContext.Response.Cookies.Append(OAuthStateCookie, state, new CookieOptions
-        {
-            HttpOnly = true,
-            SameSite = SameSiteMode.Lax,
-            Secure = !isDevelopment || httpContext.Request.IsHttps,
-            MaxAge = lifetime
-        });
+        httpContext.Response.Cookies.Append(OAuthStateCookie, state, OAuthStateCookieOptions(httpContext, lifetime));
         return Results.Redirect(provider.BuildAuthorizationUrl(state));
     }
 

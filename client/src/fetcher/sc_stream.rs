@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use eframe::egui;
 use sc_telemetry_client::{ConnectionStatus, PASSPHRASE_HINT, Passphrase, stream};
 use sc_telemetry_proto::v1::TelemetryStreamResponse;
@@ -30,9 +32,8 @@ impl TelemetrySource for ScStreamSource {
 }
 
 pub async fn run_sc_telemetry_loop(
-    sc_addr: String,
+    mut sc_target_rx: watch::Receiver<(String, bool)>,
     initial_passphrase: Option<String>,
-    mock_sc: bool,
     hud_state: SharedHudState,
     mut throttler: TelemetryThrottler,
     mut egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
@@ -42,11 +43,6 @@ pub async fn run_sc_telemetry_loop(
     if let Some(ctx) = egui_ctx_rx.borrow().clone() {
         throttler.set_egui_ctx(ctx);
         egui_ctx_bound = true;
-    }
-
-    if mock_sc {
-        crate::fetcher::mock::run_mock_telemetry(hud_state, throttler, egui_ctx_rx).await;
-        return;
     }
 
     let mut current_passphrase = match initial_passphrase.as_deref() {
@@ -61,12 +57,25 @@ pub async fn run_sc_telemetry_loop(
     };
 
     let mut after_rejection = false;
+    let mut sc_target_open = true;
 
     loop {
+        let (sc_addr, mock_sc) = sc_target_rx.borrow_and_update().clone();
+        if mock_sc {
+            crate::fetcher::mock::run_mock_telemetry(
+                Arc::clone(&hud_state),
+                &mut throttler,
+                &egui_ctx_rx,
+                &mut sc_target_rx,
+            )
+            .await;
+            continue;
+        }
+
         let (senders, mut receivers) = stream::channels();
         let task = stream::spawn(
             stream::Dial {
-                addr: sc_addr.clone(),
+                addr: sc_addr,
                 passphrase: current_passphrase.clone(),
                 after_rejection,
                 fast_until: None,
@@ -127,6 +136,13 @@ pub async fn run_sc_telemetry_loop(
                     };
                     throttler.ingest(frame).await;
                 }
+                res = sc_target_rx.changed(), if sc_target_open => {
+                    if res.is_ok() {
+                        task.abort();
+                        break;
+                    }
+                    sc_target_open = false;
+                }
                 maybe_raw = passphrase_rx.recv() => {
                     let Some(raw) = maybe_raw else {
                         task.abort();
@@ -178,10 +194,10 @@ mod tests {
             relay_tx,
         );
 
+        let (_sc_tx, sc_rx) = watch::channel((mock.addr().to_string(), false));
         let handle = tokio::spawn(run_sc_telemetry_loop(
-            mock.addr().to_string(),
+            sc_rx,
             Some("orb-test-passphrase".to_string()),
-            false,
             Arc::clone(&hud_state),
             throttler,
             ctx_rx,
@@ -222,10 +238,10 @@ mod tests {
             relay_tx,
         );
 
+        let (_sc_tx, sc_rx) = watch::channel((mock.addr().to_string(), false));
         let handle = tokio::spawn(run_sc_telemetry_loop(
-            mock.addr().to_string(),
+            sc_rx,
             Some("wrong-secret".to_string()),
-            false,
             Arc::clone(&hud_state),
             throttler,
             ctx_rx,
@@ -257,6 +273,78 @@ mod tests {
             Some(client_packet::Payload::Position(_) | client_packet::Payload::Status(_))
         ));
         assert_eq!(hud_state.lock().unwrap().sc_status, LinkStatus::Connected);
+
+        drop(pass_tx);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn switches_from_mock_to_stream_on_target_change() {
+        use sc_telemetry_proto::v1::{VehicleFrame, VehicleState};
+
+        let frames = vec![TelemetryStreamResponse {
+            vehicle: Some(VehicleFrame {
+                state: Some(VehicleState {
+                    name: "Aegis Gladius".to_string(),
+                    ..VehicleState::default()
+                }),
+            }),
+            ..TelemetryStreamResponse::default()
+        }];
+        let mock = MockServer::builder()
+            .frames(frames)
+            .passphrase("orb-switch-pass")
+            .start()
+            .await;
+
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (relay_tx, mut relay_rx) = mpsc::channel::<ClientPacket>(32);
+        let (_ctx_tx, ctx_rx) = watch::channel(None);
+        let (pass_tx, pass_rx) = mpsc::unbounded_channel();
+
+        let throttler = TelemetryThrottler::new(
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
+            Arc::clone(&hud_state),
+            relay_tx,
+        );
+
+        let (sc_tx, sc_rx) = watch::channel((String::new(), true));
+        let handle = tokio::spawn(run_sc_telemetry_loop(
+            sc_rx,
+            Some("orb-switch-pass".to_string()),
+            Arc::clone(&hud_state),
+            throttler,
+            ctx_rx,
+            pass_rx,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if hud_state.lock().unwrap().telemetry.ship_name == "Drake Cutlass Black" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for mock telemetry");
+
+        sc_tx.send((mock.addr().to_string(), false)).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if hud_state.lock().unwrap().telemetry.ship_name == "Aegis Gladius" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for real stream after switching off mock");
+
+        // Drain channel check and make sure dropping sc_tx does not panic or stop streaming.
+        drop(sc_tx);
+        let _ = relay_rx.try_recv();
 
         drop(pass_tx);
         handle.abort();

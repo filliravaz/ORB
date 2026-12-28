@@ -48,6 +48,21 @@ function externalUris(bytes) {
     .filter((uri) => uri && !uri.startsWith('data:'));
 }
 
+/** Resolves an external glTF URI strictly inside the input file's directory. */
+export function resolveExternalUri(inputPath, uri) {
+  const decoded = decodeURIComponent(uri);
+  if (decoded.includes('\0')) {
+    throw new Error(`Invalid external URI in ${inputPath}: contains null byte`);
+  }
+  const baseDir = path.resolve(path.dirname(inputPath));
+  const resolved = path.resolve(baseDir, decoded);
+  const rel = path.relative(baseDir, resolved);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`External URI escapes input directory in ${inputPath}: ${uri}`);
+  }
+  return resolved;
+}
+
 /** Content key of one input under the options that change its output. */
 export async function cacheKey(inputPath, options) {
   const bytes = await fs.readFile(inputPath);
@@ -58,7 +73,7 @@ export async function cacheKey(inputPath, options) {
   add(JSON.stringify(options));
   add(bytes);
   for (const uri of externalUris(bytes)) {
-    add(await fs.readFile(path.resolve(path.dirname(inputPath), decodeURIComponent(uri))));
+    add(await fs.readFile(resolveExternalUri(inputPath, uri)));
   }
   return hash.digest('hex');
 }
