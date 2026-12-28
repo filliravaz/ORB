@@ -175,6 +175,15 @@ export interface AdminUserDto extends UserDto {
   activeTokenCount: number;
 }
 
+export interface PilotProfileDto {
+  userId: string;
+  revision: number;
+  positionHz: number;
+  statusHz: number;
+  disabledFields: string[];
+  disabledCategories: string[];
+}
+
 export interface RelayTokenDto {
   id: string;
   label: string;

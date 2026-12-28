@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { getLegalInfo, updateLegalInfo, type LegalInfoDto } from '../../api/legal';
 import {
+  deleteUser,
   listUsers,
   revokeUserAccess,
   setUserTelemetryAccess,
@@ -23,6 +24,7 @@ import {
 } from '../../api/users';
 import { useAuthStore } from '../../store/authStore';
 import type { AdminUserDto } from '../../types/telemetry';
+import { PilotProfileForm } from './PilotProfileForm';
 
 type AccessFilter = 'all' | 'allowed' | 'tokens_only' | 'admins';
 
@@ -47,6 +49,7 @@ export function UsersPage() {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingCallsign, setEditingCallsign] = useState('');
+  const [profileId, setProfileId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [accessFilter, setAccessFilter] = useState<AccessFilter>('all');
 
@@ -175,6 +178,28 @@ export function UsersPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to revoke access',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleDeleteUser = async (user: AdminUserDto) => {
+    if (
+      !window.confirm(
+        `Permanently delete the account of ${user.callsign}? This removes the account, its client tokens and its telemetry profile, and cannot be undone. Existing recordings are not changed. To keep them out, also remove their role at the sign-in provider, or signing in again creates a new account.`,
+      )
+    ) {
+      return;
+    }
+    setUpdatingId(user.id);
+    setError(null);
+    try {
+      await deleteUser(user.id);
+      setUsers((prev) => prev.filter((u) => u.id !== user.id));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to delete account',
       );
     } finally {
       setUpdatingId(null);
@@ -416,174 +441,211 @@ export function UsersPage() {
                     const isSelf = currentUser?.id === u.id;
 
                     return (
-                      <tr
-                        key={u.id}
-                        className="hover:bg-white/[0.025] transition-colors"
-                      >
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-3">
-                            {u.avatarUrl ? (
-                              <img
-                                src={u.avatarUrl}
-                                alt={u.callsign}
-                                className="w-8 h-8 rounded-full border border-white/[0.12] object-cover"
-                              />
-                            ) : (
-                              <div className="w-8 h-8 rounded-full bg-[#171a22] border border-white/[0.12] flex items-center justify-center text-xs font-semibold text-[#f1f5f9]">
-                                {u.callsign.slice(0, 1).toUpperCase()}
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              {editingId === u.id ? (
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="text"
-                                    value={editingCallsign}
-                                    onChange={(e) =>
-                                      setEditingCallsign(e.target.value)
-                                    }
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        void saveEditCallsign(u);
-                                      } else if (e.key === 'Escape') {
-                                        cancelEditCallsign();
-                                      }
-                                    }}
-                                    maxLength={64}
-                                    autoFocus
-                                    disabled={busy}
-                                    aria-label={`Edit username for ${u.callsign}`}
-                                    className="w-40 rounded-md bg-[#0e1015] border border-sky-400/50 px-2 py-0.5 text-xs text-[#f1f5f9] focus:outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => void saveEditCallsign(u)}
-                                    title="Save username"
-                                    aria-label="Save username"
-                                    className="p-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
-                                  >
-                                    <Check className="w-3 h-3" strokeWidth={2} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={cancelEditCallsign}
-                                    title="Cancel"
-                                    aria-label="Cancel edit"
-                                    className="p-1 rounded bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.1] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer disabled:opacity-50"
-                                  >
-                                    <X className="w-3 h-3" strokeWidth={2} />
-                                  </button>
-                                </div>
+                      <Fragment key={u.id}>
+                        <tr className="hover:bg-white/[0.025] transition-colors">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              {u.avatarUrl ? (
+                                <img
+                                  src={u.avatarUrl}
+                                  alt={u.callsign}
+                                  className="w-8 h-8 rounded-full border border-white/[0.12] object-cover"
+                                />
                               ) : (
-                                <div className="flex items-center gap-1.5 font-medium text-[#f1f5f9] truncate">
-                                  <span className="truncate">{u.callsign}</span>
-                                  {isSelf && (
-                                    <span className="text-[11px] text-[#64748b] font-normal">
-                                      (you)
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => startEditCallsign(u)}
-                                    title="Edit username"
-                                    aria-label={`Edit username for ${u.callsign}`}
-                                    className="p-1 rounded text-[#64748b] hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
-                                  >
-                                    <Pencil className="w-3 h-3" strokeWidth={1.75} />
-                                  </button>
+                                <div className="w-8 h-8 rounded-full bg-[#171a22] border border-white/[0.12] flex items-center justify-center text-xs font-semibold text-[#f1f5f9]">
+                                  {u.callsign.slice(0, 1).toUpperCase()}
                                 </div>
                               )}
-                              <div className="text-[11px] mono-telemetry text-[#64748b]">
-                                Joined {formatTimestamp(u.createdAt)}
+                              <div className="min-w-0">
+                                {editingId === u.id ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editingCallsign}
+                                      onChange={(e) =>
+                                        setEditingCallsign(e.target.value)
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void saveEditCallsign(u);
+                                        } else if (e.key === 'Escape') {
+                                          cancelEditCallsign();
+                                        }
+                                      }}
+                                      maxLength={64}
+                                      autoFocus
+                                      disabled={busy}
+                                      aria-label={`Edit username for ${u.callsign}`}
+                                      className="w-40 rounded-md bg-[#0e1015] border border-sky-400/50 px-2 py-0.5 text-xs text-[#f1f5f9] focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void saveEditCallsign(u)}
+                                      title="Save username"
+                                      aria-label="Save username"
+                                      className="p-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Check className="w-3 h-3" strokeWidth={2} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={cancelEditCallsign}
+                                      title="Cancel"
+                                      aria-label="Cancel edit"
+                                      className="p-1 rounded bg-[#171a22] hover:bg-white/[0.08] border border-white/[0.1] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <X className="w-3 h-3" strokeWidth={2} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 font-medium text-[#f1f5f9] truncate">
+                                    <span className="truncate">{u.callsign}</span>
+                                    {isSelf && (
+                                      <span className="text-[11px] text-[#64748b] font-normal">
+                                        (you)
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => startEditCallsign(u)}
+                                      title="Edit username"
+                                      aria-label={`Edit username for ${u.callsign}`}
+                                      className="p-1 rounded text-[#64748b] hover:text-sky-300 hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Pencil className="w-3 h-3" strokeWidth={1.75} />
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="text-[11px] mono-telemetry text-[#64748b]">
+                                  Joined {formatTimestamp(u.createdAt)}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </td>
+                          </td>
 
-                        <td className="px-4 py-3">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${
-                              isAdmin
-                                ? 'bg-sky-500/12 text-sky-300 border-sky-400/25'
-                                : 'bg-[#171a22] text-[#94a3b8] border-white/[0.08]'
-                            }`}
-                          >
-                            <ShieldCheck
-                              className="w-3 h-3"
-                              strokeWidth={1.75}
-                            />
-                            {u.role}
-                          </span>
-                        </td>
-
-                        <td className="px-4 py-3 mono-telemetry text-[#f1f5f9]">
-                          <span className="inline-flex items-center gap-1.5">
-                            <KeyRound
-                              className="w-3.5 h-3.5 text-[#64748b]"
-                              strokeWidth={1.6}
-                            />
-                            {u.activeTokenCount}
-                          </span>
-                        </td>
-
-                        <td className="px-4 py-3 mono-telemetry text-[#94a3b8]">
-                          {formatTimestamp(u.lastLoginAt)}
-                        </td>
-
-                        <td className="px-4 py-3">
-                          {hasAccess ? (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 text-[11px] font-medium">
-                              <Eye className="w-3 h-3" strokeWidth={1.75} />
-                              {isAdmin ? 'Admin' : 'Allowed'}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#0e1015] text-[#64748b] border border-white/[0.08] text-[11px] font-medium">
-                              <EyeOff className="w-3 h-3" strokeWidth={1.6} />
-                              Tokens only
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3 text-right">
-                          {isAdmin ? (
-                            <span className="text-[11px] text-[#64748b]">
-                              Always enabled
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleToggleAccess(u)}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
-                                u.canViewTelemetry
-                                  ? 'bg-[#0e1015] hover:bg-red-500/12 border-white/[0.08] hover:border-red-500/30 text-[#94a3b8] hover:text-red-300'
-                                  : 'bg-[#171a22] hover:bg-emerald-500/15 border-white/[0.12] hover:border-emerald-500/30 text-[#f1f5f9] hover:text-emerald-300'
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium ${
+                                isAdmin
+                                  ? 'bg-sky-500/12 text-sky-300 border-sky-400/25'
+                                  : 'bg-[#171a22] text-[#94a3b8] border-white/[0.08]'
                               }`}
                             >
-                              {busy
-                                ? 'Saving…'
-                                : u.canViewTelemetry
-                                  ? 'Revoke view'
-                                  : 'Allow view'}
-                            </button>
-                          )}
-                          {!isSelf && (
+                              <ShieldCheck
+                                className="w-3 h-3"
+                                strokeWidth={1.75}
+                              />
+                              {u.role}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3 mono-telemetry text-[#f1f5f9]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <KeyRound
+                                className="w-3.5 h-3.5 text-[#64748b]"
+                                strokeWidth={1.6}
+                              />
+                              {u.activeTokenCount}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3 mono-telemetry text-[#94a3b8]">
+                            {formatTimestamp(u.lastLoginAt)}
+                          </td>
+
+                          <td className="px-4 py-3">
+                            {hasAccess ? (
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-300 border border-emerald-500/25 text-[11px] font-medium">
+                                <Eye className="w-3 h-3" strokeWidth={1.75} />
+                                {isAdmin ? 'Admin' : 'Allowed'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#0e1015] text-[#64748b] border border-white/[0.08] text-[11px] font-medium">
+                                <EyeOff className="w-3 h-3" strokeWidth={1.6} />
+                                Tokens only
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              disabled={busy}
-                              onClick={() => void handleRevokeAccess(u)}
-                              title="Sign out everywhere and cancel client tokens"
-                              className="ml-2 inline-flex items-center rounded-lg border border-red-500/30 bg-[#0e1015] hover:bg-red-500/12 px-3 py-1.5 text-[11px] font-medium text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                              id={`profile-toggle-${u.id}`}
+                              aria-expanded={profileId === u.id}
+                              aria-label={`Telemetry profile of ${u.callsign}`}
+                              onClick={() =>
+                                setProfileId(profileId === u.id ? null : u.id)
+                              }
+                              className="mr-2 inline-flex items-center rounded-lg border border-white/[0.08] bg-[#0e1015] hover:bg-white/[0.06] px-3 py-1.5 text-[11px] font-medium text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
                             >
-                              Revoke access
+                              Profile
                             </button>
-                          )}
-                        </td>
-                      </tr>
+                            {isAdmin ? (
+                              <span className="text-[11px] text-[#64748b]">
+                                Always enabled
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleToggleAccess(u)}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                                  u.canViewTelemetry
+                                    ? 'bg-[#0e1015] hover:bg-red-500/12 border-white/[0.08] hover:border-red-500/30 text-[#94a3b8] hover:text-red-300'
+                                    : 'bg-[#171a22] hover:bg-emerald-500/15 border-white/[0.12] hover:border-emerald-500/30 text-[#f1f5f9] hover:text-emerald-300'
+                                }`}
+                              >
+                                {busy
+                                  ? 'Saving…'
+                                  : u.canViewTelemetry
+                                    ? 'Revoke view'
+                                    : 'Allow view'}
+                              </button>
+                            )}
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleRevokeAccess(u)}
+                                title="Sign out everywhere and cancel client tokens"
+                                className="ml-2 inline-flex items-center rounded-lg border border-red-500/30 bg-[#0e1015] hover:bg-red-500/12 px-3 py-1.5 text-[11px] font-medium text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                Revoke access
+                              </button>
+                            )}
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDeleteUser(u)}
+                                title="Permanently delete the account, its tokens and its profile"
+                                className="ml-2 inline-flex items-center rounded-lg border border-red-500/30 bg-[#0e1015] hover:bg-red-500/12 px-3 py-1.5 text-[11px] font-medium text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                Delete account
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                        {profileId === u.id && (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-3 bg-[#0e1015]/60">
+                              <PilotProfileForm
+                                user={u}
+                                onClose={() => {
+                                  setProfileId(null);
+                                  document
+                                    .getElementById(`profile-toggle-${u.id}`)
+                                    ?.focus();
+                                }}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
