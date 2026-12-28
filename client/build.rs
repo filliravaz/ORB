@@ -12,5 +12,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(&["../proto/orb/relay/v1/relay.proto"], &["../proto"])?;
 
     println!("cargo:rerun-if-changed=../proto/orb/relay/v1/relay.proto");
+
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let icon_path = "../assets/orb-icon.ico";
+        println!("cargo:rerun-if-changed={icon_path}");
+
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon(icon_path)
+            .set("ProductName", "ORB — Operational Relay Board")
+            .set(
+                "FileDescription",
+                "ORB Star Citizen telemetry relay and HUD overlay",
+            )
+            .set("CompanyName", "ORB Project")
+            .set("InternalName", "orb-client")
+            .set("OriginalFilename", "orb-client.exe")
+            .set("LegalCopyright", "Copyright (c) ORB Project (AGPLv3)");
+        res.compile()?;
+    }
+
     Ok(())
 }

@@ -70,10 +70,9 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders =
         ForwardedHeaders.XForwardedFor |
-        ForwardedHeaders.XForwardedProto |
-        ForwardedHeaders.XForwardedHost;
-    // Walk past every trusted proxy (TLS proxy -> nginx -> here) to the real client address.
-    options.ForwardLimit = null;
+        ForwardedHeaders.XForwardedProto;
+    // Bound proxy hops (e.g. TLS proxy -> nginx -> here) so untrusted headers cannot walk further.
+    options.ForwardLimit = 2;
 
     foreach (var entry in (serverOptions.TrustedProxies ?? string.Empty)
         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

@@ -16,14 +16,27 @@ use crate::throttler::TelemetryThrottler;
 
 pub(crate) async fn run_mock_telemetry(
     hud_state: SharedHudState,
-    mut throttler: TelemetryThrottler,
-    egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
+    throttler: &mut TelemetryThrottler,
+    egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
+    sc_target_rx: &mut watch::Receiver<(String, bool)>,
 ) {
-    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
+    set_status(&hud_state, egui_ctx_rx, LinkStatus::Connected);
     let mut tick: u64 = 0;
+    let mut sc_target_open = true;
     let mut interval = tokio::time::interval(Duration::from_millis(40)); // 25 Hz simulated SC stream
     loop {
-        interval.tick().await;
+        tokio::select! {
+            res = sc_target_rx.changed(), if sc_target_open => {
+                if res.is_err() {
+                    sc_target_open = false;
+                    continue;
+                }
+                if !sc_target_rx.borrow().1 {
+                    return;
+                }
+            }
+            _ = interval.tick() => {}
+        }
         tick = tick.wrapping_add(1);
         let phase = (tick as f32) * 0.05;
         let frame = TelemetryStreamResponse {

@@ -92,6 +92,8 @@ fn main() -> eframe::Result<()> {
     let (passphrase_tx, passphrase_rx) = mpsc::unbounded_channel::<String>();
     let (egui_ctx_tx, egui_ctx_rx) = watch::channel::<Option<egui::Context>>(None);
     let (relay_token_tx, relay_token_rx) = watch::channel(config.auth_token.clone());
+    let (relay_addr_tx, relay_addr_rx) = watch::channel(config.server_grpc_addr.clone());
+    let (sc_target_tx, sc_target_rx) = watch::channel((config.sc_grpc_addr.clone(), config.mock_sc));
     let (hotkey_tx, hotkey_rx) = mpsc::unbounded_channel::<HotkeyAction>();
 
     // Minimal single-worker Tokio runtime for the two lightweight gRPC streams.
@@ -114,9 +116,8 @@ fn main() -> eframe::Result<()> {
             relay_tx.clone(),
         );
         rt.spawn(fetcher::sc_stream::run_sc_telemetry_loop(
-            config.sc_grpc_addr.clone(),
+            sc_target_rx,
             config.sc_passphrase.clone(),
-            config.mock_sc,
             Arc::clone(&hud_state),
             throttler,
             egui_ctx_rx.clone(),
@@ -129,6 +130,7 @@ fn main() -> eframe::Result<()> {
             relay_rx,
             egui_ctx_rx.clone(),
             relay_token_rx,
+            relay_addr_rx,
         ));
 
         let hotkey_handle = hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
@@ -142,6 +144,8 @@ fn main() -> eframe::Result<()> {
             None,
         );
 
+        let open_settings_on_start = open_settings_on_start || config.auth_token.is_empty();
+
         win32_hud::run(
             config,
             hud_state,
@@ -150,6 +154,8 @@ fn main() -> eframe::Result<()> {
             hotkey_handle,
             relay_tx,
             relay_token_tx,
+            relay_addr_tx,
+            sc_target_tx,
             passphrase_tx,
             open_settings_flag,
             open_settings_on_start,
@@ -162,12 +168,13 @@ fn main() -> eframe::Result<()> {
     // relay stream, and global hotkeys.
     #[cfg(windows)]
     let hotkey_handle = {
-        let _ = (passphrase_rx, relay_token_rx, hotkey_tx, hotkey_rx);
+        let _ = (passphrase_rx, relay_token_rx, relay_addr_rx, sc_target_rx, relay_addr_tx, sc_target_tx, hotkey_tx, hotkey_rx);
         hotkeys::HotkeyHandle::noop()
     };
 
     #[cfg(not(windows))]
     let hotkey_handle = {
+        let _keep_tx = (relay_addr_tx, sc_target_tx);
         // 1. Local Star Citizen gRPC reader + throttler
         let throttler = TelemetryThrottler::new(
             Arc::clone(&profile),
@@ -175,9 +182,8 @@ fn main() -> eframe::Result<()> {
             relay_tx.clone(),
         );
         rt.spawn(fetcher::sc_stream::run_sc_telemetry_loop(
-            config.sc_grpc_addr.clone(),
+            sc_target_rx,
             config.sc_passphrase.clone(),
-            config.mock_sc,
             Arc::clone(&hud_state),
             throttler,
             egui_ctx_rx.clone(),
@@ -192,6 +198,7 @@ fn main() -> eframe::Result<()> {
             relay_rx,
             egui_ctx_rx.clone(),
             relay_token_rx,
+            relay_addr_rx,
         ));
 
         // 3. Global hotkey listener + handler task

@@ -44,9 +44,12 @@ pub async fn run_relay_loop(
     mut outbound_rx: mpsc::Receiver<ClientPacket>,
     egui_ctx_rx: watch::Receiver<Option<egui::Context>>,
     mut auth_token_rx: watch::Receiver<String>,
+    mut relay_addr_rx: watch::Receiver<String>,
 ) {
     let mut backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(30);
+    let mut token_rx_open = true;
+    let mut addr_rx_open = true;
     // Highest telemetry-profile revision seen so far; monotonic across
     // reconnects so a re-pushed profile is only prompted when it is newer.
     let mut last_rev: u64 = 0;
@@ -64,9 +67,11 @@ pub async fn run_relay_loop(
 
     loop {
         let mut replaced = false;
+        let mut reconnect_now = false;
+        let server_grpc_addr = relay_addr_rx.borrow_and_update().clone();
         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connecting);
 
-        match connect_channel(&config).await {
+        match connect_channel(&config, &server_grpc_addr).await {
             Ok(channel) => {
                 let auth_token = auth_token_rx.borrow_and_update().clone();
                 let mut client = RelayServiceClient::new(channel);
@@ -139,11 +144,22 @@ pub async fn run_relay_loop(
                                         }
                                     }
                                 }
-                                _ = auth_token_rx.changed() => {
+                                res = auth_token_rx.changed(), if token_rx_open => {
                                     // The UI saved a new (or empty) relay token:
                                     // break so the outer loop reconnects; the
                                     // fresh bearer is read at connect time.
-                                    break;
+                                    if res.is_ok() {
+                                        reconnect_now = true;
+                                        break;
+                                    }
+                                    token_rx_open = false;
+                                }
+                                res = relay_addr_rx.changed(), if addr_rx_open => {
+                                    if res.is_ok() {
+                                        reconnect_now = true;
+                                        break;
+                                    }
+                                    addr_rx_open = false;
                                 }
                             }
                         }
@@ -160,11 +176,30 @@ pub async fn run_relay_loop(
             }
         }
 
-        if replaced {
+        if reconnect_now {
+            backoff = Duration::from_secs(1);
+        } else if replaced {
             wait_after_replaced(&hud_state, &mut auth_token_rx, REPLACED_PAUSE).await;
         } else {
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(max_backoff);
+            tokio::select! {
+                _ = tokio::time::sleep(backoff) => {
+                    backoff = (backoff * 2).min(max_backoff);
+                }
+                res = auth_token_rx.changed(), if token_rx_open => {
+                    if res.is_ok() {
+                        backoff = Duration::from_secs(1);
+                    } else {
+                        token_rx_open = false;
+                    }
+                }
+                res = relay_addr_rx.changed(), if addr_rx_open => {
+                    if res.is_ok() {
+                        backoff = Duration::from_secs(1);
+                    } else {
+                        addr_rx_open = false;
+                    }
+                }
+            }
         }
 
         // Drain stale telemetry while offline so we don't burst old frames on
@@ -180,12 +215,13 @@ pub async fn run_relay_loop(
 
 async fn connect_channel(
     config: &ClientConfig,
+    server_grpc_addr: &str,
 ) -> Result<Channel, Box<dyn std::error::Error + Send + Sync>> {
-    let mut endpoint = Channel::from_shared(config.server_grpc_addr.clone())?
+    let mut endpoint = Channel::from_shared(server_grpc_addr.to_string())?
         .connect_timeout(Duration::from_secs(5))
         .tcp_keepalive(Some(Duration::from_secs(30)));
 
-    if config.server_grpc_addr.starts_with("https://") {
+    if server_grpc_addr.starts_with("https://") {
         let mut tls = ClientTlsConfig::new().with_webpki_roots();
         if let Some(ca_path) = &config.tls_ca_cert_path
             && let Ok(pem) = std::fs::read(ca_path)
@@ -320,6 +356,7 @@ mod tests {
             ..ClientConfig::default()
         };
 
+        let (_addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
         let handle = tokio::spawn(run_relay_loop(
             config,
             Arc::clone(&hud_state),
@@ -327,6 +364,7 @@ mod tests {
             outbound_rx,
             ctx_rx,
             token_rx,
+            addr_rx,
         ));
 
         // Wait for the first connection attempt.
@@ -351,6 +389,58 @@ mod tests {
         .await
         .expect("timed out waiting for a reconnect after the token change");
 
+        drop(outbound_tx);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn reconnects_after_relay_addr_change() {
+        let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let accepts2 = Arc::new(AtomicUsize::new(0));
+
+        tokio::spawn(async move {
+            while let Ok((_sock, _peer)) = listener1.accept().await {}
+        });
+        let accepts2_bg = Arc::clone(&accepts2);
+        tokio::spawn(async move {
+            while let Ok((_sock, _peer)) = listener2.accept().await {
+                accepts2_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let (outbound_tx, outbound_rx) = mpsc::channel::<ClientPacket>(8);
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let (_token_tx, token_rx) = watch::channel(String::new());
+        let config = ClientConfig {
+            server_grpc_addr: format!("http://{addr1}"),
+            ..ClientConfig::default()
+        };
+        let (addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
+        let handle = tokio::spawn(run_relay_loop(
+            config,
+            Arc::clone(&hud_state),
+            Arc::new(RwLock::new(TelemetryProfile::client_default())),
+            outbound_rx,
+            ctx_rx,
+            token_rx,
+            addr_rx,
+        ));
+
+        addr_tx.send(format!("http://{addr2}")).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while accepts2.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for reconnect to new relay address");
+
+        drop(addr_tx);
         drop(outbound_tx);
         handle.abort();
     }

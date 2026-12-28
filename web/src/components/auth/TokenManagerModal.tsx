@@ -54,6 +54,7 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
   );
   const [copied, setCopied] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [showInactive, setShowInactive] = useState(false);
 
   const refreshTokens = useCallback(async () => {
     setLoading(true);
@@ -188,6 +189,10 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
   };
 
   const activeCount = tokens.filter((t) => getTokenStatus(t) === 'active').length;
+  const inactiveCount = tokens.length - activeCount;
+  const visibleTokens = showInactive
+    ? tokens
+    : tokens.filter((t) => getTokenStatus(t) === 'active');
 
   return (
     <div
@@ -326,36 +331,51 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
           </form>
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-medium text-[#f1f5f9]">
-                Issued tokens{' '}
+                {showInactive ? 'Issued tokens' : 'Active tokens'}{' '}
                 <span className="mono-telemetry text-[#64748b] ml-1">
-                  ({tokens.length})
+                  ({visibleTokens.length})
                 </span>
               </h3>
-              <button
-                type="button"
-                onClick={() => void refreshTokens()}
-                disabled={loading}
-                className="inline-flex items-center gap-1.5 text-xs text-[#94a3b8] hover:text-[#f1f5f9] cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-                  strokeWidth={1.75}
-                />
-                Refresh
-              </button>
+              <div className="flex items-center gap-3">
+                {inactiveCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowInactive((prev) => !prev)}
+                    className="text-xs text-[#94a3b8] hover:text-[#f1f5f9] transition-colors cursor-pointer"
+                  >
+                    {showInactive
+                      ? 'Hide inactive'
+                      : `Show inactive (${inactiveCount})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void refreshTokens()}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 text-xs text-[#94a3b8] hover:text-[#f1f5f9] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                    strokeWidth={1.75}
+                  />
+                  Refresh
+                </button>
+              </div>
             </div>
 
-            {tokens.length === 0 ? (
+            {visibleTokens.length === 0 ? (
               <div className="rounded-lg border border-dashed border-white/[0.1] py-8 text-center text-xs text-[#64748b]">
                 {loading
                   ? 'Loading relay tokens…'
-                  : 'No relay tokens created yet.'}
+                  : inactiveCount > 0 && !showInactive
+                    ? 'No active relay tokens.'
+                    : 'No relay tokens created yet.'}
               </div>
             ) : (
               <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-[#0e1015]">
-                {tokens.map((token) => {
+                {visibleTokens.map((token) => {
                   const status = getTokenStatus(token);
                   return (
                     <div

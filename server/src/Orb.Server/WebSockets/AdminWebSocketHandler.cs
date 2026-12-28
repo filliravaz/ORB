@@ -180,7 +180,7 @@ public static class AdminWebSocketHandler
     public static async Task<bool> IsAuthorizedAdminAsync(HttpContext context, ITokenService tokenService, OrbDbContext db) =>
         context.User.IsInRole(nameof(UserRole.Admin))
         || (tokenService.ConsumeWsTicket(context.Request.Query["ticket"].ToString()) is { } ticket
-            && await db.Users.AnyAsync(u => u.Id == ticket.UserId && u.Role == UserRole.Admin, context.RequestAborted));
+            && await db.Users.AnyAsync(u => u.Id == ticket.UserId && u.IsVerified && u.Role == UserRole.Admin, context.RequestAborted));
 
     public static Task SendTextAsync(WebSocket socket, string text, CancellationToken ct)
     {
