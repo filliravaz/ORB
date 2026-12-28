@@ -13,6 +13,7 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
     public DbSet<RelayToken> RelayTokens => Set<RelayToken>();
     public DbSet<RecordingSession> RecordingSessions => Set<RecordingSession>();
     public DbSet<PilotProfile> PilotProfiles => Set<PilotProfile>();
+    public DbSet<LegalSettings> LegalSettings => Set<LegalSettings>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -93,6 +94,19 @@ public sealed class OrbDbContext(DbContextOptions<OrbDbContext> options) : DbCon
                 .HasConversion(jsonListConverter)
                 .HasColumnType("jsonb")
                 .Metadata.SetValueComparer(jsonListComparer);
+        });
+
+        modelBuilder.Entity<LegalSettings>(entity =>
+        {
+            entity.ToTable("legal_settings");
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Id).ValueGeneratedNever();
+            entity.Property(l => l.DataControllerName).HasMaxLength(120).IsRequired();
+            entity.Property(l => l.DataControllerContact).HasMaxLength(200).IsRequired();
+            entity.Property(l => l.DataLocation).HasMaxLength(200).IsRequired();
+            entity.Property(l => l.SupervisoryAuthority).HasMaxLength(200).IsRequired();
+            entity.Property(l => l.DeletionRequestUrl).HasMaxLength(300).IsRequired();
+            entity.Property(l => l.RetentionSummary).HasMaxLength(500).IsRequired();
         });
     }
 }

@@ -386,10 +386,11 @@ public static class AuthEndpoints
         });
 
         // Public legal / data-controller disclosure (used by Privacy Policy & Terms pages)
-        app.MapGet("/api/legal", (LegalSettingsStore legal) => Results.Ok(legal.Get()));
+        app.MapGet("/api/legal", async (LegalSettingsStore legal, CancellationToken ct) =>
+            Results.Ok(await legal.GetAsync(ct)));
 
         // Admin update for who holds data and how users request deletion
-        app.MapPut("/api/legal", (LegalInfoDto req, LegalSettingsStore legal) =>
+        app.MapPut("/api/legal", async (LegalInfoDto req, LegalSettingsStore legal, CancellationToken ct) =>
         {
             if (req.DataControllerName?.Length > 120
                 || req.DataControllerContact?.Length > 200
@@ -410,7 +411,7 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "Deletion request URL must be a valid https://, http://, or mailto: URL." });
             }
 
-            return Results.Ok(legal.Update(req));
+            return Results.Ok(await legal.UpdateAsync(req, ct));
         }).RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
 
         // Admin pilot telemetry profile management

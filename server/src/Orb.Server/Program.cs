@@ -192,6 +192,9 @@ using (var scope = app.Services.CreateScope())
     {
         db.Database.Migrate();
     }
+
+    var legalStore = scope.ServiceProvider.GetRequiredService<LegalSettingsStore>();
+    await legalStore.ImportLegacyFileIfEmptyAsync(db);
 }
 
 app.UseForwardedHeaders();

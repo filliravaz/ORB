@@ -125,5 +125,6 @@ public sealed class LegalOptions
     public string SupervisoryAuthority { get; set; } = string.Empty;
     public string DeletionRequestUrl { get; set; } = string.Empty;
     public string RetentionSummary { get; set; } = string.Empty;
+    /// <summary>Legacy JSON path imported once into the database if no row exists yet.</summary>
     public string SettingsFilePath { get; set; } = "legal-settings.json";
 }
