@@ -45,8 +45,8 @@ public sealed class RelayAuthInterceptor(
         var validated = await tokenService.ValidateBearerTokenAsync(rawToken, context.CancellationToken);
         if (validated is null)
         {
-            logger.LogWarning("Rejected gRPC call {Method} from {Peer}: invalid or revoked token", context.Method, context.Peer);
-            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid, expired, or revoked relay token."));
+            logger.LogWarning("Rejected gRPC call {Method} from {Peer}: invalid, expired or revoked token, or no recent web login", context.Method, context.Peer);
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid, expired, or revoked relay token, or no recent web login."));
         }
 
         return validated;

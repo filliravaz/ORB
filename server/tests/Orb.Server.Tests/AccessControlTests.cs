@@ -71,6 +71,62 @@ public sealed class AccessControlTests : IDisposable
     }
 
     [Fact]
+    public async Task DeleteUser_EndsAccessAndRemovesTheAccount()
+    {
+        var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
+        var (member, memberId, token) = await LoginAsync("Leaver", admin: true);
+        var tokens = _factory.Services.GetRequiredService<ITokenService>();
+        Assert.NotNull(await tokens.ValidateBearerTokenAsync(token)); // now cached
+        var broadcaster = _factory.Services.GetRequiredService<FleetBroadcaster>();
+        var (_, live) = broadcaster.SubscribeAdminWebSocket(memberId);
+        var stream = broadcaster.RegisterGrpcClient(Guid.NewGuid(), memberId, "Leaver", CancellationToken.None);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+        db.RecordingSessions.Add(new RecordingSession { Name = "Theirs", StartedByUserId = memberId });
+        db.RecordingSessions.Add(new RecordingSession { Name = "Mine", StartedByUserId = adminId });
+        await db.SaveChangesAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.DeleteAsync($"/api/users/{adminId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.DeleteAsync($"/api/users/{Guid.NewGuid()}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/users/{memberId}")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await member.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Null(await tokens.ValidateBearerTokenAsync(token));
+        await live.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(stream.DisconnectCts.IsCancellationRequested);
+        Assert.False(await db.Users.AnyAsync(u => u.Id == memberId));
+        var starters = await db.RecordingSessions.AsNoTracking().ToDictionaryAsync(r => r.Name, r => r.StartedByUserId);
+        Assert.Null(starters["Theirs"]);
+        Assert.Equal(adminId, starters["Mine"]);
+    }
+
+    [Fact]
+    public async Task SignedInEndpoints_AllowMoreThanTheLoginLimit()
+    {
+        var (admin, _, _) = await LoginAsync("Boss", admin: true);
+        for (var i = 0; i < 40; i++)
+        {
+            Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/users")).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync("/api/ws-ticket", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Recordings_ListsAllOfThem()
+    {
+        var (admin, _, _) = await LoginAsync("Boss", admin: true);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            db.RecordingSessions.AddRange(Enumerable.Range(0, 101).Select(i => new RecordingSession { Name = $"Op {i}" }));
+            await db.SaveChangesAsync();
+        }
+
+        var list = await admin.GetFromJsonAsync<JsonElement>("/api/recordings");
+        Assert.Equal(101, list.GetProperty("sessions").GetArrayLength());
+    }
+
+    [Fact]
     public async Task WsTicket_StopsWorkingWhenAccessIsRevoked()
     {
         var (admin, _, _) = await LoginAsync("Boss", admin: true);
@@ -148,6 +204,44 @@ public sealed class AccessControlTests : IDisposable
         var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/pilots/{adminId}/profile", new { positionHz = 0.000001 })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/pilots/{adminId}/profile", new { positionHz = 2 })).StatusCode);
+    }
+
+    [Fact]
+    public async Task PilotProfile_CanBeRead()
+    {
+        var (admin, adminId, _) = await LoginAsync("Boss", admin: true);
+        var url = $"/api/pilots/{adminId}/profile";
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/pilots/{Guid.NewGuid()}/profile")).StatusCode);
+
+        var defaults = await admin.GetFromJsonAsync<JsonElement>(url);
+        Assert.Equal(5, defaults.GetProperty("positionHz").GetSingle());
+        using (var scope = _factory.Services.CreateScope())
+        {
+            Assert.Empty(scope.ServiceProvider.GetRequiredService<OrbDbContext>().PilotProfiles); // reading stores nothing
+        }
+
+        var put = await admin.PutAsJsonAsync(url, new { positionHz = 2, disabledFields = new[] { "fuel" } });
+        Assert.Equal(await put.Content.ReadAsStringAsync(), await admin.GetStringAsync(url));
+    }
+
+    [Fact]
+    public void Production_RefusesExternalLoginOpenToEveryone_UnlessConfirmed()
+    {
+        WebApplicationFactory<Program> Create(string allowAnyAccount) => _factory.WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment("Production");
+            b.UseSetting("Auth:Discord:GuildId", "1");
+            b.UseSetting("Auth:External:Enabled", "true");
+            b.UseSetting("Auth:External:AllowAnyAccount", allowAnyAccount);
+        });
+
+        using var open = Create("false");
+        var ex = Assert.ThrowsAny<Exception>(() => open.CreateClient()).ToString();
+        Assert.Contains("Auth:External:VerifiedRoleValue", ex);
+        Assert.Contains("Auth:External:AllowAnyAccount", ex);
+
+        using var confirmed = Create("true");
+        confirmed.CreateClient();
     }
 
     [Fact]

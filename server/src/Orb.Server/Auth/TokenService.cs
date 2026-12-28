@@ -14,7 +14,8 @@ public sealed record ValidatedRelayToken(
     Guid UserId,
     string Callsign,
     UserRole Role,
-    bool CanViewTelemetry = false);
+    bool CanViewTelemetry = false,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record CreatedRelayToken(
     Guid TokenId,
@@ -175,6 +176,13 @@ public sealed class TokenService(
             return null;
         }
 
+        // Membership is only checked at web login, so someone who left keeps a working token until this runs out.
+        var maxDays = authOptions.Value.MaxDaysSinceLogin;
+        if (maxDays > 0 && (now - (entity.User.LastLoginAt ?? entity.User.CreatedAt)).TotalDays > maxDays)
+        {
+            return null;
+        }
+
         entity.LastUsedAt = now;
         await db.SaveChangesAsync(ct);
 
@@ -182,10 +190,11 @@ public sealed class TokenService(
             entity.Id,
             entity.UserId,
             entity.User.Callsign,
-            entity.User.Role);
+            entity.User.Role,
+            ExpiresAt: entity.ExpiresAt);
 
-        var ttl = TimeSpan.FromSeconds(Math.Max(5, authOptions.Value.TokenCacheSeconds));
-        cache.Set(cacheKey, validated, ttl);
+        var cacheUntil = now.AddSeconds(Math.Max(5, authOptions.Value.TokenCacheSeconds));
+        cache.Set(cacheKey, validated, entity.ExpiresAt < cacheUntil ? entity.ExpiresAt.Value : cacheUntil);
 
         return validated;
     }

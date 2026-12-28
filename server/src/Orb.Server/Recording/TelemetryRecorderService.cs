@@ -129,7 +129,7 @@ public sealed class TelemetryRecorderService(
         // Register non-blocking tap on broadcaster
         var tapId = broadcaster.RegisterRecordingTap((envelope, json) =>
         {
-            var offsetMs = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - run.StartedAtMs); // envelope.Ts is the pilot's clock
+            var offsetMs = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - run.StartedAtMs);
             var pilots = stateStore.OnlinePilotCount;
             if (pilots > run.PeakPilotCount)
             {
@@ -336,8 +336,8 @@ public sealed class TelemetryRecorderService(
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        // Gracefully flush any in-progress recording on host shutdown
-        await StopRecordingAsync(null, cancellationToken);
+        // Flush any in-progress recording, even when a slow shutdown has already cancelled the token
+        await StopRecordingAsync(null, CancellationToken.None);
         _compressionQueue.Writer.TryComplete();
         await base.StopAsync(cancellationToken);
     }
@@ -503,6 +503,8 @@ public sealed class TelemetryRecorderService(
         }
     }
 
+    private const int MaxNameLength = 200; // column limit
+
     private static string SanitizeRecordingName(string? name, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -516,6 +518,11 @@ public sealed class TelemetryRecorderService(
             .Where(c => !char.IsControl(c))
             .ToArray())
             .Trim();
+        if (cleaned.Length > MaxNameLength)
+        {
+            // Never cut an emoji in half
+            cleaned = cleaned[..(char.IsHighSurrogate(cleaned[MaxNameLength - 1]) ? MaxNameLength - 1 : MaxNameLength)];
+        }
 
         return string.IsNullOrWhiteSpace(cleaned)
             ? $"Fleet Op {now:yyyy-MM-dd HH:mm} UTC"

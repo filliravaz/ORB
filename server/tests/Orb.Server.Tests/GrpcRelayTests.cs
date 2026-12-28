@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Orb.Server.Auth;
 using Orb.Server.Data;
@@ -40,11 +41,11 @@ public sealed class GrpcRelayTests
         var stateStore = new FleetStateStore();
         var broadcaster = new FleetBroadcaster();
         await using var db = NewDb();
-        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
 
         var (subId, adminReader) = broadcaster.SubscribeAdminWebSocket();
         var userId = Guid.NewGuid();
-        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+        var auth = await AddTokenAsync(db, userId);
 
         // First stream connects
         var ch1 = Channel.CreateUnbounded<ClientPacket>();
@@ -117,6 +118,8 @@ public sealed class GrpcRelayTests
         Assert.Equal("Maverick", pilot.Position?.Callsign);
         Assert.NotNull(pilot.Position);
         Assert.Equal(300f, pilot.Position!.Speed);
+        // The packets say 1970, but a wrong PC clock must not reach the dashboard
+        Assert.InRange(pilot.LastSeenMs, pilot.ConnectedAtMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Assert.NotNull(pilot.Status);
         Assert.Equal("Gladius", pilot.Status!.ShipName);
         Assert.Equal("Medium", pilot.Status.Ammo?.Overall);
@@ -144,10 +147,10 @@ public sealed class GrpcRelayTests
         var stateStore = new FleetStateStore();
         var broadcaster = new FleetBroadcaster();
         await using var db = NewDb();
-        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
 
         var userId = Guid.NewGuid();
-        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+        var auth = await AddTokenAsync(db, userId);
 
         var ch = Channel.CreateUnbounded<ClientPacket>();
         var ctx = new TestServerCallContext(new Metadata());
@@ -185,11 +188,11 @@ public sealed class GrpcRelayTests
         var stateStore = new FleetStateStore();
         var broadcaster = new FleetBroadcaster();
         await using var db = NewDb();
-        var service = new RelayGrpcService(stateStore, broadcaster, db, NullLogger<RelayGrpcService>.Instance);
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
 
         var (subId, adminReader) = broadcaster.SubscribeAdminWebSocket();
         var userId = Guid.NewGuid();
-        var auth = new ValidatedRelayToken(Guid.NewGuid(), userId, "Maverick", UserRole.Member);
+        var auth = await AddTokenAsync(db, userId);
 
         var ch = Channel.CreateUnbounded<ClientPacket>();
         var ctx = new TestServerCallContext(new Metadata());
@@ -236,6 +239,72 @@ public sealed class GrpcRelayTests
         ch.Writer.Complete();
         await streamTask;
         broadcaster.UnsubscribeAdminWebSocket(subId);
+    }
+
+    [Fact]
+    public async Task StreamRelay_EndsWhenTheTokenExpires()
+    {
+        async Task<(Task Stream, TestServerCallContext Context)> OpenAsync(TimeSpan tokenLifetime)
+        {
+            var db = NewDb();
+            var service = new RelayGrpcService(
+                new FleetStateStore(), new FleetBroadcaster(), db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
+            var ctx = new TestServerCallContext(new Metadata());
+            ctx.UserState[RelayAuthInterceptor.ValidatedTokenKey] =
+                await AddTokenAsync(db, Guid.NewGuid(), DateTimeOffset.UtcNow + tokenLifetime);
+            var writer = new TestServerStreamWriter<ServerPacket>();
+            var stream = service.StreamRelay(
+                new TestAsyncStreamReader<ClientPacket>(Channel.CreateUnbounded<ClientPacket>().Reader), writer, ctx);
+            await Task.Yield();
+            return (stream, ctx);
+        }
+
+        var (longStream, _) = await OpenAsync(TimeSpan.FromDays(3650)); // beyond the longest timer
+        var (shortStream, shortCtx) = await OpenAsync(TimeSpan.FromMilliseconds(300));
+
+        await shortStream.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(StatusCode.Unauthenticated, shortCtx.Status.StatusCode);
+        Assert.False(longStream.IsCompleted);
+    }
+
+    [Fact]
+    public async Task StreamRelay_RefusesATokenRevokedOrDeletedAfterItWasValidated()
+    {
+        async Task AssertRefusedAsync(Action<OrbDbContext> change)
+        {
+            var stateStore = new FleetStateStore();
+            await using var db = NewDb();
+            var service = new RelayGrpcService(
+                stateStore, new FleetBroadcaster(), db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
+            var ctx = new TestServerCallContext(new Metadata());
+            ctx.UserState[RelayAuthInterceptor.ValidatedTokenKey] = await AddTokenAsync(db, Guid.NewGuid());
+            change(db);
+            await db.SaveChangesAsync();
+
+            var ex = await Assert.ThrowsAsync<RpcException>(() => service.StreamRelay(
+                new TestAsyncStreamReader<ClientPacket>(Channel.CreateUnbounded<ClientPacket>().Reader),
+                new TestServerStreamWriter<ServerPacket>(),
+                ctx).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
+            Assert.Empty(stateStore.CreateSnapshot().Pilots);
+        }
+
+        await AssertRefusedAsync(db => db.RelayTokens.Single().RevokedAt = DateTimeOffset.UtcNow);
+        await AssertRefusedAsync(db => db.Users.Single().IsVerified = false);
+        await AssertRefusedAsync(db => db.Users.Remove(db.Users.Single()));
+    }
+
+    private static async Task<ValidatedRelayToken> AddTokenAsync(
+        OrbDbContext db, Guid userId, DateTimeOffset? expiresAt = null)
+    {
+        var token = new RelayToken
+        {
+            User = new User { Id = userId, Callsign = "Maverick", IsVerified = true },
+            ExpiresAt = expiresAt
+        };
+        db.RelayTokens.Add(token);
+        await db.SaveChangesAsync();
+        return new ValidatedRelayToken(token.Id, userId, "Maverick", UserRole.Member, ExpiresAt: expiresAt);
     }
 
     [Fact]
@@ -290,6 +359,8 @@ public sealed class GrpcRelayTests
             return false;
         }
     }
+
+    private static ApplicationLifetime NewLifetime() => new(NullLogger<ApplicationLifetime>.Instance);
 
     private static OrbDbContext NewDb()
     {
