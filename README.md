@@ -73,6 +73,8 @@ node tools/fake-telemetry.mjs
 ```
 
 ### Desktop Client (`client/`)
+Building needs `protoc` on `PATH` (or its location in the `PROTOC` environment variable), because the Star Citizen SDK crate compiles `.proto` files: `winget install Google.Protobuf` on Windows, `sudo apt install protobuf-compiler` on Debian/Ubuntu.
+
 ```bash
 cd client
 cargo run --release
@@ -92,8 +94,12 @@ Set at least these values in `.env`:
 * `POSTGRES_PASSWORD` — required. An install that ran with the old default must keep `orb_dev_password` here until the password is changed inside PostgreSQL.
 * `Auth__FrontendBaseUrl` — the address people open in the browser. Live updates only work from there.
 * `Auth__Discord__ClientId`, `ClientSecret`, `RedirectUri` and `Auth__Discord__GuildId` — the server refuses to start in Production when Discord login has no guild. `Auth__Discord__AdminRoleId` decides who is an admin.
+* `Auth__External__VerifiedRoleValue` — only with External login: the server refuses to start in Production without it, unless `Auth__External__AllowAnyAccount=true` lets in every account of that provider.
+* `Auth__MaxDaysSinceLogin` — optional, default `30`: client tokens stop working when the pilot has not signed in to the dashboard for that many days. `0` turns this off.
 
-Put a TLS proxy in front of port 80: it serves the dashboard and, under `/grpc`, the desktop clients. Port 5001 is only open on the machine itself; see `.env.example` to expose it with a certificate.
+Put a TLS proxy in front of port 80 and forward every path: it serves both the dashboard and the desktop clients. The client ignores the path of the address it is given and calls `/orb.relay.v1.RelayService/` directly, so a proxy that only forwards selected paths needs both that one and `/grpc/`.
+
+Port 5001 is only open on the machine itself. To expose it with a certificate instead, see `.env.example` and set `Server__PublicGrpcAddress` (e.g. `:5001`), or the dashboard keeps showing pilots the `/grpc` address.
 
 ---
 

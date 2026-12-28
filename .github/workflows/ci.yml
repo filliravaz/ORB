@@ -39,7 +39,7 @@ jobs:
 
       - name: Web
         working-directory: web
-        run: npm ci && npm run lint && npm test
+        run: npm ci && npm run lint && npm test && npm run build
 
       - name: Map builder
         working-directory: tools/sc-map-builder
