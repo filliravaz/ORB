@@ -269,6 +269,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     }
                 }
 
+                if let Some(notice) = &last_notice {
+                    ui.label(egui::RichText::new(notice).size(11.0).color(MUTED));
+                }
+
                 // Fleet alert feed.
                 if !alerts.is_empty() {
                     for alert in &alerts {
@@ -317,8 +321,6 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             });
                         ui.add_space(3.0);
                     }
-                } else if let Some(notice) = &last_notice {
-                    ui.label(egui::RichText::new(notice).size(11.0).color(MUTED));
                 }
 
                 // Interactive drawer only shows a top divider if something was above it.
@@ -331,11 +333,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     ui.horizontal(|ui| {
                         let help_label = t_fmt("overlay.btn_help", &[&app.config.hotkeys.call_for_help]);
                         if hud_btn(ui, &help_label, DANGER) {
-                            app.send_comms(
-                                AlertKind::Help,
-                                t("common.comms_help").to_string(),
-                                String::new(),
-                                telemetry.ship_name.clone(),
+                            crate::relay_client::call_for_help(
+                                &app.hud_state,
+                                &app.profile,
+                                &app.relay_tx,
                             );
                         }
                         let ack_label = t_fmt("overlay.btn_ack", &[&app.config.hotkeys.ack_alert]);

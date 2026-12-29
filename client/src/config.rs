@@ -81,57 +81,78 @@ impl Default for ClientConfig {
 impl ClientConfig {
     /// Resolve the effective config: defaults ← DB ← env.
     pub fn bootstrap(store: &Store) -> Self {
-        let general = settings::get_general(store).unwrap_or_default();
-        let hotkeys = settings::get_hotkeys(store).unwrap_or_default();
+        Self::resolve(store, |name| std::env::var(name).ok())
+    }
 
-        let mut cfg = Self {
-            sc_grpc_addr: general.sc_grpc_addr,
-            server_grpc_addr: general.server_grpc_addr,
-            auth_token: String::new(),
-            callsign: general.callsign,
-            tls_ca_cert_path: general.tls_ca_cert_path,
-            tls_domain_name: general.tls_domain_name,
-            mock_sc: general.mock_sc,
-            hotkeys: HotkeyConfig::from_group(&hotkeys),
-            sc_passphrase: None,
-        };
-
-        // Secrets (encrypted in the DB).
-        if let Ok(Some(token)) = store.secret_get(SECRET_RELAY_TOKEN) {
-            cfg.auth_token = String::from_utf8_lossy(&token).into_owned();
-        }
-        if let Ok(Some(pass)) = store.secret_get(SECRET_SC_PASSPHRASE) {
-            let s = String::from_utf8_lossy(&pass).into_owned();
-            if !s.is_empty() {
-                cfg.sc_passphrase = Some(s);
-            }
-        }
-
-        cfg.apply_env();
+    fn resolve(store: &Store, env: impl Fn(&str) -> Option<String>) -> Self {
+        let mut cfg = Self::default();
+        cfg.load_db(store);
+        cfg.apply_env(env);
         cfg
     }
 
+    /// Takes over what the DB holds. A value that cannot be read stays as it was.
+    pub fn load_db(&mut self, store: &Store) {
+        if let Ok(general) = settings::get_general(store) {
+            self.sc_grpc_addr = general.sc_grpc_addr;
+            self.server_grpc_addr = general.server_grpc_addr;
+            self.callsign = general.callsign;
+            self.tls_ca_cert_path = general.tls_ca_cert_path;
+            self.tls_domain_name = general.tls_domain_name;
+            self.mock_sc = general.mock_sc;
+        }
+        if let Ok(hotkeys) = settings::get_hotkeys(store) {
+            self.hotkeys = HotkeyConfig::from_group(&hotkeys);
+        }
+
+        // Secrets (encrypted in the DB).
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        if let Ok(token) = store.secret_get(SECRET_RELAY_TOKEN) {
+            self.auth_token = token.map(text).unwrap_or_default();
+        }
+        if let Ok(pass) = store.secret_get(SECRET_SC_PASSPHRASE) {
+            self.sc_passphrase = pass.map(text).filter(|p| !p.is_empty());
+        }
+    }
+
+    /// Applies what was saved between two DB reads. Only a value that changed in the DB counts:
+    /// one that merely differs from `self` is hidden by an env override, which must stay.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn apply_saved_changes(&mut self, old: &Self, new: &Self) {
+        fn take<T: PartialEq + Clone>(current: &mut T, old: &T, new: &T) {
+            if old != new {
+                *current = new.clone();
+            }
+        }
+        take(&mut self.server_grpc_addr, &old.server_grpc_addr, &new.server_grpc_addr);
+        take(&mut self.sc_grpc_addr, &old.sc_grpc_addr, &new.sc_grpc_addr);
+        take(&mut self.mock_sc, &old.mock_sc, &new.mock_sc);
+        take(&mut self.hotkeys, &old.hotkeys, &new.hotkeys);
+        take(&mut self.auth_token, &old.auth_token, &new.auth_token);
+        take(&mut self.sc_passphrase, &old.sc_passphrase, &new.sc_passphrase);
+    }
+
     /// Env overrides win over everything else.
-    fn apply_env(&mut self) {
-        if let Ok(v) = std::env::var("ORB_SC_ADDR") {
+    fn apply_env(&mut self, env: impl Fn(&str) -> Option<String>) {
+        if let Some(v) = env("ORB_SC_ADDR") {
             self.sc_grpc_addr = v;
         }
-        if let Ok(v) = std::env::var("ORB_SC_PASSPHRASE") {
+        if let Some(v) = env("ORB_SC_PASSPHRASE") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
                 self.sc_passphrase = Some(trimmed.to_string());
             }
         }
-        if let Ok(v) = std::env::var("ORB_SERVER_ADDR") {
+        if let Some(v) = env("ORB_SERVER_ADDR") {
             self.server_grpc_addr = v;
         }
-        if let Ok(v) = std::env::var("ORB_TOKEN") {
+        if let Some(v) = env("ORB_TOKEN") {
             self.auth_token = v;
         }
-        if let Ok(v) = std::env::var("ORB_CALLSIGN") {
+        if let Some(v) = env("ORB_CALLSIGN") {
             self.callsign = v;
         }
-        if std::env::var("ORB_MOCK_SC").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        if env("ORB_MOCK_SC").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             || std::env::args().any(|a| a == "--mock")
         {
             self.mock_sc = true;
@@ -150,10 +171,15 @@ mod tests {
         Store::open_at(&p).unwrap()
     }
 
+    /// Stands in for the process environment, which parallel tests share.
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        |name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+    }
+
     #[test]
     fn defaults_when_store_empty() {
         let s = temp_store("defaults");
-        let cfg = ClientConfig::bootstrap(&s);
+        let cfg = ClientConfig::resolve(&s, env(&[]));
         assert_eq!(cfg.sc_grpc_addr, "127.0.0.1:2942");
         assert_eq!(cfg.server_grpc_addr, "https://127.0.0.1:5001");
         assert_eq!(cfg.callsign, "Pilot");
@@ -170,7 +196,7 @@ mod tests {
         };
         settings::set_general(&s, &g).unwrap();
         s.secret_set(SECRET_RELAY_TOKEN, b"tok-db").unwrap();
-        let cfg = ClientConfig::bootstrap(&s);
+        let cfg = ClientConfig::resolve(&s, env(&[]));
         assert_eq!(cfg.callsign, "Ripley");
         assert_eq!(cfg.auth_token, "tok-db");
     }
@@ -184,10 +210,7 @@ mod tests {
         };
         settings::set_general(&s, &g).unwrap();
 
-        // SAFETY: single-threaded test, env is process-global.
-        unsafe { std::env::set_var("ORB_CALLSIGN", "Vega") };
-        let cfg = ClientConfig::bootstrap(&s);
-        unsafe { std::env::remove_var("ORB_CALLSIGN") };
+        let cfg = ClientConfig::resolve(&s, env(&[("ORB_CALLSIGN", "Vega")]));
 
         assert_eq!(cfg.callsign, "Vega");
         // DB value still intact for the next run.
@@ -199,10 +222,51 @@ mod tests {
         let s = temp_store("pass");
         s.secret_set(SECRET_SC_PASSPHRASE, b"from-db").unwrap();
 
-        unsafe { std::env::set_var("ORB_SC_PASSPHRASE", "from-env") };
-        let cfg = ClientConfig::bootstrap(&s);
-        unsafe { std::env::remove_var("ORB_SC_PASSPHRASE") };
+        let cfg = ClientConfig::resolve(&s, env(&[("ORB_SC_PASSPHRASE", "from-env")]));
 
         assert_eq!(cfg.sc_passphrase.as_deref(), Some("from-env"));
+    }
+
+    #[test]
+    fn env_override_survives_a_reload_until_the_db_value_changes() {
+        let s = temp_store("reload");
+        s.secret_set(SECRET_RELAY_TOKEN, b"tok-db").unwrap();
+        let mut cfg = ClientConfig::resolve(
+            &s,
+            env(&[("ORB_TOKEN", "tok-env"), ("ORB_SERVER_ADDR", "https://env"), ("ORB_MOCK_SC", "1")]),
+        );
+        let mut db = ClientConfig::default();
+        db.load_db(&s);
+
+        // Dragging the overlay writes to the DB too, but not to these values.
+        settings::set_overlay(&s, &settings::OverlayGroup { x: 99, ..Default::default() }).unwrap();
+        let old = db.clone();
+        db.load_db(&s);
+        cfg.apply_saved_changes(&old, &db);
+        assert_eq!(cfg.auth_token, "tok-env");
+        assert_eq!(cfg.server_grpc_addr, "https://env");
+        assert!(cfg.mock_sc);
+
+        // A token pasted in the settings window wins for this session.
+        s.secret_set(SECRET_RELAY_TOKEN, b"tok-pasted").unwrap();
+        let old = db.clone();
+        db.load_db(&s);
+        cfg.apply_saved_changes(&old, &db);
+        assert_eq!(cfg.auth_token, "tok-pasted");
+        assert_eq!(cfg.server_grpc_addr, "https://env");
+    }
+
+    #[test]
+    fn failed_db_read_keeps_the_token() {
+        let p = std::env::temp_dir().join(format!("orb-config-broken-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let s = Store::open_at(&p).unwrap();
+        s.secret_set(SECRET_RELAY_TOKEN, b"tok-db").unwrap();
+        let mut db = ClientConfig::default();
+        db.load_db(&s);
+
+        rusqlite::Connection::open(&p).unwrap().execute_batch("DROP TABLE secrets").unwrap();
+        db.load_db(&s);
+        assert_eq!(db.auth_token, "tok-db");
     }
 }

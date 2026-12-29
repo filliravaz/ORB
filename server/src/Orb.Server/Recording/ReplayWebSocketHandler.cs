@@ -23,6 +23,7 @@ public static class ReplayWebSocketHandler
             IOptions<ServerOptions> serverOptions,
             RecordingStore store,
             OrbDbContext db,
+            IHostApplicationLifetime lifetime,
             ILoggerFactory loggerFactory) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
@@ -47,7 +48,7 @@ public static class ReplayWebSocketHandler
 
             var logger = loggerFactory.CreateLogger("Orb.Server.Recording.Replay");
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            using var closed = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            using var closed = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
             var ct = closed.Token;
 
             var cmdChannel = Channel.CreateUnbounded<ReplayCommand>();
@@ -55,7 +56,7 @@ public static class ReplayWebSocketHandler
 
             async Task ReadCommandsUntilClosedAsync()
             {
-                try { await ReadCommandsAsync(socket, cmdChannel.Writer, context.RequestAborted); }
+                try { await ReadCommandsAsync(socket, cmdChannel.Writer, ct); }
                 finally { await closed.CancelAsync(); } // the viewer left: stop streaming the rest
             }
 

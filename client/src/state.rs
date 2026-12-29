@@ -39,6 +39,9 @@ pub struct TelemetryView {
     pub contract_title: String,
 }
 
+/// `alert_id` of the pilot's own call for help while it is not sent. The server never saw it.
+const LOCAL_HELP_ID: &str = "local-help";
+
 #[derive(Debug, Clone)]
 pub struct AlertItem {
     pub alert_id: String,
@@ -204,6 +207,21 @@ impl HudState {
         self.alerts.push_front(alert);
     }
 
+    /// Shows why the pilot's last call for help is not sent, or clears that entry.
+    pub fn set_local_help(&mut self, message: Option<&str>) {
+        self.alerts.retain(|a| a.alert_id != LOCAL_HELP_ID);
+        if let Some(message) = message {
+            self.push_alert(AlertItem {
+                alert_id: LOCAL_HELP_ID.to_string(),
+                sender: self.server_profile.callsign.clone(),
+                kind: AlertKind::Help,
+                message: message.to_string(),
+                acked_by: Vec::new(),
+                received_at: Instant::now(),
+            });
+        }
+    }
+
     pub fn mark_acked(&mut self, alert_id: &str, pilot: &str) {
         if let Some(item) = self.alerts.iter_mut().find(|a| a.alert_id == alert_id)
             && !item.acked_by.iter().any(|p| p == pilot)
@@ -215,7 +233,9 @@ impl HudState {
     pub fn latest_unacked_alert_id(&self, self_callsign: &str) -> Option<String> {
         self.alerts
             .iter()
-            .find(|a| !a.acked_by.iter().any(|p| p == self_callsign))
+            .find(|a| {
+                a.alert_id != LOCAL_HELP_ID && !a.acked_by.iter().any(|p| p == self_callsign)
+            })
             .map(|a| a.alert_id.clone())
     }
 }

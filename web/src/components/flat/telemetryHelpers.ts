@@ -5,6 +5,8 @@ export function isSosAlert(alert: AlertDto): boolean {
   const kind = (alert.kind ?? '').toLowerCase();
   return (
     kind.includes('sos') ||
+    // The desktop client's panic key sends "Help".
+    kind.includes('help') ||
     kind.includes('med') ||
     kind.includes('distress') ||
     kind.includes('down') ||

@@ -270,6 +270,14 @@ public sealed class FleetAndRecordingTests
             Assert.EndsWith(" UTC", fallback.Name);
 
             await recorder.StopRecordingAsync(fallback.Id);
+
+            // The column holds 200 characters; the emoji across that limit is dropped whole.
+            var tooLong = await recorder.StartRecordingAsync(new string('a', 199) + "\U0001F680 op", null);
+            Assert.Equal(new string('a', 199), tooLong.Name);
+
+            // Host shutdown with its time already used up still saves the recording.
+            await recorder.StopAsync(new CancellationToken(canceled: true));
+            Assert.True(File.Exists(Path.Combine(tempDir, tooLong.Id.ToString("N"), "index.json")));
         }
         finally
         {

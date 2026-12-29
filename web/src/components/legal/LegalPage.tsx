@@ -10,7 +10,7 @@ interface LegalPageProps {
   onBack: () => void;
 }
 
-const LAST_UPDATED = 'December 22, 2026';
+const LAST_UPDATED = 'December 29, 2026';
 
 export function LegalPage({ doc, onNavigate, onBack }: LegalPageProps) {
   const isPrivacy = doc === 'privacy';
@@ -253,7 +253,8 @@ function PrivacyContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
             <strong className="text-[#f1f5f9]">Account &amp; identity data:</strong>{' '}
             Provider name (Discord or configured external OAuth2/OIDC provider),
             provider subject ID, username, display callsign, optional avatar
-            URL, assigned role, telemetry-view permission flag, and account
+            URL, assigned role, telemetry-view permission flag, telemetry
+            profile (send rates and switched-off data), and account
             created / updated / last-login timestamps.
           </li>
           <li>
@@ -422,10 +423,10 @@ function PrivacyContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
               </tr>
               <tr>
                 <td className="px-3 py-2.5 font-medium text-[#f1f5f9]">
-                  Account &amp; token records
+                  Account, token &amp; telemetry profile records
                 </td>
                 <td className="px-3 py-2.5">
-                  Until account deletion is requested or performed by an admin
+                  Until an administrator deletes the account
                 </td>
               </tr>
               <tr>
@@ -433,7 +434,8 @@ function PrivacyContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
                   Operation recordings
                 </td>
                 <td className="px-3 py-2.5">
-                  Until deleted by an instance administrator
+                  Until deleted by an instance administrator, even if the
+                  account is deleted earlier
                 </td>
               </tr>
             </tbody>
@@ -464,8 +466,11 @@ function PrivacyContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
           </li>
           <li>
             <strong className="text-[#f1f5f9]">Erasure (Art. 17):</strong>{' '}
-            request deletion of your account, token metadata, and associated
-            stored records.
+            request deletion of your account. An administrator can then
+            permanently remove the account, its relay tokens, and its telemetry
+            profile. Telemetry already in operation recordings stays until an
+            administrator deletes those recordings, so ask for that too if you
+            want it removed.
           </li>
           <li>
             <strong className="text-[#f1f5f9]">Restriction (Art. 18):</strong>{' '}

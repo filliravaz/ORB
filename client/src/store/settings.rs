@@ -124,16 +124,10 @@ impl OverlayGroup {
     }
 }
 
-/// Telemetry profile mirror + blacklist, persisted as the `telemetry` group.
-///
-/// `profile_rev` / rates are read-only mirrors of what the server last sent;
-/// the blacklist toggles are the only writable part until S8 applies them.
+/// The pilot's own send blacklist, persisted as the `telemetry` group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TelemetryGroup {
-    pub profile_rev: u32,
-    pub position_hz: f32,
-    pub status_hz: f32,
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
 }
@@ -147,9 +141,6 @@ impl Default for TelemetryGroup {
 impl TelemetryGroup {
     pub fn defaults() -> Self {
         Self {
-            profile_rev: 0,
-            position_hz: 5.0,
-            status_hz: 1.0,
             disabled_fields: Vec::new(),
             disabled_categories: Vec::new(),
         }
@@ -283,14 +274,24 @@ mod tests {
     fn telemetry_round_trip() {
         let s = temp_store("telemetry");
         let g = TelemetryGroup {
-            profile_rev: 3,
-            position_hz: 2.0,
-            status_hz: 0.5,
             disabled_fields: vec!["fuel".into(), "annunciators".into()],
             disabled_categories: vec!["events".into()],
         };
         set_telemetry(&s, &g).unwrap();
         assert_eq!(get_telemetry(&s).unwrap(), g);
+    }
+
+    #[test]
+    fn telemetry_row_of_an_older_client_still_reads() {
+        let s = temp_store("telemetry-legacy");
+        s.settings_set(
+            GROUP_TELEMETRY,
+            r#"{"profile_rev":3,"position_hz":2.0,"status_hz":0.5,"disabled_fields":["fuel"],"disabled_categories":["events"]}"#,
+        )
+        .unwrap();
+        let g = get_telemetry(&s).unwrap();
+        assert_eq!(g.disabled_fields, ["fuel"]);
+        assert_eq!(g.disabled_categories, ["events"]);
     }
 
     #[test]

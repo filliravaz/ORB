@@ -15,7 +15,10 @@ mod imp {
     use std::time::{Instant, SystemTime};
 
     use tokio::sync::{mpsc, watch};
-    use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use windows_sys::Win32::Foundation::{
+        COLORREF, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM,
+        LRESULT, POINT, RECT, SIZE, WPARAM,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
@@ -24,14 +27,16 @@ mod imp {
         TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-        DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-        GetWindowRect, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage,
+        DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+        GetWindowRect, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MSG, PostMessageW,
+        PostQuitMessage,
         RegisterClassW, RegisterWindowMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, SetCursor, SetForegroundWindow, SetTimer,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_RIGHTBUTTON, TrackPopupMenu,
@@ -53,11 +58,11 @@ mod imp {
         set_local_blacklist,
     };
     use crate::store::Store;
-    use crate::store::db::{SECRET_RELAY_TOKEN, SECRET_SC_PASSPHRASE};
     use crate::store::settings::{self, OVERLAY_OPACITY_MIN, OverlayGroup};
     use crate::tray;
     use crate::win32_overlay;
 
+    const OVERLAY_CLASS: &str = "OrbWin32OverlayClass";
     const WM_TRAYICON: u32 = 0x8001;
     const WM_DPICHANGED: u32 = 0x02E0;
     const TIMER_TICK: usize = 1;
@@ -91,7 +96,10 @@ mod imp {
         hud_state: SharedHudState,
         profile: SharedTelemetryProfile,
         store: Arc<Mutex<Store>>,
+        /// The effective config: `db` with the env overrides on top.
         config: ClientConfig,
+        /// What the DB held at the last read.
+        db: ClientConfig,
         hotkeys: HotkeyHandle,
         relay_tx: mpsc::Sender<ClientPacket>,
         relay_token_tx: watch::Sender<String>,
@@ -157,6 +165,31 @@ mod imp {
         }
     }
 
+    /// Returns `false` when ORB already runs in this Windows session, and asks it to open its settings.
+    pub fn claim_single_instance() -> bool {
+        let first = claim_mutex("Local\\OrbClientSingleInstance");
+        if !first {
+            unsafe {
+                let hwnd = FindWindowW(to_wide(OVERLAY_CLASS).as_ptr(), std::ptr::null());
+                if !hwnd.is_null() {
+                    // Same as a click on the tray icon.
+                    PostMessageW(hwnd, WM_TRAYICON, 0, WM_LBUTTONUP as LPARAM);
+                }
+            }
+        }
+        first
+    }
+
+    /// The handle is never closed: Windows frees the name when the process ends.
+    fn claim_mutex(name: &str) -> bool {
+        let err = unsafe {
+            CreateMutexW(std::ptr::null(), 0, to_wide(name).as_ptr());
+            GetLastError()
+        };
+        // Access denied: the running instance was started as administrator.
+        !matches!(err, ERROR_ALREADY_EXISTS | ERROR_ACCESS_DENIED)
+    }
+
     fn db_mtime() -> Option<SystemTime> {
         std::fs::metadata(crate::store::db::default_db_path())
             .ok()
@@ -174,46 +207,30 @@ mod imp {
             } else {
                 i18n::Locale::En
             });
-            if general.server_grpc_addr != st.config.server_grpc_addr {
-                st.config.server_grpc_addr = general.server_grpc_addr.clone();
-                let _ = st.relay_addr_tx.send(general.server_grpc_addr);
-            }
-            if general.sc_grpc_addr != st.config.sc_grpc_addr || general.mock_sc != st.config.mock_sc
-            {
-                st.config.sc_grpc_addr = general.sc_grpc_addr.clone();
-                st.config.mock_sc = general.mock_sc;
-                let _ = st
-                    .sc_target_tx
-                    .send((general.sc_grpc_addr, general.mock_sc));
-            }
-        }
-        if let Ok(hk) = settings::get_hotkeys(&g) {
-            let new_hk = crate::config::HotkeyConfig::from_group(&hk);
-            if new_hk != st.config.hotkeys {
-                st.config.hotkeys = new_hk.clone();
-                st.hotkeys.apply(new_hk);
-            }
         }
         if let Ok(t) = settings::get_telemetry(&g) {
             set_local_blacklist(&st.hud_state, &st.profile, t.disabled_fields, t.disabled_categories);
         }
-        if let Ok(opt) = g.secret_get(SECRET_RELAY_TOKEN) {
-            let token = opt
-                .and_then(|b| String::from_utf8(b).ok())
-                .unwrap_or_default();
-            if token != st.config.auth_token {
-                st.config.auth_token = token.clone();
-                let _ = st.relay_token_tx.send(token);
-            }
+        let old_db = st.db.clone();
+        st.db.load_db(&g);
+        let old = st.config.clone();
+        st.config.apply_saved_changes(&old_db, &st.db);
+        if st.config.server_grpc_addr != old.server_grpc_addr {
+            let _ = st.relay_addr_tx.send(st.config.server_grpc_addr.clone());
         }
-        if let Ok(opt) = g.secret_get(SECRET_SC_PASSPHRASE) {
-            let pass = opt.and_then(|b| String::from_utf8(b).ok());
-            if pass != st.config.sc_passphrase {
-                st.config.sc_passphrase = pass.clone();
-                if let Some(p) = pass {
-                    let _ = st.passphrase_tx.send(p);
-                }
-            }
+        if st.config.sc_grpc_addr != old.sc_grpc_addr || st.config.mock_sc != old.mock_sc {
+            let _ = st.sc_target_tx.send((st.config.sc_grpc_addr.clone(), st.config.mock_sc));
+        }
+        if st.config.hotkeys != old.hotkeys {
+            st.hotkeys.apply(st.config.hotkeys.clone());
+        }
+        if st.config.auth_token != old.auth_token {
+            let _ = st.relay_token_tx.send(st.config.auth_token.clone());
+        }
+        if st.config.sc_passphrase != old.sc_passphrase
+            && let Some(p) = st.config.sc_passphrase.clone()
+        {
+            let _ = st.passphrase_tx.send(p);
         }
         drop(g);
         st.last_render_hash = None;
@@ -469,10 +486,11 @@ mod imp {
         } else {
             h += s(22);
         }
+        if notice.is_some() {
+            h += s(22);
+        }
         if !alerts.is_empty() {
             h += s(10) + alerts.len() as i32 * s(24);
-        } else if notice.is_some() {
-            h += s(22);
         }
         if interactive {
             h += s(12 + 30 + 30); // divider + buttons row + chat input row
@@ -663,6 +681,11 @@ mod imp {
                 y += s(22);
             }
 
+            if let Some(ref msg) = notice {
+                draw_text(msg, pad, y, w - pad * 2, s(18), st.font_ui_sm, rgb(100, 116, 139));
+                y += s(22);
+            }
+
             // Alerts.
             if !alerts.is_empty() {
                 y += s(3);
@@ -680,9 +703,6 @@ mod imp {
                     draw_text(&line, pad + s(7), y, w - pad * 2 - s(14), s(20), st.font_ui_sm, rgb(226, 232, 240));
                     y += s(24);
                 }
-            } else if let Some(ref msg) = notice {
-                draw_text(msg, pad, y, w - pad * 2, s(18), st.font_ui_sm, rgb(100, 116, 139));
-                y += s(20);
             }
 
             // Interactive action buttons row.
@@ -1041,7 +1061,7 @@ mod imp {
                     let action = hit.action;
                     let ship = st.hud_state.lock().unwrap().telemetry.ship_name.clone();
                     match action {
-                        BtnAction::Help => send_comms(st, AlertKind::Help, t("common.comms_help").into(), String::new(), ship),
+                        BtnAction::Help => crate::relay_client::call_for_help(&st.hud_state, &st.profile, &st.relay_tx),
                         BtnAction::Ack => {
                             let callsign = st.profile.read().unwrap().callsign.clone();
                             let id = st.hud_state.lock().unwrap().latest_unacked_alert_id(&callsign);
@@ -1247,6 +1267,9 @@ mod imp {
             .unwrap_or_default();
         i18n::set_locale(if lang == "it" { i18n::Locale::It } else { i18n::Locale::En });
 
+        let mut db = ClientConfig::default();
+        db.load_db(&store.lock().unwrap());
+
         let icon_rgba = win32_overlay::load_window_icon().map(|i| (i.width, i.height, i.rgba));
 
         unsafe {
@@ -1259,7 +1282,7 @@ mod imp {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
             let hinst: HINSTANCE = GetModuleHandleW(std::ptr::null());
-            let class_name = to_wide("OrbWin32OverlayClass");
+            let class_name = to_wide(OVERLAY_CLASS);
             let wc = WNDCLASSW {
                 style: 0,
                 lpfnWndProc: Some(wnd_proc),
@@ -1305,6 +1328,7 @@ mod imp {
                 profile,
                 store,
                 config,
+                db,
                 hotkeys,
                 relay_tx,
                 relay_token_tx,
@@ -1367,7 +1391,19 @@ mod imp {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn second_claim_of_the_same_name_fails() {
+            let name = format!("Local\\OrbClientTest{}", std::process::id());
+            assert!(claim_mutex(&name));
+            assert!(!claim_mutex(&name));
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use imp::run;
+pub use imp::{claim_single_instance, run};

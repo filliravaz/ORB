@@ -73,6 +73,41 @@ public sealed class TokenServiceTests
     }
 
     [Fact]
+    public async Task CachedValidation_DoesNotOutliveTheToken()
+    {
+        var (sp, service, user) = BuildHarness();
+        using (sp)
+        {
+            var created = await service.CreateTokenAsync(user.Id, "Short", DateTimeOffset.UtcNow.AddSeconds(1));
+            Assert.NotNull(await service.ValidateBearerTokenAsync(created.RawToken));
+            await Task.Delay(1200);
+            Assert.Null(await service.ValidateBearerTokenAsync(created.RawToken));
+        }
+    }
+
+    [Theory]
+    [InlineData(29, 30, true)]
+    [InlineData(31, 30, false)]
+    [InlineData(31, 0, true)] // 0 = off
+    public async Task RelayToken_NeedsARecentWebLogin(int daysAgo, int maxDays, bool accepted)
+    {
+        var (sp, service, user) = BuildHarness();
+        using (sp)
+        {
+            sp.GetRequiredService<IOptions<AuthOptions>>().Value.MaxDaysSinceLogin = maxDays;
+            var created = await service.CreateTokenAsync(user.Id, "Main Rig");
+            using (var scope = sp.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+                (await db.Users.SingleAsync()).LastLoginAt = DateTimeOffset.UtcNow.AddDays(-daysAgo);
+                await db.SaveChangesAsync();
+            }
+
+            Assert.Equal(accepted, await service.ValidateBearerTokenAsync(created.RawToken) is not null);
+        }
+    }
+
+    [Fact]
     public void WsTicket_IsSingleUse()
     {
         var (sp, service, user) = BuildHarness();

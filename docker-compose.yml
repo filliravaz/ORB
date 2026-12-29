@@ -20,6 +20,8 @@ services:
   server:
     image: ghcr.io/filliravaz/orb-server:${ORB_TAG:-latest}
     restart: unless-stopped
+    # Time to save a running recording on shutdown; the server itself waits up to 30 s for connections.
+    stop_grace_period: 40s
     depends_on:
       postgres:
         condition: service_healthy
@@ -33,7 +35,8 @@ services:
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-orb};Username=${POSTGRES_USER:-orb};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       Server__HttpPort: "${Server__HttpPort:-8080}"
       Server__GrpcPort: "${Server__GrpcPort:-5001}"
-      Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
+      # Port 5001 is not public by default, so pilots are pointed at the web container.
+      Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-/grpc}"
       # The web container proxies plaintext gRPC to this one. To expose gRPC directly instead, set a
       # certificate from ./certs (e.g. /app/certs/orb.pfx) and ORB_GRPC_BIND=0.0.0.0.
       Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-true}"
@@ -73,6 +76,10 @@ services:
       Auth__External__RolesClaim: "${Auth__External__RolesClaim:-roles}"
       Auth__External__VerifiedRoleValue: "${Auth__External__VerifiedRoleValue:-}"
       Auth__External__AdminRoleValue: "${Auth__External__AdminRoleValue:-}"
+      # Production refuses to start with External login and no VerifiedRoleValue unless this is true.
+      Auth__External__AllowAnyAccount: "${Auth__External__AllowAnyAccount:-false}"
+      # Client tokens stop working this many days after the pilot's last web sign-in (0 = off).
+      Auth__MaxDaysSinceLogin: "${Auth__MaxDaysSinceLogin:-30}"
     ports:
       # Only for this machine: visitors come in through the web container.
       - "127.0.0.1:8080:8080"

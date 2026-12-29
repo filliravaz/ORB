@@ -62,6 +62,8 @@ public sealed class AuthOptions
 
     public string FrontendBaseUrl { get; set; } = "http://localhost:5173";
     public int TokenCacheSeconds { get; set; } = 60;
+    /// <summary>Relay tokens stop working this many days after the user's last web login; 0 turns this off.</summary>
+    public int MaxDaysSinceLogin { get; set; } = 30;
     public DiscordAuthOptions Discord { get; set; } = new();
     public ExternalOAuthOptions External { get; set; } = new();
 }
@@ -102,6 +104,13 @@ public sealed class ExternalOAuthOptions
     public string RolesClaim { get; set; } = "roles";
     public string VerifiedRoleValue { get; set; } = string.Empty;
     public string AdminRoleValue { get; set; } = string.Empty;
+
+    /// <summary>Confirms that everyone the provider signs in may use this server.</summary>
+    public bool AllowAnyAccount { get; set; } = false;
+
+    /// <summary>Login is not limited to one role, and nobody confirmed that this is intended.</summary>
+    public bool AcceptsAnyAccount =>
+        Enabled && string.IsNullOrWhiteSpace(VerifiedRoleValue) && !AllowAnyAccount;
 }
 
 public sealed class RecordingOptions

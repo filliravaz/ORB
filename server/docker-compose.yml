@@ -21,6 +21,8 @@ services:
       context: ..
       dockerfile: server/Dockerfile
     restart: unless-stopped
+    # Time to save a running recording on shutdown; the server itself waits up to 30 s for connections.
+    stop_grace_period: 40s
     depends_on:
       postgres:
         condition: service_healthy
@@ -63,6 +65,10 @@ services:
       Auth__External__RolesClaim: "${Auth__External__RolesClaim:-roles}"
       Auth__External__VerifiedRoleValue: "${Auth__External__VerifiedRoleValue:-}"
       Auth__External__AdminRoleValue: "${Auth__External__AdminRoleValue:-}"
+      # Production refuses to start with External login and no VerifiedRoleValue unless this is true.
+      Auth__External__AllowAnyAccount: "${Auth__External__AllowAnyAccount:-false}"
+      # Client tokens stop working this many days after the pilot's last web sign-in (0 = off).
+      Auth__MaxDaysSinceLogin: "${Auth__MaxDaysSinceLogin:-30}"
     ports:
       - "8080:8080"
       - "5001:5001"

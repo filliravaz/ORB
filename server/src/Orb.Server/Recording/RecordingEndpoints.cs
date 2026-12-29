@@ -16,7 +16,6 @@ public static class RecordingEndpoints
             var sessions = await db.RecordingSessions
                 .AsNoTracking()
                 .OrderByDescending(r => r.StartedAt)
-                .Take(100)
                 .ToListAsync(ct);
 
             return Results.Ok(new

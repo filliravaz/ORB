@@ -1,5 +1,5 @@
 import { apiFetch } from './http';
-import type { AdminUserDto } from '../types/telemetry';
+import type { AdminUserDto, PilotProfileDto } from '../types/telemetry';
 
 export function listUsers(): Promise<AdminUserDto[]> {
   return apiFetch<AdminUserDto[]>('/api/users');
@@ -36,5 +36,31 @@ export function revokeUserAccess(userId: string): Promise<AdminUserDto> {
   return apiFetch<AdminUserDto>(
     `/api/users/${encodeURIComponent(userId)}/revoke-access`,
     { method: 'POST' },
+  );
+}
+
+/** Deletes the account, its tokens and its profile for good. Recordings are not changed. */
+export function deleteUser(userId: string): Promise<void> {
+  return apiFetch<void>(`/api/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function getPilotProfile(userId: string): Promise<PilotProfileDto> {
+  return apiFetch<PilotProfileDto>(
+    `/api/pilots/${encodeURIComponent(userId)}/profile`,
+  );
+}
+
+export function updatePilotProfile(
+  userId: string,
+  profile: Omit<PilotProfileDto, 'userId' | 'revision'>,
+): Promise<PilotProfileDto> {
+  return apiFetch<PilotProfileDto>(
+    `/api/pilots/${encodeURIComponent(userId)}/profile`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    },
   );
 }

@@ -13,6 +13,7 @@ public sealed class RelayGrpcService(
     FleetStateStore stateStore,
     FleetBroadcaster broadcaster,
     OrbDbContext db,
+    IHostApplicationLifetime lifetime,
     ILogger<RelayGrpcService> logger) : RelayService.RelayServiceBase
 {
     private const int MaxPacketsPerSecond = 100; // a client at the highest allowed rates sends about 60
@@ -31,12 +32,26 @@ public sealed class RelayGrpcService(
 
         var pilotId = auth.UserId.ToString();
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var client = broadcaster.RegisterGrpcClient(auth.TokenId, auth.UserId, auth.Callsign, context.CancellationToken);
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, lifetime.ApplicationStopping);
+        if (auth.ExpiresAt is { } expiresAt)
+        {
+            // Capped at the longest timer .NET allows (49 days); a stream that old just reconnects.
+            var leftMs = (expiresAt - DateTimeOffset.UtcNow).TotalMilliseconds;
+            ending.CancelAfter(TimeSpan.FromMilliseconds(Math.Clamp(leftMs, 0, uint.MaxValue - 1)));
+        }
+        var client = broadcaster.RegisterGrpcClient(auth.TokenId, auth.UserId, auth.Callsign, ending.Token);
         var streamCt = client.DisconnectCts.Token;
         Task? writerTask = null;
 
         try
         {
+            // Checked again only now that a revocation can find this stream: the token was validated before that.
+            if (!await db.RelayTokens.AnyAsync(
+                    t => t.Id == auth.TokenId && t.RevokedAt == null && t.User.IsVerified, streamCt))
+            {
+                throw new RpcException(new Status(StatusCode.Unauthenticated, "Relay token was revoked."));
+            }
+
             // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
             var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, context.CancellationToken);
             if (profile is null)
@@ -89,38 +104,36 @@ public sealed class RelayGrpcService(
                     continue;
                 }
 
+                // pkt.TimestampMs is the pilot's PC clock, which can be wrong: everything uses the receive time.
                 var pkt = requestStream.Current;
-                var ts = pkt.TimestampMs > 0
-                    ? (long)pkt.TimestampMs
-                    : receivedMs;
 
                 switch (pkt.PayloadCase)
                 {
                     case ClientPacket.PayloadOneofCase.Position:
-                        HandlePosition(pilotId, auth.Callsign, pkt.Position, ts);
+                        HandlePosition(pilotId, auth.Callsign, pkt.Position, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Status:
-                        HandleStatus(pilotId, auth.Callsign, pkt.Status, ts);
+                        HandleStatus(pilotId, auth.Callsign, pkt.Status, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Event:
-                        HandleDiscreteEvent(pilotId, auth.Callsign, pkt.Event, ts);
+                        HandleDiscreteEvent(pilotId, auth.Callsign, pkt.Event, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Comms:
-                        HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, ts);
+                        HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Decision:
-                        HandleProfileDecision(pilotId, auth.Callsign, pkt.Decision, ts);
+                        HandleProfileDecision(pilotId, auth.Callsign, pkt.Decision, receivedMs);
                         break;
                 }
             }
         }
         catch (OperationCanceledException)
         {
-            // Stream closed or token revoked
+            // Stream closed, token revoked or expired, or server stopping
         }
         catch (IOException ex)
         {
@@ -132,6 +145,10 @@ public sealed class RelayGrpcService(
             {
                 // Tells the client not to fight the newer connection by reconnecting at once.
                 context.Status = new Status(StatusCode.Aborted, "Replaced by a newer connection of the same account.");
+            }
+            else if (auth.ExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(1)) // timers may fire slightly early
+            {
+                context.Status = new Status(StatusCode.Unauthenticated, "The relay token has expired.");
             }
             broadcaster.UnregisterGrpcClient(client.ConnectionId);
             if (writerTask is not null)

@@ -176,7 +176,7 @@ public static class AuthEndpoints
         }).RequireAuthorization();
 
         // Relay token management (for verified users)
-        var tokenGroup = app.MapGroup("/api/tokens").RequireAuthorization("VerifiedUser").RequireRateLimiting("auth");
+        var tokenGroup = app.MapGroup("/api/tokens").RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
 
         tokenGroup.MapGet("/", async (ClaimsPrincipal principal, ITokenService tokens, CancellationToken ct) =>
         {
@@ -260,7 +260,7 @@ public static class AuthEndpoints
         });
 
         // Admin user management: list DB users and toggle telemetry view access
-        var usersGroup = app.MapGroup("/api/users").RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+        var usersGroup = app.MapGroup("/api/users").RequireAuthorization("AdminOnly").RequireRateLimiting("api");
 
         usersGroup.MapGet("/", async (OrbDbContext db, CancellationToken ct) =>
         {
@@ -385,6 +385,37 @@ public static class AuthEndpoints
             return Results.Ok(ToAdminUserDto(user));
         });
 
+        usersGroup.MapDelete("/{userId:guid}", async (
+            Guid userId,
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            ITokenService tokens,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            if (TryGetUserId(principal, out var selfId) && selfId == userId)
+            {
+                return Results.BadRequest(new { error = "You cannot delete your own account." });
+            }
+
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            // First, while the token rows still exist: it needs them to clear the token cache.
+            await RevokeAccessAsync(user, db, tokens, broadcaster);
+
+            foreach (var session in await db.RecordingSessions.Where(r => r.StartedByUserId == userId).ToListAsync(CancellationToken.None))
+            {
+                session.StartedByUserId = null;
+            }
+            db.Users.Remove(user); // the database cascades to identities, tokens and profile
+            await db.SaveChangesAsync(CancellationToken.None);
+            return Results.NoContent();
+        });
+
         // Public legal / data-controller disclosure (used by Privacy Policy & Terms pages)
         app.MapGet("/api/legal", async (LegalSettingsStore legal, CancellationToken ct) =>
             Results.Ok(await legal.GetAsync(ct)));
@@ -412,10 +443,21 @@ public static class AuthEndpoints
             }
 
             return Results.Ok(await legal.UpdateAsync(req, ct));
-        }).RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
 
         // Admin pilot telemetry profile management
-        var pilotsGroup = app.MapGroup("/api/pilots").RequireAuthorization("AdminOnly").RequireRateLimiting("auth");
+        var pilotsGroup = app.MapGroup("/api/pilots").RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        pilotsGroup.MapGet("/{userId:guid}/profile", async (Guid userId, OrbDbContext db, CancellationToken ct) =>
+        {
+            if (!await db.Users.AnyAsync(u => u.Id == userId, ct))
+            {
+                return Results.NotFound();
+            }
+
+            var profile = await db.PilotProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, ct);
+            return Results.Ok(ToProfileDto(profile ?? new PilotProfile { UserId = userId }));
+        });
 
         pilotsGroup.MapPut("/{userId:guid}/profile", async (
             Guid userId,
@@ -463,15 +505,7 @@ public static class AuthEndpoints
                     user.Callsign,
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
 
-            return Results.Ok(new
-            {
-                userId = profile.UserId,
-                revision = profile.Revision,
-                positionHz = profile.PositionHz,
-                statusHz = profile.StatusHz,
-                disabledFields = profile.DisabledFields,
-                disabledCategories = profile.DisabledCategories
-            });
+            return Results.Ok(ToProfileDto(profile));
         });
 
         // Short-lived WS ticket for telemetry viewers (Admins or explicitly granted users).
@@ -495,7 +529,7 @@ public static class AuthEndpoints
 
             var ticket = tokens.IssueWsTicket(user.Id, user.Callsign, user.Role, user.CanViewTelemetry);
             return Results.Ok(new { ticket, expiresInSeconds = 30 });
-        }).RequireAuthorization("VerifiedUser").RequireRateLimiting("auth");
+        }).RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
 
         // Development-only helper to sign in as a seeded Admin and optionally mint a relay token
         // without needing live Discord OAuth credentials.
@@ -692,6 +726,16 @@ public static class AuthEndpoints
         role = user.Role.ToString(),
         isVerified = user.IsVerified,
         canViewTelemetry = user.CanViewTelemetry
+    };
+
+    private static object ToProfileDto(PilotProfile profile) => new
+    {
+        userId = profile.UserId,
+        revision = profile.Revision,
+        positionHz = profile.PositionHz,
+        statusHz = profile.StatusHz,
+        disabledFields = profile.DisabledFields,
+        disabledCategories = profile.DisabledCategories
     };
 
     private static object ToAdminUserDto(User user)

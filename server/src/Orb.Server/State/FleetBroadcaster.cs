@@ -20,7 +20,7 @@ public sealed record ActiveGrpcClient(
 public sealed class FleetBroadcaster
 {
     private readonly ConcurrentDictionary<Guid, ActiveGrpcClient> _grpcClients = new();
-    private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel)> _adminSockets = new();
+    private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel, Action? OnEnded)> _adminSockets = new();
     private readonly ConcurrentDictionary<Guid, Action<WsEnvelope, string>> _recordingTaps = new();
 
     public ActiveGrpcClient RegisterGrpcClient(
@@ -77,16 +77,17 @@ public sealed class FleetBroadcaster
         }
     }
 
-    public (Guid SubscriptionId, ChannelReader<string> Reader) SubscribeAdminWebSocket(Guid userId = default)
+    /// <param name="onEnded">Called when the server ends the subscription: the viewer fell behind or lost access.</param>
+    public (Guid SubscriptionId, ChannelReader<string> Reader) SubscribeAdminWebSocket(Guid userId = default, Action? onEnded = null)
     {
         var id = Guid.NewGuid();
         var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(256)
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropOldest
+            FullMode = BoundedChannelFullMode.Wait // TryWrite returns false when full
         });
-        _adminSockets[id] = (userId, channel);
+        _adminSockets[id] = (userId, channel, onEnded);
         return (id, channel.Reader);
     }
 
@@ -105,8 +106,16 @@ public sealed class FleetBroadcaster
         {
             if (socket.UserId == userId)
             {
-                socket.Channel.Writer.TryComplete();
+                EndAdminSocket(socket.Channel, socket.OnEnded);
             }
+        }
+    }
+
+    private static void EndAdminSocket(Channel<string> channel, Action? onEnded)
+    {
+        if (channel.Writer.TryComplete())
+        {
+            onEnded?.Invoke();
         }
     }
 
@@ -134,9 +143,13 @@ public sealed class FleetBroadcaster
 
         var json = WsJson.Serialize(envelope);
 
-        foreach (var (_, channel) in _adminSockets.Values)
+        foreach (var (_, channel, onEnded) in _adminSockets.Values)
         {
-            channel.Writer.TryWrite(json);
+            if (!channel.Writer.TryWrite(json))
+            {
+                // Too slow: a reconnect brings a fresh snapshot, a silently dropped alert would be lost.
+                EndAdminSocket(channel, onEnded);
+            }
         }
 
         foreach (var tap in _recordingTaps.Values)

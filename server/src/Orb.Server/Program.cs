@@ -22,11 +22,17 @@ builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOpt
 builder.Services.Configure<RecordingOptions>(builder.Configuration.GetSection(RecordingOptions.SectionName));
 builder.Services.Configure<LegalOptions>(builder.Configuration.GetSection(LegalOptions.SectionName));
 
-var discordOptions = (builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions()).Discord;
-if (builder.Environment.IsProduction() && discordOptions.AcceptsAnyAccount)
+var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+if (builder.Environment.IsProduction() && authOptions.Discord.AcceptsAnyAccount)
 {
     throw new InvalidOperationException(
         "Auth:Discord:GuildId must be set in Production, otherwise every Discord account can sign in.");
+}
+if (builder.Environment.IsProduction() && authOptions.External.AcceptsAnyAccount)
+{
+    throw new InvalidOperationException(
+        "Auth:External:VerifiedRoleValue must be set in Production, otherwise every account of the provider can sign in "
+        + "(or set Auth:External:AllowAnyAccount=true if that is intended).");
 }
 
 // Configure Kestrel: HTTP/1.1+2 for REST & WebSockets, dedicated HTTP/2 + TLS port for gRPC
@@ -154,6 +160,15 @@ builder.Services.AddRateLimiter(options =>
             _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+    options.AddPolicy("api", context => // signed-in use; an admin may edit many pilots in a row
+        RateLimitPartition.GetFixedWindowLimiter(
+            RateLimitKey(context),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 120,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));

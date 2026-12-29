@@ -14,6 +14,8 @@ namespace Orb.Server.WebSockets;
 
 public static class AdminWebSocketHandler
 {
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+
     public static void MapAdminWebSocket(this WebApplication app)
     {
         app.Map("/ws/fleet", async (
@@ -23,6 +25,7 @@ public static class AdminWebSocketHandler
             FleetStateStore stateStore,
             FleetBroadcaster broadcaster,
             OrbDbContext db,
+            IHostApplicationLifetime lifetime,
             ILoggerFactory loggerFactory) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
@@ -39,9 +42,17 @@ public static class AdminWebSocketHandler
 
             var logger = loggerFactory.CreateLogger("Orb.Server.WebSockets.LiveFleet");
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
-            var ct = context.RequestAborted;
+            using var live = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+            var ct = live.Token;
 
-            var (subId, reader) = broadcaster.SubscribeAdminWebSocket(viewerId);
+            // A viewer that stopped reading blocks the send, so an ended subscription also needs a deadline.
+            void EndSoon()
+            {
+                try { live.CancelAfter(CloseTimeout); }
+                catch (ObjectDisposedException) { }
+            }
+
+            var (subId, reader) = broadcaster.SubscribeAdminWebSocket(viewerId, EndSoon);
             try
             {
                 // Checked only now that a revocation can find this subscription: a ticket may be older than one.
@@ -88,11 +99,12 @@ public static class AdminWebSocketHandler
             finally
             {
                 broadcaster.UnsubscribeAdminWebSocket(subId);
+                EndSoon();
                 if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {
                     try
                     {
-                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", ct);
                     }
                     catch { /* ignore */ }
                 }
