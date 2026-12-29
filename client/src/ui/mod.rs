@@ -417,7 +417,9 @@ impl eframe::App for OrbHudApp {
         // (f) Render the Tactical HUD Overlay in its own independent viewport.
         let (visible, interactive) = {
             let g = self.hud_state.lock().unwrap();
-            (g.visible, g.interactive)
+            let auto_show =
+                self.overlay.auto_show_on_alert && !g.visible_alerts(g.interactive, 1).is_empty();
+            (g.visible || auto_show, g.interactive)
         };
 
         if visible {

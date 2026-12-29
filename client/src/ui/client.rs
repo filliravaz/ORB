@@ -61,6 +61,7 @@ pub struct ClientUiState {
     pub overlay_debug: bool,
     pub overlay_opacity: f32,
     pub overlay_compact: bool,
+    pub overlay_auto_show: bool,
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
     pub initialized: bool,
@@ -100,6 +101,7 @@ impl ClientUiState {
             overlay_debug: overlay.debug_line,
             overlay_opacity: overlay.opacity,
             overlay_compact: overlay.compact,
+            overlay_auto_show: overlay.auto_show_on_alert,
             disabled_fields: telemetry.disabled_fields.clone(),
             disabled_categories: telemetry.disabled_categories.clone(),
             initialized: true,
@@ -653,6 +655,20 @@ fn overlay_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             }
             ui.label(
                 egui::RichText::new(t("client.debug_hint"))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        });
+        row_divider(ui);
+        form_row(ui, "Auto-show on alert", |ui| {
+            let next = toggle_switch(ui, "ov_auto_show", app.ui.overlay_auto_show);
+            if next != app.ui.overlay_auto_show {
+                app.ui.overlay_auto_show = next;
+                app.overlay.auto_show_on_alert = next;
+                persist_overlay(app);
+            }
+            ui.label(
+                egui::RichText::new("Reveal hidden overlay when a fleet message arrives until ACK'd")
                     .size(11.5)
                     .color(MUTED),
             );
@@ -1320,6 +1336,7 @@ fn persist_overlay(app: &mut OrbHudApp) {
     o.debug_line = app.ui.overlay_debug;
     o.opacity = app.ui.overlay_opacity.clamp(0.35, 1.0);
     o.compact = app.ui.overlay_compact;
+    o.auto_show_on_alert = app.ui.overlay_auto_show;
     o.x = app.overlay.x;
     o.y = app.overlay.y;
     o.w = app.overlay.w.max(OVERLAY_MIN_W);

@@ -401,7 +401,7 @@ mod imp {
                 g.relay_status.clone(),
                 g.online_pilots,
                 g.telemetry.clone(),
-                g.alerts.iter().take(if st.overlay.compact { 2 } else { 4 }).cloned().collect::<Vec<_>>(),
+                g.visible_alerts(g.interactive, if st.overlay.compact { 2 } else { 4 }),
                 // The settings window is where a pushed profile is approved, so point there.
                 g.pending_profile
                     .as_ref()
@@ -410,7 +410,10 @@ mod imp {
             )
         };
 
-        if !visible {
+        let effective_visible =
+            visible || (st.overlay.auto_show_on_alert && !alerts.is_empty());
+
+        if !effective_visible {
             if st.last_visible {
                 unsafe { ShowWindow(st.hwnd, SW_HIDE) };
                 st.last_visible = false;
@@ -446,6 +449,7 @@ mod imp {
         for a in &alerts {
             a.alert_id.hash(&mut hasher);
             a.acked_by.len().hash(&mut hasher);
+            a.self_acked_at.is_some().hash(&mut hasher);
             a.sender.hash(&mut hasher);
             a.message.hash(&mut hasher);
         }
@@ -664,6 +668,25 @@ mod imp {
                         y += s(20);
                     }
                 }
+            } else if sc_status == LinkStatus::Connected {
+                let label = if !telemetry.location.is_empty() {
+                    telemetry.location.as_str()
+                } else {
+                    "On Foot"
+                };
+                draw_text(label, pad, y, w - pad * 2 - s(70), s(18), st.font_ui_sm, rgb(226, 232, 240));
+                let hp_f = (telemetry.health / 100.0).clamp(0.0, 1.0);
+                let (hr, hg, hb) = gauge_rgb(hp_f);
+                draw_text(
+                    &format!("HP {:.0}%", telemetry.health),
+                    w - pad - s(64),
+                    y,
+                    s(64),
+                    s(18),
+                    st.font_mono_sm,
+                    rgb(hr, hg, hb),
+                );
+                y += s(22);
             } else {
                 draw_text(
                     if sc_status == LinkStatus::Unauthenticated {
@@ -698,9 +721,22 @@ mod imp {
                         AlertKind::Contract => (t("overlay.tag_ctr"), 245u8, 158u8, 11u8),
                         _ => (t("overlay.tag_msg"), 56u8, 189u8, 248u8),
                     };
+                    let self_acked = a.self_acked_at.is_some();
+                    let (br, bg, bb, ba) = if self_acked {
+                        (52u8, 211u8, 153u8, 130u8)
+                    } else {
+                        (tr, tg, tb, 90u8)
+                    };
+                    let text_col = if self_acked { rgb(148, 163, 184) } else { rgb(226, 232, 240) };
+                    let badge = a.ack_badge();
+                    let badge_w = if badge.is_some() { s(52) } else { 0 };
                     let line = format!("[{tag}] {}: {}", a.sender, a.message);
-                    stamp_round_box(pixels, w, h, pad, y, w - pad * 2, s(20), 5.0 * scale, (24, 28, 36, 200), (tr, tg, tb, 90));
-                    draw_text(&line, pad + s(7), y, w - pad * 2 - s(14), s(20), st.font_ui_sm, rgb(226, 232, 240));
+                    stamp_round_box(pixels, w, h, pad, y, w - pad * 2, s(20), 5.0 * scale, (24, 28, 36, 200), (br, bg, bb, ba));
+                    draw_text(&line, pad + s(7), y, w - pad * 2 - s(14) - badge_w, s(20), st.font_ui_sm, text_col);
+                    if let Some(badge) = badge {
+                        let badge_col = if self_acked { rgb(52, 211, 153) } else { rgb(148, 163, 184) };
+                        draw_text(&badge, w - pad - badge_w, y, badge_w - s(4), s(20), st.font_mono_sm, badge_col);
+                    }
                     y += s(24);
                 }
             }
