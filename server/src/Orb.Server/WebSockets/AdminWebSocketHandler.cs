@@ -111,16 +111,34 @@ public static class AdminWebSocketHandler
             }
         }).RequireRateLimiting("ws");
 
-        // Admin-initiated fleet alerts / HUD notices broadcast to all pilots and admin maps
-        app.MapPost("/api/fleet/alerts", (
+        // Fleet alerts (any non-muted TelemetryViewer) & HUD notices (AdminOnly)
+        app.MapPost("/api/fleet/alerts", async (
             AdminAlertRequest req,
             ClaimsPrincipal principal,
+            OrbDbContext db,
             FleetStateStore stateStore,
-            FleetBroadcaster broadcaster) =>
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(req.Message))
             {
                 return Results.BadRequest(new { error = "Message is required." });
+            }
+
+            if (!AuthEndpoints.TryGetUserId(principal, out var userId))
+            {
+                return Results.Forbid();
+            }
+
+            var isMuted = await db.Users
+                .Where(u => u.Id == userId)
+                .Select(u => u.IsMuted)
+                .FirstOrDefaultAsync(ct);
+            if (isMuted)
+            {
+                return Results.Json(
+                    new { error = "You are muted and cannot send messages." },
+                    statusCode: StatusCodes.Status403Forbidden);
             }
 
             var sender = principal.FindFirstValue(ClaimTypes.Name) ?? "Command";
@@ -128,6 +146,11 @@ public static class AdminWebSocketHandler
 
             if (string.Equals(req.Mode, "notice", StringComparison.OrdinalIgnoreCase))
             {
+                if (!principal.IsInRole(nameof(UserRole.Admin)))
+                {
+                    return Results.Forbid();
+                }
+
                 var level = string.IsNullOrWhiteSpace(req.Level) ? "info" : req.Level.Trim().ToLowerInvariant();
                 broadcaster.BroadcastToGrpcClients(new ServerPacket
                 {
@@ -159,7 +182,7 @@ public static class AdminWebSocketHandler
             });
 
             return Results.Created($"/api/fleet/alerts/{alert.AlertId}", alert);
-        }).RequireAuthorization("AdminOnly");
+        }).RequireAuthorization("TelemetryViewer");
     }
 
     public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)

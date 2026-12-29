@@ -33,7 +33,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
             guard.relay_status.clone(),
             guard.online_pilots,
             guard.telemetry.clone(),
-            guard.alerts.iter().take(if app.overlay.compact { 3 } else { 5 }).cloned().collect::<Vec<_>>(),
+            guard.visible_alerts(guard.interactive, if app.overlay.compact { 3 } else { 5 }),
             guard.last_notice.clone(),
             guard.pending_profile.clone(),
         )
@@ -201,6 +201,22 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     if has_below_telemetry {
                         hud_divider(ui);
                     }
+                } else if sc_status == LinkStatus::Connected {
+                    let hp_frac = (telemetry.health / 100.0).clamp(0.0, 1.0);
+                    ui.horizontal(|ui| {
+                        let label = if !telemetry.location.is_empty() {
+                            telemetry.location.as_str()
+                        } else {
+                            "On Foot"
+                        };
+                        ui.label(egui::RichText::new(label).size(11.5).color(TXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            stat_pair(ui, "HP", &format!("{:.0}%", telemetry.health), gauge_color(hp_frac));
+                        });
+                    });
+                    if has_below_telemetry {
+                        hud_divider(ui);
+                    }
                 }
 
                 // Telemetry instrument block.
@@ -267,6 +283,22 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                     if has_below_telemetry {
                         hud_divider(ui);
                     }
+                } else if sc_status == LinkStatus::Connected {
+                    let hp_frac = (telemetry.health / 100.0).clamp(0.0, 1.0);
+                    ui.horizontal(|ui| {
+                        let label = if !telemetry.location.is_empty() {
+                            telemetry.location.as_str()
+                        } else {
+                            "On Foot"
+                        };
+                        ui.label(egui::RichText::new(label).size(11.5).color(TXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            stat_pair(ui, "HP", &format!("{:.0}%", telemetry.health), gauge_color(hp_frac));
+                        });
+                    });
+                    if has_below_telemetry {
+                        hud_divider(ui);
+                    }
                 }
 
                 if let Some(notice) = &last_notice {
@@ -275,6 +307,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 
                 // Fleet alert feed.
                 if !alerts.is_empty() {
+                    if !interactive && alerts.iter().any(|a| a.self_acked_at.is_some()) {
+                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                    }
                     for alert in &alerts {
                         let (tag, tag_color, tag_bg) = match alert.kind {
                             AlertKind::Help | AlertKind::Sos => (t("overlay.tag_sos"), DANGER, DANGER_SOFT),
@@ -283,15 +318,16 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             _ => (t("overlay.tag_msg"), PRIMARY, PRIMARY_SOFT),
                         };
                         let age_s = alert.received_at.elapsed().as_secs();
-                        let ack_suffix = if alert.acked_by.is_empty() {
-                            String::new()
+                        let self_acked = alert.self_acked_at.is_some();
+                        let border = if self_acked {
+                            OK.gamma_multiply(0.45)
                         } else {
-                            t_fmt("overlay.ack_suffix", &[&alert.acked_by.join(", ")])
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16)
                         };
 
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 7))
-                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16)))
+                            .stroke(egui::Stroke::new(1.0_f32, border))
                             .corner_radius(6.0)
                             .inner_margin(egui::Margin::symmetric(7, 4))
                             .show(ui, |ui| {
@@ -302,12 +338,12 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                         egui::RichText::new(&alert.sender)
                                             .size(11.0)
                                             .strong()
-                                            .color(TXT),
+                                            .color(if self_acked { TXT_SECONDARY } else { TXT }),
                                     );
                                     ui.label(
-                                        egui::RichText::new(format!("{}{}", alert.message, ack_suffix))
+                                        egui::RichText::new(&alert.message)
                                             .size(11.0)
-                                            .color(TXT_SECONDARY),
+                                            .color(if self_acked { MUTED } else { TXT_SECONDARY }),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(
@@ -316,6 +352,14 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                                                 .size(10.0)
                                                 .color(MUTED),
                                         );
+                                        if let Some(badge) = alert.ack_badge() {
+                                            let (bc, bg) = if self_acked {
+                                                (OK, OK_SOFT)
+                                            } else {
+                                                (TXT_SECONDARY, PRIMARY_SOFT)
+                                            };
+                                            pill_chip(ui, &badge, bc, bg);
+                                        }
                                     });
                                 });
                             });

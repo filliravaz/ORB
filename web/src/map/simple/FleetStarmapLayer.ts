@@ -240,7 +240,27 @@ export class FleetStarmapLayer {
       const history = pilot.positionHistory;
       const latestSample =
         history.length > 0 ? history[history.length - 1] : null;
-      const latestPos = latestSample?.position ?? pilot.position;
+      const rawPos = latestSample?.position ?? pilot.position;
+      const statusLoc = pilot.status?.location?.trim() || '';
+      const latestPos =
+        rawPos && rawPos.coords
+          ? rawPos.referenceFrame?.trim()
+            ? rawPos
+            : statusLoc
+              ? { ...rawPos, referenceFrame: statusLoc }
+              : rawPos
+          : statusLoc
+            ? {
+                callsign: pilot.callsign,
+                coords: { x: 0, y: 0, z: 0 },
+                referenceFrame: statusLoc,
+                aimDirection: null,
+                altitude: 0,
+                radarAltitude: 0,
+                speed: 0,
+                isLanded: false,
+              }
+            : null;
       const latestTs = latestSample?.ts ?? pilot.lastSeenMs;
 
       if (latestPos && latestPos.coords) {

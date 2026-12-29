@@ -19,6 +19,8 @@ import {
   deleteUser,
   listUsers,
   revokeUserAccess,
+  setUserMuted,
+  setUserRole,
   setUserTelemetryAccess,
   updateUserCallsign,
 } from '../../api/users';
@@ -154,6 +156,41 @@ export function UsersPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to update access',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleToggleMute = async (user: AdminUserDto) => {
+    setUpdatingId(user.id);
+    setError(null);
+    try {
+      const updated = await setUserMuted(user.id, !user.isMuted);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === updated.id ? updated : u)),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update mute status',
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleToggleAdmin = async (user: AdminUserDto) => {
+    const nextRole = user.role === 'Admin' ? 'Member' : 'Admin';
+    setUpdatingId(user.id);
+    setError(null);
+    try {
+      const updated = await setUserRole(user.id, nextRole);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === updated.id ? updated : u)),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update admin role',
       );
     } finally {
       setUpdatingId(null);
@@ -508,6 +545,16 @@ export function UsersPage() {
                                         (you)
                                       </span>
                                     )}
+                                    {u.isSsoAdmin && (
+                                      <span className="px-1.5 py-px rounded bg-sky-500/15 border border-sky-400/35 text-[10px] font-medium text-sky-300">
+                                        SSO Admin
+                                      </span>
+                                    )}
+                                    {u.isMuted && (
+                                      <span className="px-1.5 py-px rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-medium text-amber-300">
+                                        Muted
+                                      </span>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={busy}
@@ -606,7 +653,36 @@ export function UsersPage() {
                                     : 'Allow view'}
                               </button>
                             )}
-                            {!isSelf && (
+                            {currentUser?.canManageAdmins && !isSelf && !u.isSsoAdmin && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleToggleAdmin(u)}
+                                className={`ml-2 inline-flex items-center rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                                  isAdmin
+                                    ? 'bg-[#0e1015] hover:bg-red-500/12 border-white/[0.08] hover:border-red-500/30 text-[#94a3b8] hover:text-red-300'
+                                    : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/35 text-sky-200'
+                                }`}
+                              >
+                                {isAdmin ? 'Remove admin' : 'Make admin'}
+                              </button>
+                            )}
+                            {!isSelf && !u.isSsoAdmin && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleToggleMute(u)}
+                                title="Block this user from sending fleet messages on web and client"
+                                className={`ml-2 inline-flex items-center rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                                  u.isMuted
+                                    ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-200'
+                                    : 'bg-[#0e1015] hover:bg-amber-500/12 border-white/[0.08] hover:border-amber-500/30 text-[#94a3b8] hover:text-amber-300'
+                                }`}
+                              >
+                                {u.isMuted ? 'Unmute' : 'Mute'}
+                              </button>
+                            )}
+                            {!isSelf && !u.isSsoAdmin && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -617,7 +693,7 @@ export function UsersPage() {
                                 Revoke access
                               </button>
                             )}
-                            {!isSelf && (
+                            {!isSelf && !u.isSsoAdmin && (
                               <button
                                 type="button"
                                 disabled={busy}

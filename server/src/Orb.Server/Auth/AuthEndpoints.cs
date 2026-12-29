@@ -145,7 +145,9 @@ public static class AuthEndpoints
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
-            var user = await UpsertUserAsync(db, result, ct);
+            var isSsoProvider = authOptions.Value.External.Enabled
+                && string.Equals(result.Provider, authOptions.Value.External.ProviderKey, StringComparison.OrdinalIgnoreCase);
+            var user = await UpsertUserAsync(db, result, ct, isSsoProvider);
             if (!CanWatchFleet(user))
             {
                 broadcaster.CloseUserWebSockets(user.Id); // e.g. the admin role was removed since the last login
@@ -154,11 +156,15 @@ public static class AuthEndpoints
 
             var redirectTarget = authOptions.Value.FrontendBaseUrl;
             return string.IsNullOrWhiteSpace(redirectTarget)
-                ? Results.Ok(ToUserDto(user))
+                ? Results.Ok(ToUserDto(user, authOptions.Value.External.Enabled))
                 : Results.Redirect(redirectTarget);
         });
 
-        authGroup.MapGet("/me", async (ClaimsPrincipal principal, OrbDbContext db, CancellationToken ct) =>
+        authGroup.MapGet("/me", async (
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            IOptions<AuthOptions> authOptions,
+            CancellationToken ct) =>
         {
             if (!TryGetUserId(principal, out var userId))
             {
@@ -166,7 +172,9 @@ public static class AuthEndpoints
             }
 
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
-            return user is null ? Results.Unauthorized() : Results.Ok(ToUserDto(user));
+            return user is null
+                ? Results.Unauthorized()
+                : Results.Ok(ToUserDto(user, authOptions.Value.External.Enabled));
         }).RequireAuthorization();
 
         authGroup.MapPost("/logout", async (HttpContext httpContext) =>
@@ -276,6 +284,8 @@ public static class AuthEndpoints
                     role = u.Role.ToString(),
                     isVerified = u.IsVerified,
                     canViewTelemetry = u.CanViewTelemetry,
+                    isMuted = u.IsMuted,
+                    isSsoAdmin = u.IsSsoAdmin,
                     createdAt = u.CreatedAt,
                     lastLoginAt = u.LastLoginAt,
                     activeTokenCount = u.RelayTokens.Count(t =>
@@ -303,6 +313,91 @@ public static class AuthEndpoints
             }
 
             user.CanViewTelemetry = req.CanViewTelemetry;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+
+            if (!CanWatchFleet(user))
+            {
+                broadcaster.CloseUserWebSockets(user.Id);
+            }
+
+            return Results.Ok(ToAdminUserDto(user));
+        });
+
+        usersGroup.MapPatch("/{userId:guid}/mute", async (
+            Guid userId,
+            UpdateMuteRequest req,
+            OrbDbContext db,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            var user = await db.Users
+                .Include(u => u.RelayTokens)
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            user.IsMuted = req.IsMuted;
+            user.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+            broadcaster.SetUserMuted(user.Id, user.IsMuted);
+
+            return Results.Ok(ToAdminUserDto(user));
+        });
+
+        usersGroup.MapPatch("/{userId:guid}/role", async (
+            Guid userId,
+            UpdateRoleRequest req,
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            IOptions<AuthOptions> authOptions,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<UserRole>(req.Role, ignoreCase: true, out var newRole)
+                || !Enum.IsDefined(newRole))
+            {
+                return Results.BadRequest(new { error = "Role must be Admin or Member." });
+            }
+
+            if (!TryGetUserId(principal, out var actorId) || actorId == userId)
+            {
+                return Results.BadRequest(new { error = "You cannot change your own role." });
+            }
+
+            if (authOptions.Value.External.Enabled)
+            {
+                var actorIsSsoAdmin = await db.Users
+                    .Where(u => u.Id == actorId)
+                    .Select(u => u.IsSsoAdmin)
+                    .FirstOrDefaultAsync(ct);
+                if (!actorIsSsoAdmin)
+                {
+                    return Results.Json(
+                        new { error = "Only SSO administrators can manage admin roles." },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+            }
+
+            var user = await db.Users
+                .Include(u => u.RelayTokens)
+                .FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null)
+            {
+                return Results.NotFound();
+            }
+
+            if (user.IsSsoAdmin)
+            {
+                return Results.Json(
+                    new { error = "Cannot change role of an SSO-managed admin." },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            user.Role = newRole;
             user.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
@@ -374,6 +469,12 @@ public static class AuthEndpoints
             {
                 return Results.NotFound();
             }
+            if (user.IsSsoAdmin)
+            {
+                return Results.Json(
+                    new { error = "Cannot revoke access of an SSO-managed admin." },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
 
             // For good: a new sign-in brings the account back, but not a token that may have leaked.
             foreach (var token in user.RelayTokens)
@@ -402,6 +503,12 @@ public static class AuthEndpoints
             if (user is null)
             {
                 return Results.NotFound();
+            }
+            if (user.IsSsoAdmin)
+            {
+                return Results.Json(
+                    new { error = "Cannot delete an SSO-managed admin." },
+                    statusCode: StatusCodes.Status403Forbidden);
             }
 
             // First, while the token rows still exist: it needs them to clear the token cache.
@@ -575,7 +682,8 @@ public static class AuthEndpoints
     public static async Task<User> UpsertUserAsync(
         OrbDbContext db,
         ExternalUserVerificationResult result,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isSsoProvider = false)
     {
         var now = DateTimeOffset.UtcNow;
         var identity = await db.ExternalIdentities
@@ -589,7 +697,23 @@ public static class AuthEndpoints
             // The callsign is taken from the provider only once; after that admins edit it here.
             identity.Username = result.Username;
             identity.User.AvatarUrl = result.AvatarUrl;
-            identity.User.Role = result.Role;
+            if (isSsoProvider)
+            {
+                var wasSsoAdmin = identity.User.IsSsoAdmin;
+                identity.User.IsSsoAdmin = result.Role == UserRole.Admin;
+                if (result.Role == UserRole.Admin)
+                {
+                    identity.User.Role = UserRole.Admin;
+                }
+                else if (wasSsoAdmin)
+                {
+                    identity.User.Role = UserRole.Member;
+                }
+            }
+            else if (result.Role == UserRole.Admin)
+            {
+                identity.User.Role = UserRole.Admin;
+            }
             identity.User.IsVerified = true;
             identity.User.UpdatedAt = now;
             identity.User.LastLoginAt = now;
@@ -602,6 +726,7 @@ public static class AuthEndpoints
             Callsign = result.Callsign,
             AvatarUrl = result.AvatarUrl,
             Role = result.Role,
+            IsSsoAdmin = isSsoProvider && result.Role == UserRole.Admin,
             IsVerified = true,
             CreatedAt = now,
             UpdatedAt = now,
@@ -718,14 +843,17 @@ public static class AuthEndpoints
             _ => null
         };
 
-    private static object ToUserDto(User user) => new
+    private static object ToUserDto(User user, bool externalAuthEnabled = false) => new
     {
         id = user.Id,
         callsign = user.Callsign,
         avatarUrl = user.AvatarUrl,
         role = user.Role.ToString(),
         isVerified = user.IsVerified,
-        canViewTelemetry = user.CanViewTelemetry
+        canViewTelemetry = user.CanViewTelemetry,
+        isMuted = user.IsMuted,
+        isSsoAdmin = user.IsSsoAdmin,
+        canManageAdmins = user.Role == UserRole.Admin && (!externalAuthEnabled || user.IsSsoAdmin)
     };
 
     private static object ToProfileDto(PilotProfile profile) => new
@@ -749,6 +877,8 @@ public static class AuthEndpoints
             role = user.Role.ToString(),
             isVerified = user.IsVerified,
             canViewTelemetry = user.CanViewTelemetry,
+            isMuted = user.IsMuted,
+            isSsoAdmin = user.IsSsoAdmin,
             createdAt = user.CreatedAt,
             lastLoginAt = user.LastLoginAt,
             activeTokenCount = user.RelayTokens.Count(t => t.IsActive(now))
@@ -757,6 +887,8 @@ public static class AuthEndpoints
 
     public sealed record CreateTokenRequest(string? Label, DateTimeOffset? ExpiresAt);
     public sealed record UpdateTelemetryAccessRequest(bool CanViewTelemetry);
+    public sealed record UpdateMuteRequest(bool IsMuted);
+    public sealed record UpdateRoleRequest(string Role);
     public sealed record UpdateCallsignRequest(string? Callsign);
     public sealed record UpdatePilotProfileRequest(float? PositionHz, float? StatusHz, List<string>? DisabledFields, List<string>? DisabledCategories);
     public sealed record DevLoginRequest(string? Callsign, bool? AsAdmin, bool? CreateRelayToken);

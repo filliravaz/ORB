@@ -87,12 +87,16 @@ public sealed class RelayGrpcService(
         try
         {
             // Checked again only now that a revocation can find this stream: the token was validated before that.
-            if (!await db.RelayTokens.AnyAsync(
-                    t => t.Id == auth.TokenId && t.RevokedAt == null && t.User.IsVerified, streamCt))
+            var tokenInfo = await db.RelayTokens
+                .Where(t => t.Id == auth.TokenId && t.RevokedAt == null && t.User.IsVerified)
+                .Select(t => new { t.User.IsMuted })
+                .FirstOrDefaultAsync(streamCt);
+            if (tokenInfo is null)
             {
                 revoked = true;
                 return RelayEndReason.Revoked;
             }
+            broadcaster.SetUserMuted(auth.UserId, tokenInfo.IsMuted);
 
             // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
             var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, callCt);
@@ -162,7 +166,10 @@ public sealed class RelayGrpcService(
                         break;
 
                     case ClientPacket.PayloadOneofCase.Comms:
-                        HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, receivedMs);
+                        if (!broadcaster.IsUserMuted(auth.UserId))
+                        {
+                            HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, receivedMs);
+                        }
                         break;
 
                     case ClientPacket.PayloadOneofCase.Decision:
@@ -355,6 +362,32 @@ public sealed class RelayGrpcService(
                         AlertId = comms.TargetAlertId,
                         AckedBy = callsign,
                         TimestampMs = (ulong)ts
+                    }
+                });
+            }
+            return;
+        }
+
+        if ((comms.Kind == AlertKind.Help || comms.Kind == AlertKind.Sos)
+            && !string.IsNullOrWhiteSpace(comms.TargetAlertId))
+        {
+            if (stateStore.TryRecallAlert(comms.TargetAlertId, callsign))
+            {
+                broadcaster.BroadcastToAdmins(new WsEnvelope("alertRecall", ts, pilotId, new { alertId = comms.TargetAlertId, sender = callsign }));
+                var recallMsg = string.IsNullOrWhiteSpace(comms.Message) ? "SOS recalled" : comms.Message;
+                var standDown = stateStore.AddAlert(callsign, AlertKind.Comms.ToString(), Truncate(recallMsg), Truncate(comms.ShipName), ts);
+                broadcaster.BroadcastToAdmins(new WsEnvelope("alert", ts, pilotId, standDown));
+                broadcaster.BroadcastToGrpcClients(new ServerPacket
+                {
+                    TimestampMs = (ulong)ts,
+                    Alert = new FleetAlert
+                    {
+                        AlertId = standDown.AlertId,
+                        Sender = standDown.Sender,
+                        Kind = AlertKind.Comms,
+                        Message = standDown.Message,
+                        ShipName = standDown.ShipName,
+                        TimestampMs = (ulong)standDown.TimestampMs
                     }
                 });
             }

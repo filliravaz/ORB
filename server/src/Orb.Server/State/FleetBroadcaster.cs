@@ -22,6 +22,15 @@ public sealed class FleetBroadcaster
     private readonly ConcurrentDictionary<Guid, ActiveGrpcClient> _grpcClients = new();
     private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel, Action? OnEnded)> _adminSockets = new();
     private readonly ConcurrentDictionary<Guid, Action<WsEnvelope, string>> _recordingTaps = new();
+    private readonly ConcurrentDictionary<Guid, byte> _mutedUsers = new();
+
+    public void SetUserMuted(Guid userId, bool muted)
+    {
+        if (muted) _mutedUsers[userId] = 0;
+        else _mutedUsers.TryRemove(userId, out _);
+    }
+
+    public bool IsUserMuted(Guid userId) => _mutedUsers.ContainsKey(userId);
 
     public ActiveGrpcClient RegisterGrpcClient(
         Guid tokenId,

@@ -172,6 +172,19 @@ public sealed class LiveConnectionTests : IDisposable
         Assert.Equal("Boss", echoedAlert!.Alert.Sender);
         Assert.Equal("Need pickup", echoedAlert.Alert.Message);
 
+        // 2nd Help with TargetAlertId recalls the SOS and broadcasts a stand-down Comms alert
+        var recall = new ClientPacket
+        {
+            TimestampMs = 1002,
+            Comms = new FleetComms { Kind = AlertKind.Help, TargetAlertId = echoedAlert.Alert.AlertId, Message = "SOS recalled" }
+        };
+        await ws1.SendAsync(recall.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        var standDown = await ReceiveServerPacketAsync(ws1);
+        Assert.Equal(ServerPacket.PayloadOneofCase.Alert, standDown.PayloadCase);
+        Assert.Equal(AlertKind.Comms, standDown.Alert.Kind);
+        var alertsAfterRecall = _factory.Services.GetRequiredService<FleetStateStore>().CreateSnapshot().Alerts;
+        Assert.DoesNotContain(alertsAfterRecall, a => a.AlertId == echoedAlert.Alert.AlertId);
+
         var snapshot = _factory.Services.GetRequiredService<FleetStateStore>().CreateSnapshot();
         var pilot = Assert.Single(snapshot.Pilots);
         Assert.Equal(420f, pilot.Position?.Speed);

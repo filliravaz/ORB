@@ -100,6 +100,8 @@ pub struct OverlayGroup {
     pub opacity: f32,
     /// Compact single-strip HUD mode.
     pub compact: bool,
+    /// Temporarily show the hidden overlay when an unacked fleet alert arrives.
+    pub auto_show_on_alert: bool,
 }
 
 impl Default for OverlayGroup {
@@ -120,6 +122,7 @@ impl OverlayGroup {
             debug_line: false,
             opacity: 0.90,
             compact: false,
+            auto_show_on_alert: true,
         }
     }
 }
@@ -265,6 +268,7 @@ mod tests {
             debug_line: true,
             opacity: 0.75,
             compact: true,
+            auto_show_on_alert: false,
         };
         set_overlay(&s, &g).unwrap();
         assert_eq!(get_overlay(&s).unwrap(), g);

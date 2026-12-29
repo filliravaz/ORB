@@ -248,6 +248,12 @@ namespace Orb.Server.Data.Migrations
                     b.Property<bool>("CanViewTelemetry")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsMuted")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsSsoAdmin")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 

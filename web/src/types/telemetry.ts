@@ -167,6 +167,9 @@ export interface UserDto {
   role: 'Member' | 'Admin' | string;
   isVerified: boolean;
   canViewTelemetry: boolean;
+  isMuted?: boolean;
+  isSsoAdmin?: boolean;
+  canManageAdmins?: boolean;
 }
 
 export interface AdminUserDto extends UserDto {

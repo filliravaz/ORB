@@ -14,6 +14,8 @@ public sealed class User
     public UserRole Role { get; set; } = UserRole.Member;
     public bool IsVerified { get; set; }
     public bool CanViewTelemetry { get; set; }
+    public bool IsMuted { get; set; }
+    public bool IsSsoAdmin { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? LastLoginAt { get; set; }

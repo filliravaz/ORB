@@ -8,6 +8,7 @@ import {
   Send,
 } from 'lucide-react';
 import { sendAdminAlert } from '../../api/alerts';
+import { useAuthStore } from '../../store/authStore';
 import { useFleetStore } from '../../store/fleetStore';
 import { deriveCriticalAlerts, formatRelativeTime } from './telemetryHelpers';
 
@@ -30,6 +31,9 @@ export function CommsAlertsTab({
 }: {
   onSelectPilot?: (pilotId: string) => void;
 } = {}) {
+  const user = useAuthStore((s) => s.user);
+  const isAdmin = user?.role === 'Admin';
+  const isMuted = Boolean(user?.isMuted);
   const pilotsMap = useFleetStore((s) => s.pilots);
   const alerts = useFleetStore((s) => s.alerts);
   const events = useFleetStore((s) => s.events);
@@ -95,36 +99,45 @@ export function CommsAlertsTab({
         <div className="flex items-center justify-between">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#f1f5f9]">
             <Radio className="w-3.5 h-3.5 text-[#64748b]" />
-            Command broadcast
+            {isAdmin ? 'Command broadcast' : 'Fleet message'}
           </span>
 
-          <div className="flex rounded-md bg-[#171a22] border border-white/[0.08] p-1 text-[11px] font-medium">
-            <button
-              type="button"
-              aria-pressed={mode === 'alert'}
-              onClick={() => setMode('alert')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                mode === 'alert'
-                  ? 'bg-sky-500/20 text-sky-300'
-                  : 'text-[#64748b] hover:text-[#f1f5f9]'
-              }`}
-            >
-              Fleet alert
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === 'notice'}
-              onClick={() => setMode('notice')}
-              className={`px-2 py-1 rounded cursor-pointer ${
-                mode === 'notice'
-                  ? 'bg-amber-500/20 text-amber-200'
-                  : 'text-[#64748b] hover:text-[#f1f5f9]'
-              }`}
-            >
-              HUD notice
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex rounded-md bg-[#171a22] border border-white/[0.08] p-1 text-[11px] font-medium">
+              <button
+                type="button"
+                aria-pressed={mode === 'alert'}
+                onClick={() => setMode('alert')}
+                className={`px-2 py-1 rounded cursor-pointer ${
+                  mode === 'alert'
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'text-[#64748b] hover:text-[#f1f5f9]'
+                }`}
+              >
+                Fleet alert
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'notice'}
+                onClick={() => setMode('notice')}
+                className={`px-2 py-1 rounded cursor-pointer ${
+                  mode === 'notice'
+                    ? 'bg-amber-500/20 text-amber-200'
+                    : 'text-[#64748b] hover:text-[#f1f5f9]'
+                }`}
+              >
+                HUD notice
+              </button>
+            </div>
+          )}
         </div>
+
+        {isMuted ? (
+          <div className="rounded-md bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-200">
+            You are muted and cannot send fleet messages.
+          </div>
+        ) : (
+        <>
 
         <div className="flex gap-2">
           {mode === 'alert' ? (
@@ -196,6 +209,8 @@ export function CommsAlertsTab({
           >
             {feedback.text}
           </div>
+        )}
+        </>
         )}
       </form>
 

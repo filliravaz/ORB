@@ -114,3 +114,46 @@ test('only POIs on the ground are body-fixed; orbital landing zones and asteroid
   assert.equal(fixed('orbit_city'), null);
   assert.equal(fixed('orbit_rock'), null);
 });
+
+test('ReferenceFrameResolver picks the most specific POI or body from a > location hierarchy', () => {
+  const resolver = new ReferenceFrameResolver({
+    ...SYSTEM,
+    pois: [
+      {
+        id: 'new_babbage',
+        name: 'New Babbage',
+        category: 'landingZone',
+        systemId: 'demo',
+        parentBodyId: 'terra',
+        position: { x: 1500, y: 2000, z: 3000 },
+      },
+    ],
+  });
+
+  const at = (referenceFrame: string) =>
+    resolver.resolve({
+      callsign: 'A',
+      coords: { x: 0, y: 0, z: 0 },
+      referenceFrame,
+      aimDirection: null,
+      altitude: 0,
+      radarAltitude: 0,
+      speed: 0,
+      isLanded: true,
+    });
+
+  // Broadest -> most specific (with deeper room segment not in catalog): matches POI, not star.
+  const poiMatch = at('Sol > Terra > New Babbage > Hangar 04');
+  assert.equal(poiMatch?.matchedPoiId, 'new_babbage');
+  assert.equal(poiMatch?.x, 1500);
+
+  // Reversed order (most specific -> broadest): still picks POI over planet and star.
+  const revMatch = at('Hangar 04 > New Babbage > Terra > Sol');
+  assert.equal(revMatch?.matchedPoiId, 'new_babbage');
+  assert.equal(revMatch?.x, 1500);
+
+  // Unknown POI on known planet: falls back to planet, not star.
+  const planetMatch = at('Sol > Terra > Uncharted Cave');
+  assert.equal(planetMatch?.parentBodyId, 'terra');
+  assert.equal(planetMatch?.x, 1000);
+});

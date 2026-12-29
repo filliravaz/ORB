@@ -18,6 +18,32 @@ export function setUserTelemetryAccess(
   );
 }
 
+export function setUserMuted(
+  userId: string,
+  isMuted: boolean,
+): Promise<AdminUserDto> {
+  return apiFetch<AdminUserDto>(
+    `/api/users/${encodeURIComponent(userId)}/mute`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ isMuted }),
+    },
+  );
+}
+
+export function setUserRole(
+  userId: string,
+  role: 'Admin' | 'Member',
+): Promise<AdminUserDto> {
+  return apiFetch<AdminUserDto>(
+    `/api/users/${encodeURIComponent(userId)}/role`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    },
+  );
+}
+
 export function updateUserCallsign(
   userId: string,
   callsign: string,

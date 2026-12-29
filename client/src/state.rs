@@ -1,8 +1,11 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::proto::orb::relay::v1::{AlertKind, FleetAlert, TelemetryCategory, TelemetryProfile};
+
+/// How long an alert stays visible on the locked HUD after the pilot acknowledges it.
+pub const ACK_HIDE_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkStatus {
@@ -49,8 +52,30 @@ pub struct AlertItem {
     pub kind: AlertKind,
     pub message: String,
     pub acked_by: Vec<String>,
+    /// When the local pilot acknowledged this alert (used to auto-hide it on the locked HUD).
+    pub self_acked_at: Option<Instant>,
     #[cfg_attr(windows, allow(dead_code))]
     pub received_at: Instant,
+}
+
+impl AlertItem {
+    pub fn is_visible(&self, interactive: bool, now: Instant) -> bool {
+        interactive
+            || self
+                .self_acked_at
+                .is_none_or(|t| now.saturating_duration_since(t) < ACK_HIDE_DELAY)
+    }
+
+    pub fn ack_badge(&self) -> Option<String> {
+        if self.acked_by.is_empty() {
+            return None;
+        }
+        if self.self_acked_at.is_some() {
+            Some(format!("✓ {}", self.acked_by.len()))
+        } else {
+            Some(format!("ACK {}", self.acked_by.len()))
+        }
+    }
 }
 
 impl From<FleetAlert> for AlertItem {
@@ -61,6 +86,7 @@ impl From<FleetAlert> for AlertItem {
             kind: AlertKind::try_from(a.kind).unwrap_or(AlertKind::Comms),
             message: a.message,
             acked_by: a.acked_by,
+            self_acked_at: None,
             received_at: Instant::now(),
         }
     }
@@ -234,17 +260,33 @@ impl HudState {
                 kind: AlertKind::Help,
                 message: message.to_string(),
                 acked_by: Vec::new(),
+                self_acked_at: None,
                 received_at: Instant::now(),
             });
         }
     }
 
     pub fn mark_acked(&mut self, alert_id: &str, pilot: &str) {
-        if let Some(item) = self.alerts.iter_mut().find(|a| a.alert_id == alert_id)
-            && !item.acked_by.iter().any(|p| p == pilot)
-        {
-            item.acked_by.push(pilot.to_string());
+        let is_self = !self.server_profile.callsign.is_empty()
+            && pilot == self.server_profile.callsign;
+        if let Some(item) = self.alerts.iter_mut().find(|a| a.alert_id == alert_id) {
+            if !item.acked_by.iter().any(|p| p == pilot) {
+                item.acked_by.push(pilot.to_string());
+            }
+            if is_self {
+                item.self_acked_at.get_or_insert_with(Instant::now);
+            }
         }
+    }
+
+    pub fn visible_alerts(&self, interactive: bool, limit: usize) -> Vec<AlertItem> {
+        let now = Instant::now();
+        self.alerts
+            .iter()
+            .filter(|a| a.is_visible(interactive, now))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     pub fn latest_unacked_alert_id(&self, self_callsign: &str) -> Option<String> {
@@ -254,6 +296,24 @@ impl HudState {
                 a.alert_id != LOCAL_HELP_ID && !a.acked_by.iter().any(|p| p == self_callsign)
             })
             .map(|a| a.alert_id.clone())
+    }
+
+    pub fn active_own_sos_id(&self, self_callsign: &str) -> Option<String> {
+        if self_callsign.is_empty() {
+            return None;
+        }
+        self.alerts
+            .iter()
+            .find(|a| {
+                a.alert_id != LOCAL_HELP_ID
+                    && matches!(a.kind, AlertKind::Help | AlertKind::Sos)
+                    && a.sender == self_callsign
+            })
+            .map(|a| a.alert_id.clone())
+    }
+
+    pub fn remove_alert(&mut self, alert_id: &str) {
+        self.alerts.retain(|a| a.alert_id != alert_id);
     }
 }
 
@@ -398,5 +458,36 @@ mod tests {
             TelemetryCategory::Comms as i32,
         ];
         assert_eq!(profile_diff(&old, &new), "");
+    }
+
+    #[test]
+    fn acked_alerts_auto_hide_when_locked_and_reappear_when_interactive() {
+        let mut hud = HudState::default();
+        hud.server_profile.callsign = "Vega".into();
+        hud.push_alert(AlertItem {
+            alert_id: "a1".into(),
+            sender: "Boss".into(),
+            kind: AlertKind::Comms,
+            message: "Hold".into(),
+            acked_by: Vec::new(),
+            self_acked_at: None,
+            received_at: Instant::now(),
+        });
+
+        // Ack by another pilot keeps alert visible and shows count without self-check.
+        hud.mark_acked("a1", "Nova");
+        let item = &hud.alerts[0];
+        assert!(item.self_acked_at.is_none());
+        assert_eq!(item.ack_badge().as_deref(), Some("ACK 1"));
+        assert!(item.is_visible(false, Instant::now() + ACK_HIDE_DELAY * 10));
+
+        // Self-ack marks self_acked_at, shows checkmark + total count, hides after delay when locked.
+        hud.mark_acked("a1", "Vega");
+        let item = &hud.alerts[0];
+        let acked_at = item.self_acked_at.expect("self_acked_at must be set");
+        assert_eq!(item.ack_badge().as_deref(), Some("✓ 2"));
+        assert!(item.is_visible(false, acked_at + ACK_HIDE_DELAY - Duration::from_secs(1)));
+        assert!(!item.is_visible(false, acked_at + ACK_HIDE_DELAY));
+        assert!(item.is_visible(true, acked_at + ACK_HIDE_DELAY));
     }
 }

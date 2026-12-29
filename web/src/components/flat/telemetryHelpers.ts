@@ -223,7 +223,7 @@ export function ammoLevelMeta(raw: string | undefined | null): {
   barClass: string;
 } {
   const v = (raw || '').trim().toLowerCase();
-  if (!v) {
+  if (!v || v === 'unspecified' || v === 'unknown') {
     return { pct: 0, label: '—', textClass: 'text-slate-400', barClass: 'bg-slate-700' };
   }
   if (v.includes('empty') || v.includes('none') || v === '0') {

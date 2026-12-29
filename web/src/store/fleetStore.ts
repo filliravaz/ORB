@@ -196,6 +196,14 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       };
     }
 
+    case 'alertRecall': {
+      const data = env.data as { alertId?: string } | null | undefined;
+      if (!data?.alertId) return state;
+      return {
+        alerts: state.alerts.filter((a) => a.alertId !== data.alertId),
+      };
+    }
+
     case 'ack': {
       const ack = env.data as AlertAckDto | null | undefined;
       if (!ack) return state;
