@@ -59,6 +59,11 @@ struct SlowFields {
     /// `None` until the game reports vitals: 0 would read as a dying pilot.
     actor_health: Option<f32>,
     actor_oxygen: f32,
+    heart_rate: Option<f32>,
+    body_temperature: Option<f32>,
+    gravity: Option<f32>,
+    external_temperature: Option<f32>,
+    breathable_atmosphere: Option<bool>,
     crime_stat: u32,
     player_name: String,
     location: String,
@@ -356,6 +361,9 @@ impl TelemetryThrottler {
                 }
                 self.cached_slow.decoy_count = decoys;
                 self.cached_slow.noise_count = noise;
+            } else if frame.vehicle.is_none() {
+                self.cached_slow.decoy_count = 0;
+                self.cached_slow.noise_count = 0;
             }
             if let Some(actor) = &frame.actor {
                 if let Some(st) = &actor.state {
@@ -417,10 +425,37 @@ impl TelemetryThrottler {
                     if let Some(o) = v.oxygen.as_ref().filter(|o| o.max > 0.0) {
                         self.cached_slow.actor_oxygen = percent(o.current / o.max);
                     }
+                    self.cached_slow.heart_rate = (v.heart_rate > 0.0).then_some(v.heart_rate);
+                    self.cached_slow.body_temperature = v
+                        .body_temperature
+                        .as_ref()
+                        .map(|t| t.current)
+                        .filter(|t| t.is_finite() && *t > 0.0);
+                    self.cached_slow.gravity = v.gravity.is_finite().then_some(v.gravity);
+                }
+                if let Some(env) = &actor.environment {
+                    self.cached_slow.external_temperature =
+                        env.external_temperature.is_finite().then_some(env.external_temperature);
+                    self.cached_slow.breathable_atmosphere = Some(env.breathable_atmosphere);
                 }
             }
 
             let mut extra = HashMap::new();
+            if let Some(hr) = self.cached_slow.heart_rate {
+                extra.insert("heart_rate".to_string(), format!("{hr:.0} bpm"));
+            }
+            if let Some(bt) = self.cached_slow.body_temperature {
+                extra.insert("body_temperature".to_string(), format!("{bt:.1} °C"));
+            }
+            if let Some(g) = self.cached_slow.gravity {
+                extra.insert("gravity".to_string(), format!("{g:.2} G"));
+            }
+            if let Some(et) = self.cached_slow.external_temperature {
+                extra.insert("external_temperature".to_string(), format!("{et:.1} °C"));
+            }
+            if let Some(b) = self.cached_slow.breathable_atmosphere {
+                extra.insert("breathable_atmosphere".to_string(), b.to_string());
+            }
             if !self.cached_slow.jurisdiction.is_empty() {
                 extra.insert(
                     "jurisdiction".to_string(),
@@ -566,7 +601,11 @@ impl TelemetryThrottler {
             master_mode,
             speed,
             altitude,
-            health: hull.unwrap_or(0.0),
+            health: if has_vehicle {
+                hull.unwrap_or(0.0)
+            } else {
+                self.cached_slow.actor_health.unwrap_or(0.0)
+            },
             shield_level,
             crime_stat: self.cached_slow.crime_stat,
             location: self.cached_slow.location.clone(),
