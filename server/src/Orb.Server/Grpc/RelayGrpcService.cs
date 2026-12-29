@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Orb.Server.Auth;
@@ -8,6 +9,14 @@ using Orb.Server.State;
 using Orb.Server.WebSockets;
 
 namespace Orb.Server.Grpc;
+
+public enum RelayEndReason
+{
+    Normal,
+    Revoked,
+    Replaced,
+    Expired
+}
 
 public sealed class RelayGrpcService(
     FleetStateStore stateStore,
@@ -30,9 +39,37 @@ public sealed class RelayGrpcService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Unauthenticated stream."));
         }
 
+        var reason = await RunSessionAsync(
+            auth,
+            async ct => await requestStream.MoveNext(ct) ? requestStream.Current : null,
+            (pkt, ct) => responseStream.WriteAsync(pkt, ct),
+            "gRPC",
+            context.CancellationToken);
+
+        switch (reason)
+        {
+            case RelayEndReason.Revoked:
+                throw new RpcException(new Status(StatusCode.Unauthenticated, "Relay token was revoked."));
+            case RelayEndReason.Replaced:
+                // Tells the client not to fight the newer connection by reconnecting at once.
+                context.Status = new Status(StatusCode.Aborted, "Replaced by a newer connection of the same account.");
+                break;
+            case RelayEndReason.Expired:
+                context.Status = new Status(StatusCode.Unauthenticated, "The relay token has expired.");
+                break;
+        }
+    }
+
+    public async Task<RelayEndReason> RunSessionAsync(
+        ValidatedRelayToken auth,
+        Func<CancellationToken, Task<ClientPacket?>> readNext,
+        Func<ServerPacket, CancellationToken, Task> writePacket,
+        string transport,
+        CancellationToken callCt)
+    {
         var pilotId = auth.UserId.ToString();
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        using var ending = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, lifetime.ApplicationStopping);
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(callCt, lifetime.ApplicationStopping);
         if (auth.ExpiresAt is { } expiresAt)
         {
             // Capped at the longest timer .NET allows (49 days); a stream that old just reconnects.
@@ -42,6 +79,7 @@ public sealed class RelayGrpcService(
         var client = broadcaster.RegisterGrpcClient(auth.TokenId, auth.UserId, auth.Callsign, ending.Token);
         var streamCt = client.DisconnectCts.Token;
         Task? writerTask = null;
+        var revoked = false;
 
         try
         {
@@ -49,34 +87,35 @@ public sealed class RelayGrpcService(
             if (!await db.RelayTokens.AnyAsync(
                     t => t.Id == auth.TokenId && t.RevokedAt == null && t.User.IsVerified, streamCt))
             {
-                throw new RpcException(new Status(StatusCode.Unauthenticated, "Relay token was revoked."));
+                revoked = true;
+                return RelayEndReason.Revoked;
             }
 
             // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
-            var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, context.CancellationToken);
+            var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, callCt);
             if (profile is null)
             {
                 profile = new PilotProfile { UserId = auth.UserId };
                 db.PilotProfiles.Add(profile);
-                await db.SaveChangesAsync(context.CancellationToken);
+                await db.SaveChangesAsync(callCt);
             }
             client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
 
             // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
             stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
             broadcaster.DisconnectUser(auth.UserId, client.ConnectionId);
-            logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to gRPC relay", auth.Callsign, pilotId);
+            logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to {Transport} relay", auth.Callsign, pilotId, transport);
 
             BroadcastPresence("pilotOnline", pilotId, auth.Callsign, nowMs);
 
-            // Background writer pumping ServerPacket outbound channel to this gRPC client
+            // Background writer pumping ServerPacket outbound channel to this client
             writerTask = Task.Run(async () =>
             {
                 try
                 {
                     await foreach (var packet in client.OutboundChannel.Reader.ReadAllAsync(streamCt))
                     {
-                        await responseStream.WriteAsync(packet, streamCt);
+                        await writePacket(packet, streamCt);
                     }
                 }
                 catch (OperationCanceledException)
@@ -85,13 +124,13 @@ public sealed class RelayGrpcService(
                 }
                 catch (Exception ex)
                 {
-                    logger.LogDebug(ex, "gRPC outbound writer ended for {Callsign}", auth.Callsign);
+                    logger.LogDebug(ex, "{Transport} outbound writer ended for {Callsign}", transport, auth.Callsign);
                 }
             }, CancellationToken.None);
 
             var windowStartMs = nowMs;
             var windowPackets = 0;
-            while (await requestStream.MoveNext(streamCt))
+            while (await readNext(streamCt) is { } pkt)
             {
                 var receivedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (receivedMs - windowStartMs >= 1000)
@@ -105,8 +144,6 @@ public sealed class RelayGrpcService(
                 }
 
                 // pkt.TimestampMs is the pilot's PC clock, which can be wrong: everything uses the receive time.
-                var pkt = requestStream.Current;
-
                 switch (pkt.PayloadCase)
                 {
                     case ClientPacket.PayloadOneofCase.Position:
@@ -135,21 +172,12 @@ public sealed class RelayGrpcService(
         {
             // Stream closed, token revoked or expired, or server stopping
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or WebSocketException)
         {
-            logger.LogDebug(ex, "Pilot {Callsign} stream closed abruptly", auth.Callsign);
+            logger.LogDebug(ex, "Pilot {Callsign} {Transport} stream closed abruptly", auth.Callsign, transport);
         }
         finally
         {
-            if (client.Replaced)
-            {
-                // Tells the client not to fight the newer connection by reconnecting at once.
-                context.Status = new Status(StatusCode.Aborted, "Replaced by a newer connection of the same account.");
-            }
-            else if (auth.ExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(1)) // timers may fire slightly early
-            {
-                context.Status = new Status(StatusCode.Unauthenticated, "The relay token has expired.");
-            }
             broadcaster.UnregisterGrpcClient(client.ConnectionId);
             if (writerTask is not null)
             {
@@ -162,8 +190,22 @@ public sealed class RelayGrpcService(
                 BroadcastPresence("pilotOffline", pilotId, auth.Callsign, offMs);
             }
 
-            logger.LogInformation("Pilot {Callsign} ({PilotId}) disconnected from gRPC relay", auth.Callsign, pilotId);
+            logger.LogInformation("Pilot {Callsign} ({PilotId}) disconnected from {Transport} relay", auth.Callsign, pilotId, transport);
         }
+
+        if (revoked)
+        {
+            return RelayEndReason.Revoked;
+        }
+        if (client.Replaced)
+        {
+            return RelayEndReason.Replaced;
+        }
+        if (auth.ExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(1)) // timers may fire slightly early
+        {
+            return RelayEndReason.Expired;
+        }
+        return RelayEndReason.Normal;
     }
 
     private void HandlePosition(string pilotId, string callsign, PositionUpdate pos, long ts)

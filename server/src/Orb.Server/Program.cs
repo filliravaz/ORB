@@ -187,6 +187,7 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddSingleton<FleetStateStore>();
 builder.Services.AddSingleton<FleetBroadcaster>();
 builder.Services.AddSingleton<RelayAuthInterceptor>();
+builder.Services.AddScoped<RelayGrpcService>();
 builder.Services.AddSingleton<RecordingStore>();
 builder.Services.AddSingleton<TelemetryRecorderService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TelemetryRecorderService>());
@@ -247,6 +248,7 @@ app.MapGet("/health", (FleetStateStore state, TelemetryRecorderService recorder)
 
 // Endpoints
 app.MapGrpcService<RelayGrpcService>();
+app.MapRelayWebSocket();
 app.MapAuthEndpoints();
 app.MapAdminWebSocket();
 app.MapRecordingEndpoints();

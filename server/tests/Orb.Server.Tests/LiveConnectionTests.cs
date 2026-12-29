@@ -115,6 +115,126 @@ public sealed class LiveConnectionTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task WebSocketRelay_RejectsMissingAndInvalidToken()
+    {
+        using var noAuth = new ClientWebSocket();
+        await Assert.ThrowsAsync<WebSocketException>(() =>
+            noAuth.ConnectAsync(new Uri($"ws://localhost:{_port}/ws/relay"), CancellationToken.None));
+
+        using var badAuth = new ClientWebSocket();
+        badAuth.Options.SetRequestHeader("Authorization", "Bearer orb_live_invalid");
+        await Assert.ThrowsAsync<WebSocketException>(() =>
+            badAuth.ConnectAsync(new Uri($"ws://localhost:{_port}/ws/relay"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task WebSocketRelay_StreamsTelemetryAndHandlesReplacement()
+    {
+        var token = await LoginAsync();
+        using var ws1 = await ConnectRelayWsAsync(token);
+
+        // First server packet must be the pilot's TelemetryProfile
+        var first = await ReceiveServerPacketAsync(ws1);
+        Assert.Equal(ServerPacket.PayloadOneofCase.Profile, first.PayloadCase);
+        Assert.Equal("Boss", first.Profile.Callsign);
+
+        // Send a position update and a help alert
+        var pos = new ClientPacket
+        {
+            TimestampMs = 1000,
+            Position = new PositionUpdate { Callsign = "Ignored", Speed = 420, Altitude = 1234 }
+        };
+        await ws1.SendAsync(pos.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        var help = new ClientPacket
+        {
+            TimestampMs = 1001,
+            Comms = new FleetComms { Kind = AlertKind.Help, Message = "Need pickup", ShipName = "Gladius" }
+        };
+        await ws1.SendAsync(help.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        // Read until we see the echoed FleetAlert (skipping any FleetSummary presence packet)
+        ServerPacket? echoedAlert = null;
+        for (var i = 0; i < 4; i++)
+        {
+            var pkt = await ReceiveServerPacketAsync(ws1);
+            if (pkt.PayloadCase == ServerPacket.PayloadOneofCase.Alert)
+            {
+                echoedAlert = pkt;
+                break;
+            }
+        }
+        Assert.NotNull(echoedAlert);
+        Assert.Equal("Boss", echoedAlert!.Alert.Sender);
+        Assert.Equal("Need pickup", echoedAlert.Alert.Message);
+
+        var snapshot = _factory.Services.GetRequiredService<FleetStateStore>().CreateSnapshot();
+        var pilot = Assert.Single(snapshot.Pilots);
+        Assert.Equal(420f, pilot.Position?.Speed);
+
+        // Second WS connection with same account replaces the first with custom close code 4009
+        using var ws2 = await ConnectRelayWsAsync(token);
+        var buf = new byte[4096];
+        WebSocketReceiveResult? closeResult = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (ws1.State == WebSocketState.Open)
+        {
+            var res = await ws1.ReceiveAsync(buf, timeout.Token);
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                closeResult = res;
+                break;
+            }
+        }
+        Assert.NotNull(closeResult);
+        Assert.Equal((WebSocketCloseStatus)RelayWebSocketHandler.CloseCodeReplaced, closeResult!.CloseStatus);
+        Assert.Equal(1, _factory.Services.GetRequiredService<FleetStateStore>().OnlinePilotCount);
+    }
+
+    [Fact]
+    public async Task WebSocketRelay_RejectsOversizedMessage()
+    {
+        var token = await LoginAsync();
+        using var ws = await ConnectRelayWsAsync(token);
+        _ = await ReceiveServerPacketAsync(ws); // consume initial profile
+
+        var huge = new byte[70 * 1024];
+        await ws.SendAsync(huge, WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        var buf = new byte[4096];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        WebSocketReceiveResult? closeResult = null;
+        while (ws.State == WebSocketState.Open)
+        {
+            var res = await ws.ReceiveAsync(buf, timeout.Token);
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                closeResult = res;
+                break;
+            }
+        }
+        Assert.NotNull(closeResult);
+        Assert.Equal(WebSocketCloseStatus.MessageTooBig, closeResult!.CloseStatus);
+    }
+
+    private async Task<ClientWebSocket> ConnectRelayWsAsync(string token)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
+        await socket.ConnectAsync(new Uri($"ws://localhost:{_port}/ws/relay"), CancellationToken.None);
+        return socket;
+    }
+
+    private static async Task<ServerPacket> ReceiveServerPacketAsync(ClientWebSocket socket)
+    {
+        var buf = new byte[64 * 1024];
+        var res = await socket.ReceiveAsync(buf, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WebSocketMessageType.Binary, res.MessageType);
+        Assert.True(res.EndOfMessage);
+        return ServerPacket.Parser.ParseFrom(buf.AsSpan(0, res.Count));
+    }
+
     private async Task<string> LoginAsync()
     {
         var resp = await _http.PostAsJsonAsync("/api/dev/login", new { callsign = "Boss", asAdmin = true, createRelayToken = true });
