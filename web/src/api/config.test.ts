@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolvePublicGrpcAddress } from './config.ts';
+import { isVersionMismatch, resolvePublicGrpcAddress } from './config.ts';
 
 const LOC = {
   protocol: 'https:',
@@ -90,4 +90,12 @@ test('resolvePublicGrpcAddress rejects protocol-relative URLs and prepends schem
     resolvePublicGrpcAddress('relay.example.com/grpc', 5001, LOC),
     'https://relay.example.com/grpc',
   );
+});
+
+test('isVersionMismatch ignores dev/empty and strips leading v', () => {
+  assert.equal(isVersionMismatch('dev', 'v0.1-alpha.7'), false);
+  assert.equal(isVersionMismatch('v0.1-alpha.7', 'dev'), false);
+  assert.equal(isVersionMismatch('v0.1-alpha.7', ''), false);
+  assert.equal(isVersionMismatch('v0.1-alpha.7', '0.1-alpha.7'), false);
+  assert.equal(isVersionMismatch('v0.1-alpha.7', 'v0.1-alpha.8'), true);
 });

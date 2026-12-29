@@ -5,10 +5,35 @@ export interface RuntimeConfig {
   mapAssetsUrl: string;
 }
 
+export const CLIENT_RELEASES_URL = 'https://github.com/filliravaz/ORB/releases';
+
+export const WEB_VERSION =
+  (
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ?.VITE_ORB_VERSION ?? ''
+  ).trim() || 'dev';
+
+function normalizeVersion(v: string): string {
+  return v.trim().replace(/^v/i, '');
+}
+
+export function isVersionMismatch(
+  localVersion: string | null | undefined,
+  remoteVersion: string | null | undefined,
+): boolean {
+  const a = normalizeVersion(localVersion ?? '');
+  const b = normalizeVersion(remoteVersion ?? '');
+  if (!a || !b || a === 'dev' || b === 'dev') {
+    return false;
+  }
+  return a !== b;
+}
+
 export interface PublicServerConfig {
   publicGrpcAddress: string;
   grpcPort: number;
   grpcTls: boolean;
+  version: string;
 }
 
 const DEFAULT_CONFIG: RuntimeConfig = {
@@ -19,6 +44,7 @@ const DEFAULT_SERVER_CONFIG: PublicServerConfig = {
   publicGrpcAddress: '',
   grpcPort: 5001,
   grpcTls: true,
+  version: '',
 };
 
 let cachedConfig: RuntimeConfig | null = null;
@@ -50,7 +76,9 @@ export async function getPublicServerConfig(): Promise<PublicServerConfig> {
       typeof json.grpcTls === 'boolean'
         ? json.grpcTls
         : DEFAULT_SERVER_CONFIG.grpcTls;
-    cachedServerConfig = { publicGrpcAddress, grpcPort, grpcTls };
+    const version =
+      typeof json.version === 'string' ? json.version.trim() : '';
+    cachedServerConfig = { publicGrpcAddress, grpcPort, grpcTls, version };
     return cachedServerConfig;
   } catch {
     return DEFAULT_SERVER_CONFIG;
