@@ -234,7 +234,8 @@ app.MapGet("/api/config", (Microsoft.Extensions.Options.IOptions<ServerOptions> 
     {
         publicGrpcAddress = ServerOptions.NormalizePublicGrpcAddress(server.PublicGrpcAddress),
         grpcPort = server.GrpcPort,
-        grpcTls
+        grpcTls,
+        version = ServerOptions.AppVersion
     });
 });
 

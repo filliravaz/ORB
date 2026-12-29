@@ -1,8 +1,26 @@
+using System.Reflection;
+
 namespace Orb.Server.Configuration;
 
 public sealed class ServerOptions
 {
     public const string SectionName = "Server";
+
+    public static string AppVersion { get; } = ResolveAppVersion();
+
+    private static string ResolveAppVersion()
+    {
+        var raw = typeof(ServerOptions).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "dev";
+        }
+        var plus = raw.IndexOf('+');
+        var clean = (plus >= 0 ? raw[..plus] : raw).Trim();
+        return string.IsNullOrEmpty(clean) || clean == "1.0.0" ? "dev" : clean;
+    }
 
     public int HttpPort { get; set; } = 8080;
     public int GrpcPort { get; set; } = 5001;

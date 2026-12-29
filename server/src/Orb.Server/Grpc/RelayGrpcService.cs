@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Orb.Server.Auth;
+using Orb.Server.Configuration;
 using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Protos.Relay.V1;
@@ -38,6 +39,8 @@ public sealed class RelayGrpcService(
         {
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Unauthenticated stream."));
         }
+
+        await context.WriteResponseHeadersAsync(new Metadata { { "x-orb-version", ServerOptions.AppVersion } });
 
         var reason = await RunSessionAsync(
             auth,

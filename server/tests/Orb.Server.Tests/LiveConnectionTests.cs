@@ -132,6 +132,9 @@ public sealed class LiveConnectionTests : IDisposable
     public async Task WebSocketRelay_StreamsTelemetryAndHandlesReplacement()
     {
         var token = await LoginAsync();
+        var cfg = await _http.GetFromJsonAsync<JsonElement>("/api/config");
+        Assert.False(string.IsNullOrWhiteSpace(cfg.GetProperty("version").GetString()));
+
         using var ws1 = await ConnectRelayWsAsync(token);
 
         // First server packet must be the pilot's TelemetryProfile

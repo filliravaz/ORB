@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using Google.Protobuf;
 using Orb.Server.Auth;
+using Orb.Server.Configuration;
 using Orb.Server.Grpc;
 using Orb.Server.Protos.Relay.V1;
 
@@ -44,6 +45,7 @@ public static class RelayWebSocketHandler
             }
 
             var logger = loggerFactory.CreateLogger("Orb.Server.WebSockets.Relay");
+            context.Response.Headers["X-Orb-Version"] = ServerOptions.AppVersion;
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             var receiveBuffer = new byte[4096];
             var messageBuffer = new MemoryStream();
