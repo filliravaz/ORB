@@ -57,26 +57,34 @@ async fn wait_after_replaced(
 /// A call for help older than this is not sent any more. The `common.help_queued` text names it.
 const HELP_MAX_AGE_MS: u64 = 5 * 60 * 1000;
 
-/// Sends the pilot's call for help. The server sends it back to everyone, the pilot included;
-/// until then the relay loop shows a local entry if it could not send it.
+/// Sends the pilot's call for help, or recalls it if the pilot already has an active SOS.
 pub fn call_for_help(
     hud_state: &SharedHudState,
     profile: &SharedTelemetryProfile,
     relay_tx: &mpsc::Sender<ClientPacket>,
 ) {
-    let comms_off = profile.read().unwrap().is_comms_disabled();
+    let (comms_off, callsign) = {
+        let p = profile.read().unwrap();
+        (p.is_comms_disabled(), p.callsign.clone())
+    };
     let mut hud = hud_state.lock().unwrap();
     if comms_off {
         hud.set_local_help(Some(t("common.help_comms_off")));
         return;
     }
     hud.set_local_help(None);
+    let (target_alert_id, message) = if let Some(sos_id) = hud.active_own_sos_id(&callsign) {
+        hud.remove_alert(&sos_id);
+        (sos_id, "SOS recalled".to_string())
+    } else {
+        (String::new(), t("common.comms_help").to_string())
+    };
     let pkt = ClientPacket {
         timestamp_ms: now_ms(),
         payload: Some(client_packet::Payload::Comms(FleetComms {
             kind: AlertKind::Help as i32,
-            message: t("common.comms_help").to_string(),
-            target_alert_id: String::new(),
+            message,
+            target_alert_id,
             ship_name: hud.telemetry.ship_name.clone(),
         })),
     };
@@ -1155,6 +1163,43 @@ mod tests {
         assert!(!is_version_mismatch("v0.1-alpha.7", "dev"));
         assert!(!is_version_mismatch("v0.1-alpha.7", "0.1-alpha.7"));
         assert!(is_version_mismatch("v0.1-alpha.7", "v0.1-alpha.8"));
+    }
+
+    #[test]
+    fn second_call_for_help_recalls_active_own_sos() {
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let mut prof = TelemetryProfile::client_default();
+        prof.callsign = "Vega".into();
+        let profile: SharedTelemetryProfile = Arc::new(RwLock::new(prof));
+        let (tx, mut rx) = mpsc::channel::<ClientPacket>(8);
+
+        // 1st press sends SOS
+        call_for_help(&hud, &profile, &tx);
+        let first = rx.try_recv().unwrap();
+        let Some(client_packet::Payload::Comms(c1)) = first.payload else {
+            panic!("expected comms");
+        };
+        assert_eq!(c1.target_alert_id, "");
+
+        // Simulate server echo back into HUD
+        hud.lock().unwrap().push_alert(AlertItem {
+            alert_id: "sos-123".into(),
+            sender: "Vega".into(),
+            kind: AlertKind::Help,
+            message: c1.message,
+            acked_by: Vec::new(),
+            self_acked_at: None,
+            received_at: std::time::Instant::now(),
+        });
+
+        // 2nd press recalls that SOS and clears it from local HUD
+        call_for_help(&hud, &profile, &tx);
+        let second = rx.try_recv().unwrap();
+        let Some(client_packet::Payload::Comms(c2)) = second.payload else {
+            panic!("expected comms");
+        };
+        assert_eq!(c2.target_alert_id, "sos-123");
+        assert!(hud.lock().unwrap().alerts.is_empty());
     }
 
     #[tokio::test]

@@ -361,6 +361,32 @@ public sealed class RelayGrpcService(
             return;
         }
 
+        if ((comms.Kind == AlertKind.Help || comms.Kind == AlertKind.Sos)
+            && !string.IsNullOrWhiteSpace(comms.TargetAlertId))
+        {
+            if (stateStore.TryRecallAlert(comms.TargetAlertId, callsign))
+            {
+                broadcaster.BroadcastToAdmins(new WsEnvelope("alertRecall", ts, pilotId, new { alertId = comms.TargetAlertId, sender = callsign }));
+                var recallMsg = string.IsNullOrWhiteSpace(comms.Message) ? "SOS recalled" : comms.Message;
+                var standDown = stateStore.AddAlert(callsign, AlertKind.Comms.ToString(), Truncate(recallMsg), Truncate(comms.ShipName), ts);
+                broadcaster.BroadcastToAdmins(new WsEnvelope("alert", ts, pilotId, standDown));
+                broadcaster.BroadcastToGrpcClients(new ServerPacket
+                {
+                    TimestampMs = (ulong)ts,
+                    Alert = new FleetAlert
+                    {
+                        AlertId = standDown.AlertId,
+                        Sender = standDown.Sender,
+                        Kind = AlertKind.Comms,
+                        Message = standDown.Message,
+                        ShipName = standDown.ShipName,
+                        TimestampMs = (ulong)standDown.TimestampMs
+                    }
+                });
+            }
+            return;
+        }
+
         var alert = stateStore.AddAlert(callsign, comms.Kind.ToString(), Truncate(comms.Message), Truncate(comms.ShipName), ts);
         broadcaster.BroadcastToAdmins(new WsEnvelope("alert", ts, pilotId, alert));
         broadcaster.BroadcastToGrpcClients(new ServerPacket
