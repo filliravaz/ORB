@@ -29,7 +29,9 @@ public sealed class ServerOptions
         var trimmed = raw.Trim();
 
         if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
         {
             return Uri.TryCreate(trimmed, UriKind.Absolute, out _)
                 ? trimmed.TrimEnd('/')

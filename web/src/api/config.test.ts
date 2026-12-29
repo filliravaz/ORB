@@ -32,6 +32,10 @@ test('resolvePublicGrpcAddress preserves full URLs with port or path', () => {
     resolvePublicGrpcAddress('http://127.0.0.1:5001', 5001, LOC),
     'http://127.0.0.1:5001',
   );
+  assert.equal(
+    resolvePublicGrpcAddress('wss://relay.example.com/ws/relay/', 5001, LOC),
+    'wss://relay.example.com/ws/relay',
+  );
 });
 
 test('resolvePublicGrpcAddress expands bare ports and Nginx paths against current origin', () => {

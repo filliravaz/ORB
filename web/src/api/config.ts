@@ -72,7 +72,7 @@ export function resolvePublicGrpcAddress(
     return loc ? `${directScheme}//${loc.hostname}:${grpcPort}` : `:${grpcPort}`;
   }
 
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (/^(https?|wss?):\/\//i.test(trimmed)) {
     return trimmed;
   }
 
