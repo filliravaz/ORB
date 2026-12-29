@@ -49,10 +49,17 @@ interface FrameLookupEntry {
   label: string;
   bodyId: string | null;
   poiId: string | null;
+  isStar: boolean;
   normalizedKey: string;
   compactKey: string;
   /** Spin-frame anchor: centre of the spinning body and the anchor's offset from that centre. */
   bodyFixed: BodyFixedRef | null;
+}
+
+function entrySpecificity(entry: FrameLookupEntry): number {
+  if (entry.poiId) return 3;
+  if (!entry.isStar) return 2;
+  return 1;
 }
 
 function makeBodyFixed(entry: FrameLookupEntry, lx: number, ly: number, lz: number): BodyFixedRef | null {
@@ -148,6 +155,7 @@ export class ReferenceFrameResolver {
           label: body.name || body.id,
           bodyId: body.id,
           poiId: null,
+          isStar: body.kind === 'star',
           bodyFixed: spins ? { bodyId: body.id, center: origin, local: { x: 0, y: 0, z: 0 } } : null,
         });
       }
@@ -191,6 +199,7 @@ export class ReferenceFrameResolver {
           label: poi.name || poi.id,
           bodyId: parentId,
           poiId: poi.id,
+          isStar: false,
           bodyFixed:
             anchorLocal && bodyCenter && parentId
               ? { bodyId: parentId, center: bodyCenter, local: anchorLocal }
@@ -263,48 +272,30 @@ export class ReferenceFrameResolver {
       };
     }
 
-    const exact = this.exactMap.get(norm) ?? this.compactMap.get(compact);
-    if (exact) {
-      return {
-        x: exact.origin.x + lx,
-        y: exact.origin.y + ly,
-        z: exact.origin.z + lz,
-        resolvedFrame: exact.label,
-        isMapped: true,
-        parentBodyId: exact.bodyId,
-        matchedPoiId: exact.poiId,
-        bodyFixed: makeBodyFixed(exact, lx, ly, lz),
-      };
-    }
-
-    // Fallback suffix / token containment match for verbose game container IDs
-    // (e.g. "OOC_System_Planet_Name" matching "planet_name").
-    let bestMatch: FrameLookupEntry | null = null;
-    let bestLen = 0;
-    for (const entry of this.allEntries) {
-      if (entry.compactKey.length < 4) continue;
-      if (
-        compact.endsWith(entry.compactKey) ||
-        compact.includes(entry.compactKey)
-      ) {
-        if (entry.compactKey.length > bestLen) {
-          bestMatch = entry;
-          bestLen = entry.compactKey.length;
+    // Location hierarchies (e.g. "Stanton > microTech > New Babbage > Hangar 04"):
+    // check each segment and pick the most specific match (POI > planet/moon > star).
+    if (rawFrame.includes('>')) {
+      let best: FrameLookupEntry | null = null;
+      let bestSpec = 0;
+      let bestLen = 0;
+      for (const segment of rawFrame.split('>')) {
+        const match = this.matchKey(segment);
+        if (!match) continue;
+        const spec = entrySpecificity(match);
+        if (spec > bestSpec || (spec === bestSpec && match.compactKey.length > bestLen)) {
+          best = match;
+          bestSpec = spec;
+          bestLen = match.compactKey.length;
         }
+      }
+      if (best) {
+        return this.toResolved(best, lx, ly, lz);
       }
     }
 
-    if (bestMatch) {
-      return {
-        x: bestMatch.origin.x + lx,
-        y: bestMatch.origin.y + ly,
-        z: bestMatch.origin.z + lz,
-        resolvedFrame: bestMatch.label,
-        isMapped: true,
-        parentBodyId: bestMatch.bodyId,
-        matchedPoiId: bestMatch.poiId,
-        bodyFixed: makeBodyFixed(bestMatch, lx, ly, lz),
-      };
+    const matched = this.matchKey(rawFrame);
+    if (matched) {
+      return this.toResolved(matched, lx, ly, lz);
     }
 
     // Unknown reference frame: fall back cleanly to system-origin coords
@@ -317,5 +308,51 @@ export class ReferenceFrameResolver {
       parentBodyId: null,
       matchedPoiId: null,
     };
+  }
+
+  private toResolved(entry: FrameLookupEntry, lx: number, ly: number, lz: number): ResolvedPosition {
+    return {
+      x: entry.origin.x + lx,
+      y: entry.origin.y + ly,
+      z: entry.origin.z + lz,
+      resolvedFrame: entry.label,
+      isMapped: true,
+      parentBodyId: entry.bodyId,
+      matchedPoiId: entry.poiId,
+      bodyFixed: makeBodyFixed(entry, lx, ly, lz),
+    };
+  }
+
+  private matchKey(rawKey: string): FrameLookupEntry | null {
+    const norm = normalizeFrameKey(rawKey);
+    if (!norm) return null;
+    const compact = compactFrameKey(norm);
+
+    const exact = this.exactMap.get(norm) ?? this.compactMap.get(compact);
+    if (exact) {
+      return exact;
+    }
+
+    // Fallback suffix / token containment match for verbose game container IDs
+    // (e.g. "OOC_System_Planet_Name" matching "planet_name").
+    let bestMatch: FrameLookupEntry | null = null;
+    let bestSpec = 0;
+    let bestLen = 0;
+    for (const entry of this.allEntries) {
+      if (entry.compactKey.length < 4) continue;
+      if (
+        compact.endsWith(entry.compactKey) ||
+        compact.includes(entry.compactKey)
+      ) {
+        const spec = entrySpecificity(entry);
+        if (spec > bestSpec || (spec === bestSpec && entry.compactKey.length > bestLen)) {
+          bestMatch = entry;
+          bestSpec = spec;
+          bestLen = entry.compactKey.length;
+        }
+      }
+    }
+
+    return bestMatch;
   }
 }
