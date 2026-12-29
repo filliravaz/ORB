@@ -266,7 +266,7 @@ export class FleetStarmapLayer {
       if (latestPos && latestPos.coords) {
         if (!visual.hasPosition || latestTs !== visual.lastSampleServerTs) {
           const resolved = this.resolver.resolve(latestPos);
-          if (resolved) {
+          if (resolved && (resolved.isMapped || !isZeroCoords(latestPos.coords))) {
             const approximate = isZeroCoords(latestPos.coords);
             const anchorKey = `${resolved.parentBodyId ?? ''}|${resolved.resolvedFrame}`;
             // An approximate marker sits on its anchor: gliding to the next one would be made up.
@@ -345,6 +345,10 @@ export class FleetStarmapLayer {
                 visual.aimDir.set(vx / vLen, vy / vLen, vz / vLen);
               }
             }
+          } else {
+            visual.hasPosition = false;
+            visual.lastSampleServerTs = latestTs;
+            this.spreadDirty = true;
           }
         }
       }

@@ -156,4 +156,35 @@ test('ReferenceFrameResolver picks the most specific POI or body from a > locati
   const planetMatch = at('Sol > Terra > Uncharted Cave');
   assert.equal(planetMatch?.parentBodyId, 'terra');
   assert.equal(planetMatch?.x, 1000);
+
+  // Jump gate "<Target> Gateway" matches "<Src> - <Target> Jump Point".
+  const nyxResolver = new ReferenceFrameResolver({
+    id: 'nyx',
+    name: 'Nyx',
+    star: { id: 'nyxstar', name: 'Nyx', kind: 'star', position: { x: 0, y: 0, z: 0 }, radiusMeters: 100 },
+    bodies: [],
+    pois: [
+      {
+        id: 'jumppoint-nyx-castra',
+        name: 'Nyx - Stanton Jump Point',
+        category: 'jumpPoint',
+        poiType: 'jumpGate',
+        systemId: 'nyx',
+        parentBodyId: 'nyxstar',
+        position: { x: -13500, y: 0, z: 23380 },
+      },
+    ],
+  });
+  const gate = nyxResolver.resolve({
+    callsign: 'A',
+    coords: { x: 0, y: 0, z: 0 },
+    referenceFrame: 'Nyx > Stanton Gateway',
+    aimDirection: null,
+    altitude: 0,
+    radarAltitude: 0,
+    speed: 0,
+    isLanded: false,
+  });
+  assert.equal(gate?.matchedPoiId, 'jumppoint-nyx-castra');
+  assert.equal(gate?.x, -13500);
 });

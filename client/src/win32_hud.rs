@@ -27,15 +27,19 @@ mod imp {
         TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::System::Threading::{
+        AttachThreadInput, CreateMutexW, GetCurrentThreadId,
+    };
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-        DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-        GetWindowRect, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MSG, PostMessageW,
+        AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
+        GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MSG,
+        PostMessageW,
         PostQuitMessage,
         RegisterClassW, RegisterWindowMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, SetCursor, SetForegroundWindow, SetTimer,
@@ -114,6 +118,7 @@ mod imp {
         dpi_scale: f32,
         last_interactive: bool,
         last_visible: bool,
+        prev_foreground: HWND,
         last_render_hash: Option<u64>,
         last_db_mtime: Option<SystemTime>,
         last_render: Instant,
@@ -333,6 +338,26 @@ mod imp {
         link.publish(&st.hud_state);
     }
 
+    /// Reliably transfer foreground focus even when a fullscreen/borderless game owns focus.
+    unsafe fn focus_window(target: HWND) {
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_tid = if fg.is_null() {
+            0
+        } else {
+            unsafe { GetWindowThreadProcessId(fg, std::ptr::null_mut()) }
+        };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let attached = fg_tid != 0 && fg_tid != cur_tid
+            && unsafe { AttachThreadInput(cur_tid, fg_tid, 1) } != 0;
+        unsafe {
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+        }
+        if attached {
+            unsafe { AttachThreadInput(cur_tid, fg_tid, 0) };
+        }
+    }
+
     fn apply_click_through(hwnd: HWND, click_through: bool) {
         unsafe {
             let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -428,6 +453,16 @@ mod imp {
 
         if st.last_interactive != interactive {
             apply_click_through(st.hwnd, !interactive);
+            if interactive {
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_null() && fg != st.hwnd {
+                    st.prev_foreground = fg;
+                }
+                unsafe { focus_window(st.hwnd) };
+            } else if !st.prev_foreground.is_null() {
+                unsafe { focus_window(st.prev_foreground) };
+                st.prev_foreground = std::ptr::null_mut();
+            }
             st.last_interactive = interactive;
             st.last_render_hash = None;
         }
@@ -1379,6 +1414,7 @@ mod imp {
                 dpi_scale,
                 last_interactive: false,
                 last_visible: false,
+                prev_foreground: std::ptr::null_mut(),
                 last_render_hash: None,
                 last_db_mtime: db_mtime(),
                 last_render: Instant::now(),

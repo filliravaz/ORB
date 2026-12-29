@@ -175,9 +175,12 @@ export const PilotCard = memo(function PilotCard({
   const extTemp = extra?.ExtTemp ?? extra?.external_temperature ?? null;
   const gravity = extra?.Gravity ?? extra?.gravity ?? null;
   const breathable = extra?.Breathable ?? extra?.breathable_atmosphere ?? null;
+  const breathableLower = typeof breathable === 'string' ? breathable.trim().toLowerCase() : '';
   const isVacuum =
     isEva ||
-    (typeof breathable === 'string' && breathable.toLowerCase().startsWith('no'));
+    breathableLower.startsWith('no') ||
+    breathableLower === 'false' ||
+    breathableLower === '0';
 
   const vehicleInfo = parseVehicleInstance(st?.shipName);
   const subtitle = onFoot

@@ -177,6 +177,15 @@ export class ReferenceFrameResolver {
           if (alias) keys.add(alias);
         }
       }
+      // Game location hierarchies name jump stations "<Target> Gateway" while map assets use "<Src> - <Target> Jump Point".
+      if (poi.category === 'jumpPoint' || poi.poiType === 'jumpGate') {
+        const target =
+          poi.gateTargetSystemId ||
+          poi.name?.match(/-\s*([a-z0-9]+)\s+jump\s+point/i)?.[1];
+        if (target) {
+          keys.add(`${target} Gateway`);
+        }
+      }
 
       // Surface POIs are body-fixed: their offset from the parent body centre is in the spin frame.
       const parentId = poi.parentBodyId ?? null;
