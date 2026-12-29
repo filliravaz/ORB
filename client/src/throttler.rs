@@ -248,14 +248,16 @@ impl TelemetryThrottler {
                 shield_faces = shields.faces.clone();
             }
             if let Some(mm) = &vs.master_mode {
-                master_mode = match VehicleMasterMode::try_from(mm.mode) {
+                let mode = VehicleMasterMode::try_from(mm.mode);
+                master_mode = match mode {
                     Ok(VehicleMasterMode::Navigation) => "NAV",
                     Ok(VehicleMasterMode::Scm) => "SCM",
                     Ok(VehicleMasterMode::Stealth) => "STL",
                     _ => "---",
                 }
                 .to_string();
-                qdrv_spooled = mm.spooled;
+                // mm.spooled means the current master mode is active (including SCM), not QT.
+                qdrv_spooled = matches!(mode, Ok(VehicleMasterMode::Navigation)) && mm.spooled;
             }
             if let Some(flight) = &vs.flight {
                 if let Some(st) = &flight.state {
@@ -335,6 +337,12 @@ impl TelemetryThrottler {
                         self.cached_slow.boost_reserves = boost.reserves;
                     }
                 }
+            } else {
+                self.cached_slow.ship_name.clear();
+                self.cached_slow.ship_class.clear();
+                self.cached_slow.hydrogen_fuel = 0.0;
+                self.cached_slow.quantum_fuel = None;
+                self.cached_slow.boost_reserves = 0.0;
             }
             if let Some(weapons) = &frame.weapons {
                 let mut decoys = 0u32;
@@ -548,8 +556,13 @@ impl TelemetryThrottler {
         }
         self.last_fast_send = now;
 
+        let has_vehicle = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()).is_some();
         let view = TelemetryView {
-            ship_name: self.cached_slow.ship_name.clone(),
+            ship_name: if has_vehicle {
+                self.cached_slow.ship_name.clone()
+            } else {
+                String::new()
+            },
             master_mode,
             speed,
             altitude,

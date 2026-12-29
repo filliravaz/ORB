@@ -244,7 +244,7 @@ export const PilotCard = memo(function PilotCard({
               </span>
             ) : (
               <>
-                {st?.qdrvSpooled && (
+                {st?.qdrvSpooled && st?.masterMode !== 'SCM' && (
                   <span className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-sky-500/15 border border-sky-400/35 text-sky-300 text-[10px] font-medium mono-telemetry leading-tight">
                     <Zap className="w-2.5 h-2.5" />
                     QT

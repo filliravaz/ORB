@@ -155,7 +155,7 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
               {st.crewRole}
             </span>
           )}
-          {st?.qdrvSpooled && (
+          {st?.qdrvSpooled && st?.masterMode !== 'SCM' && (
             <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-300 font-medium">
               QT spooled
             </span>
@@ -350,15 +350,22 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
         </div>
 
         {ammo ? (
+          (() => {
+            const ammoBuckets = [
+              { label: 'ALL', val: ammo.overall },
+              { label: 'GUN', val: ammo.guns },
+              { label: 'MSL', val: ammo.missiles },
+              { label: 'TRP', val: ammo.torpedoes },
+              { label: 'BMB', val: ammo.bombs },
+            ];
+            const hasWeaponAmmo = ammoBuckets.some(
+              (b) => ammoLevelMeta(b.val).label !== '—',
+            );
+            return (
           <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-2 text-[11px] mono-telemetry">
+            {hasWeaponAmmo && (
             <div className="grid grid-cols-5 gap-1 text-center">
-              {[
-                { label: 'ALL', val: ammo.overall },
-                { label: 'GUN', val: ammo.guns },
-                { label: 'MSL', val: ammo.missiles },
-                { label: 'TRP', val: ammo.torpedoes },
-                { label: 'BMB', val: ammo.bombs },
-              ].map((item) => {
+              {ammoBuckets.map((item) => {
                 const meta = ammoLevelMeta(item.val);
                 return (
                   <div
@@ -380,7 +387,8 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
                 );
               })}
             </div>
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.08]">
+            )}
+            <div className={`grid grid-cols-2 gap-2${hasWeaponAmmo ? ' pt-2 border-t border-white/[0.08]' : ''}`}>
               <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
                 <span className="text-[#64748b]">Decoys</span>
                 <span className="text-[#f1f5f9] font-medium text-xs">
@@ -395,6 +403,8 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
               </div>
             </div>
           </div>
+            );
+          })()
         ) : (
           <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
             No ammo telemetry reported
