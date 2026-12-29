@@ -24,3 +24,10 @@ export function sendAdminAlert(
     body: JSON.stringify(req),
   });
 }
+
+export function dismissAlert(alertId: string): Promise<void> {
+  return apiFetch<void>(
+    `/api/fleet/alerts/${encodeURIComponent(alertId)}`,
+    { method: 'DELETE' },
+  );
+}

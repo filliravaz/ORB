@@ -183,6 +183,41 @@ public static class AdminWebSocketHandler
 
             return Results.Created($"/api/fleet/alerts/{alert.AlertId}", alert);
         }).RequireAuthorization("TelemetryViewer");
+
+        // Dismiss a stale alert (e.g. SOS) across all connected dashboards
+        app.MapDelete("/api/fleet/alerts/{alertId}", async (
+            string alertId,
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster,
+            CancellationToken ct) =>
+        {
+            if (!AuthEndpoints.TryGetUserId(principal, out var userId))
+            {
+                return Results.Forbid();
+            }
+
+            var isMuted = await db.Users
+                .Where(u => u.Id == userId)
+                .Select(u => u.IsMuted)
+                .FirstOrDefaultAsync(ct);
+            if (isMuted)
+            {
+                return Results.Json(
+                    new { error = "You are muted and cannot dismiss alerts." },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!stateStore.TryDismissAlert(alertId))
+            {
+                return Results.NotFound();
+            }
+
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("alertRecall", ts, Data: new { alertId }));
+            return Results.NoContent();
+        }).RequireAuthorization("TelemetryViewer");
     }
 
     public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)
