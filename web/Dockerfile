@@ -2,6 +2,8 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
+ARG ORB_VERSION=dev
+ENV VITE_ORB_VERSION=$ORB_VERSION
 COPY . .
 RUN npm run build
 

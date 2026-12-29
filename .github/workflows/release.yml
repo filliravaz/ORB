@@ -144,6 +144,8 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           push: true
+          build-args: |
+            ORB_VERSION=${{ needs.meta.outputs.tag }}
           tags: ${{ steps.docker_meta.outputs.tags }}
           labels: ${{ steps.docker_meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
@@ -207,6 +209,8 @@ jobs:
 
       - name: Build release binary
         working-directory: client
+        env:
+          ORB_VERSION: ${{ needs.meta.outputs.tag }}
         run: cargo build --release
 
       - name: Package Windows binary

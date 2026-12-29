@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   KeyRound,
@@ -9,7 +10,13 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
+import {
+  getPublicServerConfig,
+  isVersionMismatch,
+  WEB_VERSION,
+} from './api/config';
 import { createToken, listTokens, revokeToken, rotateToken } from './api/tokens';
 import { FleetWsClient } from './api/wsClient';
 import { UsersPage } from './components/admin/UsersPage';
@@ -379,6 +386,20 @@ export function App() {
   const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(() =>
     getLegalDocFromHash(),
   );
+  const [serverVersion, setServerVersion] = useState('');
+  const [versionBannerDismissed, setVersionBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getPublicServerConfig().then((cfg) => {
+      if (!cancelled) {
+        setServerVersion(cfg.version);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setLegalDoc(getLegalDocFromHash());
@@ -469,9 +490,52 @@ export function App() {
     return <LoginGate />;
   }
 
+  const showVersionMismatch =
+    !versionBannerDismissed && isVersionMismatch(WEB_VERSION, serverVersion);
+
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden bg-[#0c0d10] text-[#f1f5f9]">
       <TopBar onOpenTokens={() => setTokensOpen(true)} />
+
+      {showVersionMismatch && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 px-4 py-2 bg-amber-500/15 border-b border-amber-400/30 text-xs text-amber-200"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle
+              className="w-3.5 h-3.5 text-amber-400 shrink-0"
+              strokeWidth={1.75}
+            />
+            <span className="truncate">
+              Version mismatch: web viewer{' '}
+              <code className="mono-telemetry text-amber-100">{WEB_VERSION}</code>{' '}
+              vs server{' '}
+              <code className="mono-telemetry text-amber-100">
+                {serverVersion}
+              </code>
+              . Refresh or update your deployment.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition-colors cursor-pointer"
+            >
+              Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => setVersionBannerDismissed(true)}
+              aria-label="Dismiss version mismatch notice"
+              className="p-1 rounded-md text-amber-300/80 hover:text-amber-100 hover:bg-white/[0.06] transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {!canViewTelemetry ? (
