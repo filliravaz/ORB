@@ -8,8 +8,9 @@ COPY proto/ proto/
 COPY server/src/Orb.Server/Orb.Server.csproj server/src/Orb.Server/
 RUN dotnet restore server/src/Orb.Server/Orb.Server.csproj
 
+ARG ORB_VERSION=dev
 COPY server/src/Orb.Server/ server/src/Orb.Server/
-RUN dotnet publish server/src/Orb.Server/Orb.Server.csproj -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish server/src/Orb.Server/Orb.Server.csproj -c Release -o /app/publish /p:UseAppHost=false /p:InformationalVersion=$ORB_VERSION /p:IncludeSourceRevisionInInformationalVersion=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app

@@ -1,4 +1,12 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let version = std::env::var("ORB_VERSION")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "dev".into());
+    println!("cargo:rustc-env=ORB_VERSION={version}");
+    println!("cargo:rerun-if-env-changed=ORB_VERSION");
+
     let protoc_path = protoc_bin_vendored::protoc_bin_path()?;
     // SAFETY: build script runs single-threaded before cargo invokes rustc.
     unsafe {
