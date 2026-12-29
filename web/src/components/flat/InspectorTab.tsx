@@ -65,7 +65,9 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
   const fuel = st?.fuel ?? null;
   const ammo = st?.ammo ?? null;
   const ann = st?.annunciators ?? null;
-  const extraEntries = st?.extra ? Object.entries(st.extra) : [];
+  const extraEntries = st?.extra
+    ? Object.entries(st.extra).sort(([a], [b]) => a.localeCompare(b))
+    : [];
   const isOnFoot = isPilotOnFoot(pilot);
   const showVehicleSections = !isOnFoot;
   const assignedRole =
