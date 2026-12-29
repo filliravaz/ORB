@@ -314,4 +314,65 @@ public sealed class AccessControlTests : IDisposable
         var first = await ws.ReceiveAsync(new byte[64 * 1024], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(WebSocketMessageType.Close, first.MessageType);
     }
+
+    [Fact]
+    public async Task TelemetryViewer_CanSendFleetAlerts_UntilMuted()
+    {
+        var (admin, _, _) = await LoginAsync("MuteAdmin", admin: true);
+        var (viewer, viewerId, _) = await LoginAsync("ViewerPilot", admin: false);
+
+        // Without view permission: 403
+        var denied = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Hi", kind = "Comms" });
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        // Grant telemetry view access -> can send fleet alert, but still cannot send HUD notice
+        (await admin.PatchAsJsonAsync($"/api/users/{viewerId}/telemetry-access", new { canViewTelemetry = true }))
+            .EnsureSuccessStatusCode();
+        var okAlert = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Rally at CRU-L1", kind = "Comms" });
+        Assert.Equal(HttpStatusCode.Created, okAlert.StatusCode);
+
+        var noticeDenied = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { mode = "notice", message = "Admin only" });
+        Assert.Equal(HttpStatusCode.Forbidden, noticeDenied.StatusCode);
+
+        // Mute viewer -> 403 on fleet alert
+        (await admin.PatchAsJsonAsync($"/api/users/{viewerId}/mute", new { isMuted = true }))
+            .EnsureSuccessStatusCode();
+        var mutedResp = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Spam", kind = "Comms" });
+        Assert.Equal(HttpStatusCode.Forbidden, mutedResp.StatusCode);
+
+        // Unmute viewer -> allowed again
+        (await admin.PatchAsJsonAsync($"/api/users/{viewerId}/mute", new { isMuted = false }))
+            .EnsureSuccessStatusCode();
+        var unmutedResp = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Back", kind = "Comms" });
+        Assert.Equal(HttpStatusCode.Created, unmutedResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task SsoAdmin_CanPromoteMembers_AndCannotBeDemotedOrDeleted()
+    {
+        var (ssoAdmin, ssoAdminId, _) = await LoginAsync("SsoOwner", admin: true);
+        var (member, memberId, _) = await LoginAsync("FleetCmd", admin: false);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrbDbContext>();
+            (await db.Users.FirstAsync(u => u.Id == ssoAdminId)).IsSsoAdmin = true;
+            await db.SaveChangesAsync();
+        }
+
+        // SSO admin promotes member to Admin
+        (await ssoAdmin.PatchAsJsonAsync($"/api/users/{memberId}/role", new { role = "Admin" }))
+            .EnsureSuccessStatusCode();
+
+        // Promoted admin can list users, but CANNOT demote, revoke, or delete the SSO admin
+        Assert.Equal(HttpStatusCode.OK, (await member.GetAsync("/api/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PatchAsJsonAsync($"/api/users/{ssoAdminId}/role", new { role = "Member" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.PostAsync($"/api/users/{ssoAdminId}/revoke-access", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.DeleteAsync($"/api/users/{ssoAdminId}")).StatusCode);
+
+        // SSO admin can demote the promoted member back to Member
+        (await ssoAdmin.PatchAsJsonAsync($"/api/users/{memberId}/role", new { role = "Member" }))
+            .EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/users")).StatusCode);
+    }
 }
