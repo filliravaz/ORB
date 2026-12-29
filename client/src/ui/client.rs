@@ -439,9 +439,10 @@ fn connection_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 input_box(ui, &mut app.ui.server_grpc_addr, 340.0, "https://127.0.0.1:5001", false);
                 if !app.ui.server_grpc_addr.trim().is_empty()
                     && !app.ui.server_grpc_addr.trim().starts_with("https://")
+                    && !app.ui.server_grpc_addr.trim().starts_with("wss://")
                 {
                     ui.label(
-                        egui::RichText::new("⚠ Non-TLS relay URL — use https:// for gRPC over TLS.")
+                        egui::RichText::new("⚠ Non-TLS relay URL — use https:// or wss:// for TLS.")
                             .size(11.0)
                             .color(WARN),
                     );

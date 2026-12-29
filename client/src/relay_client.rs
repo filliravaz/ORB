@@ -1,9 +1,15 @@
 use std::time::Duration;
 
 use eframe::egui;
+use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_tungstenite::tungstenite::{
+    Error as WsError, Message as WsMessage, client::IntoClientRequest,
+    http::{HeaderValue, StatusCode as HttpStatusCode, header::AUTHORIZATION},
+};
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
@@ -21,6 +27,12 @@ use crate::state::{
 /// Pause after another PC took over this account. Reconnecting at once would make the two
 /// PCs throw each other out in a loop. Saving a token ends the pause.
 const REPLACED_PAUSE: Duration = Duration::from_secs(300);
+
+/// Custom WebSocket close codes matching `RelayWebSocketHandler` on `orb-server`.
+const WS_CLOSE_UNAUTHENTICATED: u16 = 4001;
+const WS_CLOSE_REPLACED: u16 = 4009;
+/// Keeps WebSocket connections alive through Cloudflare's ~100 s idle timeout.
+const WS_PING_INTERVAL: Duration = Duration::from_secs(25);
 
 /// Waits out the pause, and then until the game runs here: an idle PC must not
 /// throw out the one that is being played on.
@@ -180,41 +192,200 @@ pub async fn run_relay_loop(
         let server_grpc_addr = relay_addr_rx.borrow_and_update().clone();
         set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connecting);
 
-        let connect = connect_channel(&config, &server_grpc_addr);
-        match unsent.keep_during(&mut outbound_rx, connect).await {
-            Ok(channel) => {
-                let auth_token = auth_token_rx.borrow_and_update().clone();
-                let mut client = RelayServiceClient::new(channel);
-                let (stream_tx, stream_rx) = mpsc::channel::<ClientPacket>(128);
+        if let Some(ws_url) = ws_relay_url(&server_grpc_addr) {
+            let auth_token = auth_token_rx.borrow_and_update().clone();
+            match unsent
+                .keep_during(&mut outbound_rx, connect_ws(&ws_url, &auth_token))
+                .await
+            {
+                Ok(ws_stream) => {
+                    backoff = Duration::from_secs(1);
+                    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
 
-                let mut req = Request::new(ReceiverStream::new(stream_rx));
-                if !auth_token.is_empty()
-                    && let Ok(val) = MetadataValue::try_from(format!("Bearer {auth_token}"))
-                {
-                    req.metadata_mut().insert("authorization", val);
-                }
+                    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+                    let (stream_tx, mut stream_rx) = mpsc::channel::<ClientPacket>(128);
+                    unsent.replay(&stream_tx).await;
 
-                match unsent.keep_during(&mut outbound_rx, client.stream_relay(req)).await {
-                    Ok(response) => {
-                        backoff = Duration::from_secs(1);
-                        set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
-
-                        unsent.replay(&stream_tx).await;
-
-                        let mut inbound = response.into_inner();
-
+                    let writer = tokio::spawn(async move {
+                        let mut ping = tokio::time::interval(WS_PING_INTERVAL);
+                        ping.tick().await;
                         loop {
                             tokio::select! {
-                                maybe_pkt = outbound_rx.recv() => {
-                                    match maybe_pkt {
-                                        Some(pkt) => match stream_tx.try_send(pkt) {
-                                            Ok(()) => {}
-                                            // The server stopped reading: telemetry can be
-                                            // dropped, the rest needs a new connection.
-                                            Err(TrySendError::Full(pkt))
-                                                if !is_help(&pkt) && !is_decision(&pkt) => {}
+                                maybe_pkt = stream_rx.recv() => match maybe_pkt {
+                                    Some(pkt) => {
+                                        if ws_tx.send(WsMessage::Binary(pkt.encode_to_vec().into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    None => {
+                                        let _ = ws_tx.close().await;
+                                        break;
+                                    }
+                                },
+                                _ = ping.tick() => {
+                                    if ws_tx.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    loop {
+                        tokio::select! {
+                            maybe_pkt = outbound_rx.recv() => {
+                                match maybe_pkt {
+                                    Some(pkt) => match stream_tx.try_send(pkt) {
+                                        Ok(()) => {}
+                                        Err(TrySendError::Full(pkt))
+                                            if !is_help(&pkt) && !is_decision(&pkt) => {}
+                                        Err(err) => {
+                                            unsent.keep(err.into_inner());
+                                            set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                                            break;
+                                        }
+                                    },
+                                    None => {
+                                        drop(stream_tx);
+                                        let _ = writer.await;
+                                        return;
+                                    }
+                                }
+                            }
+                            maybe_in = ws_rx.next() => {
+                                match maybe_in {
+                                    Some(Ok(WsMessage::Binary(bytes))) => {
+                                        match ServerPacket::decode(bytes.as_ref()) {
+                                            Ok(pkt) => handle_server_packet(
+                                                pkt,
+                                                &hud_state,
+                                                &profile,
+                                                &egui_ctx_rx,
+                                                &mut last_rev,
+                                            ),
                                             Err(err) => {
-                                                unsent.keep(err.into_inner());
+                                                tracing::warn!("Invalid protobuf on WS relay: {err}");
+                                                set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Text(_) | WsMessage::Frame(_))) => {}
+                                    Some(Ok(WsMessage::Close(frame))) => {
+                                        let code = frame.as_ref().map(|f| u16::from(f.code));
+                                        let reason = frame.as_ref().map(|f| f.reason.to_string()).unwrap_or_default();
+                                        if code == Some(WS_CLOSE_REPLACED) {
+                                            replaced = true;
+                                            set_status(&hud_state, &egui_ctx_rx, LinkStatus::Error(reason));
+                                        } else if code == Some(WS_CLOSE_UNAUTHENTICATED) {
+                                            set_status(&hud_state, &egui_ctx_rx, LinkStatus::Unauthenticated);
+                                        } else {
+                                            tracing::warn!("WS relay closed by server ({code:?}): {reason}");
+                                            set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                                        }
+                                        break;
+                                    }
+                                    Some(Err(err)) => {
+                                        tracing::warn!("WS relay error: {err}");
+                                        set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                                        break;
+                                    }
+                                    None => {
+                                        tracing::warn!("WS relay stream ended");
+                                        set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                                        break;
+                                    }
+                                }
+                            }
+                            res = auth_token_rx.changed(), if token_rx_open => {
+                                if res.is_ok() {
+                                    reconnect_now = true;
+                                    break;
+                                }
+                                token_rx_open = false;
+                            }
+                            res = relay_addr_rx.changed(), if addr_rx_open => {
+                                if res.is_ok() {
+                                    reconnect_now = true;
+                                    break;
+                                }
+                                addr_rx_open = false;
+                            }
+                        }
+                    }
+
+                    drop(stream_tx);
+                    writer.abort();
+                }
+                Err(WsConnectError::Unauthenticated) => {
+                    tracing::warn!("WS relay rejected token (401)");
+                    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Unauthenticated);
+                }
+                Err(WsConnectError::Other(err)) => {
+                    tracing::debug!("WS relay connect failed: {err}");
+                    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                }
+            }
+        } else {
+            let connect = connect_channel(&config, &server_grpc_addr);
+            match unsent.keep_during(&mut outbound_rx, connect).await {
+                Ok(channel) => {
+                    let auth_token = auth_token_rx.borrow_and_update().clone();
+                    let mut client = RelayServiceClient::new(channel);
+                    let (stream_tx, stream_rx) = mpsc::channel::<ClientPacket>(128);
+
+                    let mut req = Request::new(ReceiverStream::new(stream_rx));
+                    if !auth_token.is_empty()
+                        && let Ok(val) = MetadataValue::try_from(format!("Bearer {auth_token}"))
+                    {
+                        req.metadata_mut().insert("authorization", val);
+                    }
+
+                    match unsent.keep_during(&mut outbound_rx, client.stream_relay(req)).await {
+                        Ok(response) => {
+                            backoff = Duration::from_secs(1);
+                            set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
+
+                            unsent.replay(&stream_tx).await;
+
+                            let mut inbound = response.into_inner();
+
+                            loop {
+                                tokio::select! {
+                                    maybe_pkt = outbound_rx.recv() => {
+                                        match maybe_pkt {
+                                            Some(pkt) => match stream_tx.try_send(pkt) {
+                                                Ok(()) => {}
+                                                // The server stopped reading: telemetry can be
+                                                // dropped, the rest needs a new connection.
+                                                Err(TrySendError::Full(pkt))
+                                                    if !is_help(&pkt) && !is_decision(&pkt) => {}
+                                                Err(err) => {
+                                                    unsent.keep(err.into_inner());
+                                                    set_status(
+                                                        &hud_state,
+                                                        &egui_ctx_rx,
+                                                        LinkStatus::Disconnected,
+                                                    );
+                                                    break;
+                                                }
+                                            },
+                                            None => return, // App shutting down
+                                        }
+                                    }
+                                    maybe_in = inbound.message() => {
+                                        match maybe_in {
+                                            Ok(Some(pkt)) => {
+                                                handle_server_packet(
+                                                    pkt,
+                                                    &hud_state,
+                                                    &profile,
+                                                    &egui_ctx_rx,
+                                                    &mut last_rev,
+                                                );
+                                            }
+                                            Ok(None) => {
+                                                tracing::warn!("Relay stream closed by server");
                                                 set_status(
                                                     &hud_state,
                                                     &egui_ctx_rx,
@@ -222,71 +393,48 @@ pub async fn run_relay_loop(
                                                 );
                                                 break;
                                             }
-                                        },
-                                        None => return, // App shutting down
-                                    }
-                                }
-                                maybe_in = inbound.message() => {
-                                    match maybe_in {
-                                        Ok(Some(pkt)) => {
-                                            handle_server_packet(
-                                                pkt,
-                                                &hud_state,
-                                                &profile,
-                                                &egui_ctx_rx,
-                                                &mut last_rev,
-                                            );
+                                            Err(err) => {
+                                                tracing::warn!("Relay stream error: {err}");
+                                                replaced = err.code() == tonic::Code::Aborted;
+                                                set_status(
+                                                    &hud_state,
+                                                    &egui_ctx_rx,
+                                                    relay_err_status(&err),
+                                                );
+                                                break;
+                                            }
                                         }
-                                        Ok(None) => {
-                                            tracing::warn!("Relay stream closed by server");
-                                            set_status(
-                                                &hud_state,
-                                                &egui_ctx_rx,
-                                                LinkStatus::Disconnected,
-                                            );
+                                    }
+                                    res = auth_token_rx.changed(), if token_rx_open => {
+                                        // The UI saved a new (or empty) relay token:
+                                        // break so the outer loop reconnects; the
+                                        // fresh bearer is read at connect time.
+                                        if res.is_ok() {
+                                            reconnect_now = true;
                                             break;
                                         }
-                                        Err(err) => {
-                                            tracing::warn!("Relay stream error: {err}");
-                                            replaced = err.code() == tonic::Code::Aborted;
-                                            set_status(
-                                                &hud_state,
-                                                &egui_ctx_rx,
-                                                relay_err_status(&err),
-                                            );
+                                        token_rx_open = false;
+                                    }
+                                    res = relay_addr_rx.changed(), if addr_rx_open => {
+                                        if res.is_ok() {
+                                            reconnect_now = true;
                                             break;
                                         }
+                                        addr_rx_open = false;
                                     }
-                                }
-                                res = auth_token_rx.changed(), if token_rx_open => {
-                                    // The UI saved a new (or empty) relay token:
-                                    // break so the outer loop reconnects; the
-                                    // fresh bearer is read at connect time.
-                                    if res.is_ok() {
-                                        reconnect_now = true;
-                                        break;
-                                    }
-                                    token_rx_open = false;
-                                }
-                                res = relay_addr_rx.changed(), if addr_rx_open => {
-                                    if res.is_ok() {
-                                        reconnect_now = true;
-                                        break;
-                                    }
-                                    addr_rx_open = false;
                                 }
                             }
                         }
-                    }
-                    Err(err) => {
-                        tracing::warn!("Relay Connect RPC failed: {err}");
-                        set_status(&hud_state, &egui_ctx_rx, relay_err_status(&err));
+                        Err(err) => {
+                            tracing::warn!("Relay Connect RPC failed: {err}");
+                            set_status(&hud_state, &egui_ctx_rx, relay_err_status(&err));
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                tracing::debug!("Relay TLS/channel connect failed: {err}");
-                set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                Err(err) => {
+                    tracing::debug!("Relay TLS/channel connect failed: {err}");
+                    set_status(&hud_state, &egui_ctx_rx, LinkStatus::Disconnected);
+                }
             }
         }
 
@@ -296,9 +444,11 @@ pub async fn run_relay_loop(
             let pause = wait_after_replaced(&hud_state, &mut auth_token_rx, REPLACED_PAUSE);
             unsent.keep_during(&mut outbound_rx, pause).await;
         } else {
+            // Small jitter avoids a thundering herd when a CDN edge drops all pilots at once.
+            let jitter = Duration::from_millis(now_ms() % 500);
             let wait = async {
                 tokio::select! {
-                    _ = tokio::time::sleep(backoff) => {
+                    _ = tokio::time::sleep(backoff + jitter) => {
                         backoff = (backoff * 2).min(max_backoff);
                     }
                     res = auth_token_rx.changed(), if token_rx_open => {
@@ -319,6 +469,63 @@ pub async fn run_relay_loop(
             };
             unsent.keep_during(&mut outbound_rx, wait).await;
         }
+    }
+}
+
+/// Returns the WebSocket URL if `addr` targets the WebSocket relay (`ws://`, `wss://`,
+/// or an `http(s)://` URL whose path contains `/ws/`). Returns `None` for gRPC URLs.
+fn ws_relay_url(addr: &str) -> Option<String> {
+    let trimmed = addr.trim().trim_end_matches('/');
+    if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+        return Some(trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://")
+        && rest.contains("/ws/")
+    {
+        return Some(format!("wss://{rest}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://")
+        && rest.contains("/ws/")
+    {
+        return Some(format!("ws://{rest}"));
+    }
+    None
+}
+
+enum WsConnectError {
+    Unauthenticated,
+    Other(String),
+}
+
+// shortcut: wss:// uses webpki-roots only; add a custom rustls ClientConfig if custom CA certs are needed for WS.
+async fn connect_ws(
+    ws_url: &str,
+    auth_token: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    WsConnectError,
+> {
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| WsConnectError::Other(e.to_string()))?;
+    if !auth_token.is_empty()
+        && let Ok(val) = HeaderValue::from_str(&format!("Bearer {auth_token}"))
+    {
+        req.headers_mut().insert(AUTHORIZATION, val);
+    }
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    {
+        Ok(Ok((stream, _))) => Ok(stream),
+        Ok(Err(WsError::Http(resp))) if resp.status() == HttpStatusCode::UNAUTHORIZED => {
+            Err(WsConnectError::Unauthenticated)
+        }
+        Ok(Err(err)) => Err(WsConnectError::Other(err.to_string())),
+        Err(_) => Err(WsConnectError::Other("connect timed out".into())),
     }
 }
 
@@ -876,5 +1083,133 @@ mod tests {
             hud.lock().unwrap().pending_profile.as_ref().map(|p| p.revision),
             Some(3)
         );
+    }
+
+    #[test]
+    fn ws_relay_url_detects_ws_and_http_ws_paths() {
+        assert_eq!(
+            ws_relay_url("wss://orb.example.com/ws/relay/").as_deref(),
+            Some("wss://orb.example.com/ws/relay")
+        );
+        assert_eq!(
+            ws_relay_url("ws://127.0.0.1:8080/ws/relay").as_deref(),
+            Some("ws://127.0.0.1:8080/ws/relay")
+        );
+        assert_eq!(
+            ws_relay_url("https://orb.example.com/ws/relay").as_deref(),
+            Some("wss://orb.example.com/ws/relay")
+        );
+        assert_eq!(
+            ws_relay_url("http://127.0.0.1:8080/ws/relay").as_deref(),
+            Some("ws://127.0.0.1:8080/ws/relay")
+        );
+        assert_eq!(ws_relay_url("https://orb.example.com/grpc"), None);
+        assert_eq!(ws_relay_url("https://127.0.0.1:5001"), None);
+    }
+
+    #[tokio::test]
+    async fn ws_relay_streams_protobuf_and_handles_custom_close_code() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let got_auth = Arc::new(Mutex::new(String::new()));
+        let got_auth_bg = Arc::clone(&got_auth);
+        let (received_tx, mut received_rx) = mpsc::channel::<ClientPacket>(4);
+
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                sock,
+                move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                      resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    if let Some(h) = req.headers().get(AUTHORIZATION) {
+                        *got_auth_bg.lock().unwrap() = h.to_str().unwrap_or_default().to_string();
+                    }
+                    Ok(resp)
+                },
+            )
+            .await
+            .unwrap();
+
+            // Push initial profile packet
+            let profile_pkt = ServerPacket {
+                timestamp_ms: 1,
+                payload: Some(server_packet::Payload::Profile(TelemetryProfile {
+                    revision: 1,
+                    callsign: "Vega".into(),
+                    ..TelemetryProfile::client_default()
+                })),
+            };
+            ws.send(WsMessage::Binary(profile_pkt.encode_to_vec().into()))
+                .await
+                .unwrap();
+
+            // Wait for a ClientPacket from the client
+            if let Some(Ok(WsMessage::Binary(bytes))) = ws.next().await {
+                let pkt = ClientPacket::decode(bytes.as_ref()).unwrap();
+                let _ = received_tx.send(pkt).await;
+            }
+
+            // Close with 4001 (unauthenticated/expired) so the client surfaces Unauthenticated
+            let _ = ws
+                .close(Some(CloseFrame {
+                    code: CloseCode::from(WS_CLOSE_UNAUTHENTICATED),
+                    reason: "expired".into(),
+                }))
+                .await;
+        });
+
+        let hud: SharedHudState = Arc::new(Mutex::new(HudState::default()));
+        let profile: SharedTelemetryProfile =
+            Arc::new(RwLock::new(TelemetryProfile::client_default()));
+        let (outbound_tx, outbound_rx) = mpsc::channel::<ClientPacket>(8);
+        let (_ctx_tx, ctx_rx) = watch::channel(None::<egui::Context>);
+        let (_token_tx, token_rx) = watch::channel("orb_live_test".to_string());
+        let config = ClientConfig {
+            server_grpc_addr: format!("http://{addr}/ws/relay"),
+            ..ClientConfig::default()
+        };
+        let (_addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
+
+        let handle = tokio::spawn(run_relay_loop(
+            config,
+            Arc::clone(&hud),
+            Arc::clone(&profile),
+            outbound_rx,
+            ctx_rx,
+            token_rx,
+            addr_rx,
+        ));
+
+        // Wait until profile arrives from the WS server
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while profile.read().unwrap().callsign != "Vega" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for profile over WS");
+
+        assert_eq!(got_auth.lock().unwrap().as_str(), "Bearer orb_live_test");
+
+        call_for_help(&hud, &profile, &outbound_tx);
+        let got = tokio::time::timeout(Duration::from_secs(5), received_rx.recv())
+            .await
+            .expect("timed out waiting for ClientPacket")
+            .unwrap();
+        assert!(is_help(&got));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hud.lock().unwrap().relay_status != LinkStatus::Unauthenticated {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for Unauthenticated status on 4001 close");
+
+        drop(outbound_tx);
+        handle.abort();
     }
 }
