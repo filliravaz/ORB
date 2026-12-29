@@ -66,10 +66,26 @@ impl From<FleetAlert> for AlertItem {
     }
 }
 
+pub const CLIENT_VERSION: &str = env!("ORB_VERSION");
+pub const CLIENT_RELEASES_URL: &str = "https://github.com/filliravaz/ORB/releases";
+
+pub fn is_version_mismatch(local: &str, remote: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        let t = s.trim();
+        t.strip_prefix(['v', 'V']).unwrap_or(t)
+    }
+    let (a, b) = (norm(local), norm(remote));
+    if a.is_empty() || b.is_empty() || a == "dev" || b == "dev" {
+        return false;
+    }
+    a != b
+}
+
 pub struct HudState {
     pub sc_status: LinkStatus,
     pub sc_auth_error: Option<String>,
     pub relay_status: LinkStatus,
+    pub server_version: Option<String>,
     pub online_pilots: u32,
     pub interactive: bool,
     pub visible: bool,
@@ -97,6 +113,7 @@ impl Default for HudState {
             sc_status: LinkStatus::Disconnected,
             sc_auth_error: None,
             relay_status: LinkStatus::Disconnected,
+            server_version: None,
             online_pilots: 0,
             interactive: false,
             visible: true,

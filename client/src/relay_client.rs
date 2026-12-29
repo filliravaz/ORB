@@ -21,7 +21,8 @@ use crate::proto::orb::relay::v1::{
     server_packet,
 };
 use crate::state::{
-    AlertItem, LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms, profile_diff,
+    AlertItem, CLIENT_VERSION, LinkStatus, SharedHudState, SharedTelemetryProfile, now_ms,
+    profile_diff,
 };
 
 /// Pause after another PC took over this account. Reconnecting at once would make the two
@@ -198,8 +199,9 @@ pub async fn run_relay_loop(
                 .keep_during(&mut outbound_rx, connect_ws(&ws_url, &auth_token))
                 .await
             {
-                Ok(ws_stream) => {
+                Ok((ws_stream, server_version)) => {
                     backoff = Duration::from_secs(1);
+                    set_server_version(&hud_state, &egui_ctx_rx, server_version);
                     set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
 
                     let (mut ws_tx, mut ws_rx) = ws_stream.split();
@@ -340,10 +342,19 @@ pub async fn run_relay_loop(
                     {
                         req.metadata_mut().insert("authorization", val);
                     }
+                    if let Ok(val) = MetadataValue::try_from(CLIENT_VERSION) {
+                        req.metadata_mut().insert("x-orb-version", val);
+                    }
 
                     match unsent.keep_during(&mut outbound_rx, client.stream_relay(req)).await {
                         Ok(response) => {
                             backoff = Duration::from_secs(1);
+                            let server_version = response
+                                .metadata()
+                                .get("x-orb-version")
+                                .and_then(|v| v.to_str().ok())
+                                .map(|s| s.to_string());
+                            set_server_version(&hud_state, &egui_ctx_rx, server_version);
                             set_status(&hud_state, &egui_ctx_rx, LinkStatus::Connected);
 
                             unsent.replay(&stream_tx).await;
@@ -502,7 +513,10 @@ async fn connect_ws(
     ws_url: &str,
     auth_token: &str,
 ) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    (
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        Option<String>,
+    ),
     WsConnectError,
 > {
     let mut req = ws_url
@@ -513,6 +527,9 @@ async fn connect_ws(
     {
         req.headers_mut().insert(AUTHORIZATION, val);
     }
+    if let Ok(val) = HeaderValue::from_str(CLIENT_VERSION) {
+        req.headers_mut().insert("x-orb-version", val);
+    }
 
     match tokio::time::timeout(
         Duration::from_secs(5),
@@ -520,12 +537,36 @@ async fn connect_ws(
     )
     .await
     {
-        Ok(Ok((stream, _))) => Ok(stream),
+        Ok(Ok((stream, resp))) => {
+            let server_version = resp
+                .headers()
+                .get("x-orb-version")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            Ok((stream, server_version))
+        }
         Ok(Err(WsError::Http(resp))) if resp.status() == HttpStatusCode::UNAUTHORIZED => {
             Err(WsConnectError::Unauthenticated)
         }
         Ok(Err(err)) => Err(WsConnectError::Other(err.to_string())),
         Err(_) => Err(WsConnectError::Other("connect timed out".into())),
+    }
+}
+
+fn set_server_version(
+    hud_state: &SharedHudState,
+    egui_ctx_rx: &watch::Receiver<Option<egui::Context>>,
+    version: Option<String>,
+) {
+    {
+        let mut guard = hud_state.lock().unwrap();
+        if guard.server_version == version {
+            return;
+        }
+        guard.server_version = version;
+    }
+    if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
+        ctx.request_repaint();
     }
 }
 
@@ -1107,6 +1148,15 @@ mod tests {
         assert_eq!(ws_relay_url("https://127.0.0.1:5001"), None);
     }
 
+    #[test]
+    fn version_mismatch_ignores_dev_and_leading_v() {
+        use crate::state::is_version_mismatch;
+        assert!(!is_version_mismatch("dev", "v0.1-alpha.7"));
+        assert!(!is_version_mismatch("v0.1-alpha.7", "dev"));
+        assert!(!is_version_mismatch("v0.1-alpha.7", "0.1-alpha.7"));
+        assert!(is_version_mismatch("v0.1-alpha.7", "v0.1-alpha.8"));
+    }
+
     #[tokio::test]
     async fn ws_relay_streams_protobuf_and_handles_custom_close_code() {
         use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -1123,10 +1173,12 @@ mod tests {
             let mut ws = tokio_tungstenite::accept_hdr_async(
                 sock,
                 move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                      resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                      mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
                     if let Some(h) = req.headers().get(AUTHORIZATION) {
                         *got_auth_bg.lock().unwrap() = h.to_str().unwrap_or_default().to_string();
                     }
+                    resp.headers_mut()
+                        .insert("x-orb-version", HeaderValue::from_static("v0.1-alpha.9"));
                     Ok(resp)
                 },
             )
@@ -1193,6 +1245,10 @@ mod tests {
         .expect("timed out waiting for profile over WS");
 
         assert_eq!(got_auth.lock().unwrap().as_str(), "Bearer orb_live_test");
+        assert_eq!(
+            hud.lock().unwrap().server_version.as_deref(),
+            Some("v0.1-alpha.9")
+        );
 
         call_for_help(&hud, &profile, &outbound_tx);
         let got = tokio::time::timeout(Duration::from_secs(5), received_rx.recv())

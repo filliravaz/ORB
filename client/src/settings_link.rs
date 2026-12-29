@@ -20,6 +20,7 @@ struct LiveState {
     sc_status: LinkStatus,
     sc_auth_error: Option<String>,
     relay_status: LinkStatus,
+    server_version: Option<String>,
     online_pilots: u32,
     visible: bool,
     interactive: bool,
@@ -33,6 +34,7 @@ impl LiveState {
             sc_status: g.sc_status.clone(),
             sc_auth_error: g.sc_auth_error.clone(),
             relay_status: g.relay_status.clone(),
+            server_version: g.server_version.clone(),
             online_pilots: g.online_pilots,
             visible: g.visible,
             interactive: g.interactive,
@@ -45,6 +47,7 @@ impl LiveState {
         g.sc_status = self.sc_status;
         g.sc_auth_error = self.sc_auth_error;
         g.relay_status = self.relay_status;
+        g.server_version = self.server_version;
         g.online_pilots = self.online_pilots;
         g.visible = self.visible;
         g.interactive = self.interactive;

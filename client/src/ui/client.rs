@@ -274,11 +274,12 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 // ---------------------------------------------------------------------------
 
 fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let (sc_status, relay_status, online_pilots, visible, interactive, pending) = {
+    let (sc_status, relay_status, server_version, online_pilots, visible, interactive, pending) = {
         let g = app.hud_state.lock().unwrap();
         (
             g.sc_status.clone(),
             g.relay_status.clone(),
+            g.server_version.clone(),
             g.online_pilots,
             g.visible,
             g.interactive,
@@ -291,6 +292,27 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     };
 
     page_header(ui, t("client.nav_overview"), t("client.overview_desc"));
+
+    if let Some(sv) = server_version.as_deref()
+        && crate::state::is_version_mismatch(crate::state::CLIENT_VERSION, sv)
+    {
+        section_card_tinted(ui, WARN_SOFT, WARN, "Version Mismatch", |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Client ({}) does not match server ({sv}). Please update ORB Client.",
+                    crate::state::CLIENT_VERSION
+                ))
+                .size(12.5)
+                .color(TXT),
+            );
+            ui.add_space(4.0);
+            ui.hyperlink_to(
+                "Download latest release",
+                crate::state::CLIENT_RELEASES_URL,
+            );
+        });
+        ui.add_space(12.0);
+    }
 
     // Pending telemetry profile consent banner (always surfaced on Overview).
     if let Some(pending) = pending {
