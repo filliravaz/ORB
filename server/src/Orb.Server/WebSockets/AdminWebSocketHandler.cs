@@ -289,6 +289,20 @@ public static class AdminWebSocketHandler
             broadcaster.BroadcastShardStatusToGrpcClients(stateStore, ts);
             return Results.Ok(new { shards });
         }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        // Toggle whether free-text fleet messages are restricted to telemetry viewers & admins.
+        app.MapPut("/api/fleet/comms/policy", (
+            CommsPolicyRequest req,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            stateStore.SetFreeTextViewersOnly(req.FreeTextViewersOnly);
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var payload = new { freeTextViewersOnly = req.FreeTextViewersOnly };
+            broadcaster.BroadcastToAdmins(new WsEnvelope("commsPolicy", ts, Data: payload));
+            broadcaster.BroadcastCommsPolicyToGrpcClients(req.FreeTextViewersOnly, ts);
+            return Results.Ok(payload);
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
     }
 
     public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)
@@ -304,6 +318,7 @@ public static class AdminWebSocketHandler
     }
 
     public sealed record AdminAlertRequest(string Message, string? Kind = null, string? ShipName = null, string? Mode = null, string? Level = null);
+    public sealed record CommsPolicyRequest(bool FreeTextViewersOnly);
 
     // The cookie principal is re-read from the database on every request (AuthEndpoints.ValidatePrincipalAsync).
     private static Guid? GetTelemetryViewerId(HttpContext context, ITokenService tokenService)

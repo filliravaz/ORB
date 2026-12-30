@@ -4,11 +4,12 @@ import {
   AlertTriangle,
   Bell,
   CheckCheck,
+  Lock,
   Radio,
   Send,
   X,
 } from 'lucide-react';
-import { dismissAlert, sendAdminAlert } from '../../api/alerts';
+import { dismissAlert, sendAdminAlert, setCommsPolicy } from '../../api/alerts';
 import { useAuthStore } from '../../store/authStore';
 import { useFleetStore } from '../../store/fleetStore';
 import {
@@ -42,6 +43,8 @@ export function CommsAlertsTab({
   const pilotsMap = useFleetStore((s) => s.pilots);
   const alerts = useFleetStore((s) => s.alerts);
   const events = useFleetStore((s) => s.events);
+  const freeTextViewersOnly = useFleetStore((s) => s.freeTextViewersOnly);
+  const setFreeTextViewersOnly = useFleetStore((s) => s.setFreeTextViewersOnly);
   const autoAlerts = useMemo(
     () => deriveCriticalAlerts(Object.values(pilotsMap)),
     [pilotsMap],
@@ -53,11 +56,32 @@ export function CommsAlertsTab({
   const [shipName, setShipName] = useState('COMMAND');
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [updatingPolicy, setUpdatingPolicy] = useState(false);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  const handleToggleFreeTextPolicy = async () => {
+    const next = !freeTextViewersOnly;
+    setUpdatingPolicy(true);
+    setFeedback(null);
+    try {
+      const res = await setCommsPolicy(next);
+      setFreeTextViewersOnly(res.freeTextViewersOnly);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to update comms policy',
+      });
+    } finally {
+      setUpdatingPolicy(false);
+    }
+  };
 
   const handleDismissSos = async (alertId: string) => {
     setDismissingId(alertId);
@@ -233,6 +257,46 @@ export function CommsAlertsTab({
         )}
         </>
         )}
+
+        {isAdmin ? (
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#cbd5e1]">
+                <Lock className="w-3 h-3 text-[#64748b] shrink-0" />
+                <span>Viewers-only free text</span>
+              </div>
+              <p className="text-[10px] text-[#64748b] leading-snug">
+                Non-viewers can still call for Help / SOS and cancel it.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={freeTextViewersOnly}
+              aria-label="Restrict free text messages to viewers only"
+              disabled={updatingPolicy}
+              onClick={() => void handleToggleFreeTextPolicy()}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                freeTextViewersOnly
+                  ? 'bg-sky-500/35 border-sky-400/60'
+                  : 'bg-[#171a22] border-white/[0.12]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                  freeTextViewersOnly
+                    ? 'translate-x-4 bg-sky-300'
+                    : 'translate-x-0.5 bg-[#64748b]'
+                }`}
+              />
+            </button>
+          </div>
+        ) : freeTextViewersOnly ? (
+          <div className="flex items-center gap-1.5 pt-2 border-t border-white/[0.06] text-[10.5px] text-sky-300/90">
+            <Lock className="w-3 h-3 shrink-0" />
+            <span>Free-text chat is restricted to viewers (Help / SOS remains open).</span>
+          </div>
+        ) : null}
       </form>
 
       {/* Scrollable Feed: Auto Alerts + Manual Comms + Discrete Events */}

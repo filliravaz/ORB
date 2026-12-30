@@ -547,24 +547,26 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         });
                     }
 
-                    ui.add_space(5.0);
-                    ui.horizontal(|ui| {
-                        let mut draft = app.hud_state.lock().unwrap().draft_message.clone();
-                        let resp = hud_input(ui, &mut draft, 230.0, t("overlay.hint_message"), false);
-                        let send_pressed = hud_btn(ui, t("overlay.btn_send"), PRIMARY)
-                            || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                        if send_pressed && !draft.trim().is_empty() {
-                            let msg = draft.trim().to_string();
-                            draft.clear();
-                            app.send_comms(
-                                AlertKind::Comms,
-                                msg,
-                                String::new(),
-                                telemetry.ship_name.clone(),
-                            );
-                        }
-                        app.hud_state.lock().unwrap().draft_message = draft;
-                    });
+                    if !app.hud_state.lock().unwrap().free_text_restricted {
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            let mut draft = app.hud_state.lock().unwrap().draft_message.clone();
+                            let resp = hud_input(ui, &mut draft, 230.0, t("overlay.hint_message"), false);
+                            let send_pressed = hud_btn(ui, t("overlay.btn_send"), PRIMARY)
+                                || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                            if send_pressed && !draft.trim().is_empty() {
+                                let msg = draft.trim().to_string();
+                                draft.clear();
+                                app.send_comms(
+                                    AlertKind::Comms,
+                                    msg,
+                                    String::new(),
+                                    telemetry.ship_name.clone(),
+                                );
+                            }
+                            app.hud_state.lock().unwrap().draft_message = draft;
+                        });
+                    }
                 }
 
                 // Live debug line (wired to Settings → Overlay → Debug).

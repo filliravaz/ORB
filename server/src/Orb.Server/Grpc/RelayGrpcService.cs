@@ -89,7 +89,7 @@ public sealed class RelayGrpcService(
             // Checked again only now that a revocation can find this stream: the token was validated before that.
             var tokenInfo = await db.RelayTokens
                 .Where(t => t.Id == auth.TokenId && t.RevokedAt == null && t.User.IsVerified)
-                .Select(t => new { t.User.IsMuted })
+                .Select(t => new { t.User.IsMuted, CanView = t.User.Role == UserRole.Admin || t.User.CanViewTelemetry })
                 .FirstOrDefaultAsync(streamCt);
             if (tokenInfo is null)
             {
@@ -97,6 +97,7 @@ public sealed class RelayGrpcService(
                 return RelayEndReason.Revoked;
             }
             broadcaster.SetUserMuted(auth.UserId, tokenInfo.IsMuted);
+            broadcaster.SetUserCanView(auth.UserId, tokenInfo.CanView);
 
             // Lazy-upsert the pilot's telemetry profile and push it as the FIRST ServerPacket.
             var profile = await db.PilotProfiles.FirstOrDefaultAsync(p => p.UserId == auth.UserId, callCt);
@@ -119,6 +120,8 @@ public sealed class RelayGrpcService(
                 TimestampMs = (ulong)nowMs,
                 ShardStatus = stateStore.BuildPilotShardStatus(pilotId)
             });
+            client.OutboundChannel.Writer.TryWrite(
+                broadcaster.BuildCommsPolicyPacket(auth.UserId, stateStore.FreeTextViewersOnly, nowMs));
 
             // Background writer pumping ServerPacket outbound channel to this client
             writerTask = Task.Run(async () =>
@@ -173,7 +176,7 @@ public sealed class RelayGrpcService(
                     case ClientPacket.PayloadOneofCase.Comms:
                         if (!broadcaster.IsUserMuted(auth.UserId))
                         {
-                            HandleFleetComms(pilotId, auth.Callsign, pkt.Comms, receivedMs);
+                            HandleFleetComms(pilotId, auth.UserId, auth.Callsign, pkt.Comms, receivedMs);
                         }
                         break;
 
@@ -363,7 +366,7 @@ public sealed class RelayGrpcService(
             new ProfileDecisionDto(callsign, (long)decision.Revision, decision.Approved)));
     }
 
-    private void HandleFleetComms(string pilotId, string callsign, FleetComms comms, long ts)
+    private void HandleFleetComms(string pilotId, Guid userId, string callsign, FleetComms comms, long ts)
     {
         if (comms.Kind == AlertKind.Ack && !string.IsNullOrWhiteSpace(comms.TargetAlertId))
         {
@@ -408,6 +411,16 @@ public sealed class RelayGrpcService(
                     }
                 });
             }
+            return;
+        }
+
+        // When viewers-only free-text mode is enabled, non-viewers may still raise
+        // Help/SOS alerts (and recall them above), but cannot broadcast free-text comms.
+        if (comms.Kind != AlertKind.Help
+            && comms.Kind != AlertKind.Sos
+            && stateStore.FreeTextViewersOnly
+            && !broadcaster.IsUserViewer(userId))
+        {
             return;
         }
 

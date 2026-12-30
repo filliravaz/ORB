@@ -156,7 +156,8 @@ public sealed record FleetSnapshotDto(
     IReadOnlyList<PilotSnapshotDto> Pilots,
     IReadOnlyList<AlertDto> Alerts,
     IReadOnlyList<ShardDto>? Shards = null,
-    IReadOnlyList<string>? ExcludedPilotIds = null);
+    IReadOnlyList<string>? ExcludedPilotIds = null,
+    bool FreeTextViewersOnly = false);
 
 public sealed record PilotPresenceDto(
     string Callsign,

@@ -422,11 +422,12 @@ mod imp {
     /// Paint a rounded rectangle + optional text + gauges straight into a
     /// premultiplied 32-bpp BGRA DIB and push via `UpdateLayeredWindow`.
     unsafe fn render_overlay(st: &mut DaemonState) {
-        let (visible, interactive, sc_status, relay_status, online_pilots, shard_status, telemetry, alerts, notice) = {
+        let (visible, interactive, free_text_restricted, sc_status, relay_status, online_pilots, shard_status, telemetry, alerts, notice) = {
             let g = st.hud_state.lock().unwrap();
             (
                 g.visible,
                 g.interactive,
+                g.free_text_restricted,
                 g.sc_status.clone(),
                 g.relay_status.clone(),
                 g.online_pilots,
@@ -440,6 +441,10 @@ mod imp {
                     .or_else(|| g.last_notice.clone()),
             )
         };
+
+        if free_text_restricted {
+            st.chat_focused = false;
+        }
 
         let effective_visible =
             visible || (st.overlay.auto_show_on_alert && !alerts.is_empty());
@@ -481,6 +486,7 @@ mod imp {
         let mut hasher = DefaultHasher::new();
         visible.hash(&mut hasher);
         interactive.hash(&mut hasher);
+        free_text_restricted.hash(&mut hasher);
         show_hotkey_warn.hash(&mut hasher);
         show_relay_warn.hash(&mut hasher);
         show_wrong_shard.hash(&mut hasher);
@@ -566,7 +572,11 @@ mod imp {
             h += s(10) + alerts.len() as i32 * s(24);
         }
         if interactive {
-            h += s(12 + 30 + 30); // divider + buttons row + chat input row
+            h += if free_text_restricted {
+                s(12 + 30) // divider + buttons row
+            } else {
+                s(12 + 30 + 30) // divider + buttons row + chat input row
+            };
         }
         if st.overlay.debug_line {
             h += s(20);
@@ -938,42 +948,44 @@ mod imp {
                 }
                 y += s(28);
 
-                // Fleet chat input box + SEND button.
-                let send_w = s(64);
-                let input_w = total_w - send_w - gap;
-                let input_h = s(24);
-                let (ib_r, ib_g, ib_b, ib_a) = if st.chat_focused {
-                    (56u8, 189u8, 248u8, 210u8)
-                } else {
-                    (50u8, 56u8, 70u8, 180u8)
-                };
-                stamp_round_box(pixels, w, h, pad, y, input_w, input_h, 5.0 * scale, (14, 16, 21, 240), (ib_r, ib_g, ib_b, ib_a));
-                let display = if st.chat_draft.is_empty() && !st.chat_focused {
-                    t("overlay.hint_message").to_string()
-                } else if st.chat_focused {
-                    format!("{}|", st.chat_draft)
-                } else {
-                    st.chat_draft.clone()
-                };
-                let text_col = if st.chat_draft.is_empty() && !st.chat_focused {
-                    rgb(100, 116, 139)
-                } else {
-                    rgb(241, 245, 249)
-                };
-                draw_text(&display, pad + s(8), y, input_w - s(14), input_h, st.font_mono_sm, text_col);
-                st.buttons.push(ButtonHit {
-                    rect: (pad, y, pad + input_w, y + input_h),
-                    action: BtnAction::ChatInput,
-                });
+                // Fleet chat input box + SEND button (hidden when restricted to viewers only).
+                if !free_text_restricted {
+                    let send_w = s(64);
+                    let input_w = total_w - send_w - gap;
+                    let input_h = s(24);
+                    let (ib_r, ib_g, ib_b, ib_a) = if st.chat_focused {
+                        (56u8, 189u8, 248u8, 210u8)
+                    } else {
+                        (50u8, 56u8, 70u8, 180u8)
+                    };
+                    stamp_round_box(pixels, w, h, pad, y, input_w, input_h, 5.0 * scale, (14, 16, 21, 240), (ib_r, ib_g, ib_b, ib_a));
+                    let display = if st.chat_draft.is_empty() && !st.chat_focused {
+                        t("overlay.hint_message").to_string()
+                    } else if st.chat_focused {
+                        format!("{}|", st.chat_draft)
+                    } else {
+                        st.chat_draft.clone()
+                    };
+                    let text_col = if st.chat_draft.is_empty() && !st.chat_focused {
+                        rgb(100, 116, 139)
+                    } else {
+                        rgb(241, 245, 249)
+                    };
+                    draw_text(&display, pad + s(8), y, input_w - s(14), input_h, st.font_mono_sm, text_col);
+                    st.buttons.push(ButtonHit {
+                        rect: (pad, y, pad + input_w, y + input_h),
+                        action: BtnAction::ChatInput,
+                    });
 
-                let sx = pad + input_w + gap;
-                stamp_round_box(pixels, w, h, sx, y, send_w, input_h, 5.0 * scale, (14, 42, 60, 235), (56, 189, 248, 165));
-                draw_text(t("overlay.btn_send"), sx + s(8), y, send_w - s(12), input_h, st.font_mono_sm, rgb(56, 189, 248));
-                st.buttons.push(ButtonHit {
-                    rect: (sx, y, sx + send_w, y + input_h),
-                    action: BtnAction::SendChat,
-                });
-                y += s(28);
+                    let sx = pad + input_w + gap;
+                    stamp_round_box(pixels, w, h, sx, y, send_w, input_h, 5.0 * scale, (14, 42, 60, 235), (56, 189, 248, 165));
+                    draw_text(t("overlay.btn_send"), sx + s(8), y, send_w - s(12), input_h, st.font_mono_sm, rgb(56, 189, 248));
+                    st.buttons.push(ButtonHit {
+                        rect: (sx, y, sx + send_w, y + input_h),
+                        action: BtnAction::SendChat,
+                    });
+                    y += s(28);
+                }
             }
 
             if st.overlay.debug_line {
@@ -1289,15 +1301,20 @@ mod imp {
                         }
                         BtnAction::Settings => spawn_settings_window(st),
                         BtnAction::ChatInput => {
-                            st.chat_focused = true;
-                            unsafe { SetForegroundWindow(hwnd) };
-                            unsafe { render_overlay(st) };
+                            if !st.hud_state.lock().unwrap().free_text_restricted {
+                                st.chat_focused = true;
+                                unsafe { SetForegroundWindow(hwnd) };
+                                unsafe { render_overlay(st) };
+                            }
                         }
                         BtnAction::SendChat => {
-                            let msg = st.chat_draft.trim().to_string();
-                            if !msg.is_empty() {
-                                st.chat_draft.clear();
-                                send_comms(st, AlertKind::Comms, msg, String::new(), ship);
+                            let restricted = st.hud_state.lock().unwrap().free_text_restricted;
+                            if !restricted {
+                                let msg = st.chat_draft.trim().to_string();
+                                if !msg.is_empty() {
+                                    st.chat_draft.clear();
+                                    send_comms(st, AlertKind::Comms, msg, String::new(), ship);
+                                }
                             }
                             st.chat_focused = false;
                             unsafe { render_overlay(st) };
@@ -1322,11 +1339,16 @@ mod imp {
                             unsafe { render_overlay(st) };
                         }
                         0x0D => {
-                            let msg = st.chat_draft.trim().to_string();
-                            if !msg.is_empty() {
-                                let ship = st.hud_state.lock().unwrap().telemetry.ship_name.clone();
-                                st.chat_draft.clear();
-                                send_comms(st, AlertKind::Comms, msg, String::new(), ship);
+                            let (restricted, ship) = {
+                                let g = st.hud_state.lock().unwrap();
+                                (g.free_text_restricted, g.telemetry.ship_name.clone())
+                            };
+                            if !restricted {
+                                let msg = st.chat_draft.trim().to_string();
+                                if !msg.is_empty() {
+                                    st.chat_draft.clear();
+                                    send_comms(st, AlertKind::Comms, msg, String::new(), ship);
+                                }
                             }
                             st.chat_focused = false;
                             unsafe { render_overlay(st) };

@@ -31,3 +31,16 @@ export function dismissAlert(alertId: string): Promise<void> {
     { method: 'DELETE' },
   );
 }
+
+export interface CommsPolicyResponse {
+  freeTextViewersOnly: boolean;
+}
+
+export function setCommsPolicy(
+  freeTextViewersOnly: boolean,
+): Promise<CommsPolicyResponse> {
+  return apiFetch<CommsPolicyResponse>('/api/fleet/comms/policy', {
+    method: 'PUT',
+    body: JSON.stringify({ freeTextViewersOnly }),
+  });
+}

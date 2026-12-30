@@ -23,6 +23,11 @@ public sealed class FleetStateStore
     private readonly ShardTracker _shards = new();
     private readonly Lock _alertLock = new();
     private readonly LinkedList<AlertRecord> _alerts = new();
+    private volatile bool _freeTextViewersOnly;
+
+    public bool FreeTextViewersOnly => _freeTextViewersOnly;
+
+    public void SetFreeTextViewersOnly(bool restricted) => _freeTextViewersOnly = restricted;
 
     public int OnlinePilotCount => _pilots.Count;
 
@@ -278,7 +283,7 @@ public sealed class FleetStateStore
         var shards = _shards.GetSnapshot(excludePilotIds);
         var excludedIds = excludePilotIds is null ? GetExcludedPilotIds() : null;
 
-        return new FleetSnapshotDto(pilots, alerts, shards, excludedIds);
+        return new FleetSnapshotDto(pilots, alerts, shards, excludedIds, _freeTextViewersOnly);
     }
 
     private sealed class AlertRecord

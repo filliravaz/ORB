@@ -78,12 +78,14 @@ interface FleetState {
   excludedPilotIds: string[];
   /** Client-side visualization-only filter; never affects server-side recordings. */
   hiddenShardKeys: string[];
+  freeTextViewersOnly: boolean;
   wsStatus: WsConnectionStatus;
   selectedPilotId: string | null;
   squadRoles: Record<string, string>;
   applyEnvelope: (env: WsEnvelope) => void;
   setWsStatus: (status: WsConnectionStatus) => void;
   setExcludedPilotIds: (ids: string[]) => void;
+  setFreeTextViewersOnly: (restricted: boolean) => void;
   toggleShardHidden: (shardKey: string) => void;
   showAllShards: () => void;
   clearEvents: () => void;
@@ -195,6 +197,7 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         alerts: (snap.alerts ?? []).slice(0, MAX_ALERTS),
         shards: snap.shards ?? [],
         excludedPilotIds: nextExcluded,
+        freeTextViewersOnly: Boolean(snap.freeTextViewersOnly),
         selectedPilotId: selectedStillExists ? state.selectedPilotId : null,
       };
     }
@@ -352,6 +355,14 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       };
     }
 
+    case 'commsPolicy': {
+      const data = env.data as { freeTextViewersOnly?: boolean } | null | undefined;
+      if (!data || typeof data.freeTextViewersOnly !== 'boolean') return state;
+      return {
+        freeTextViewersOnly: data.freeTextViewersOnly,
+      };
+    }
+
     default:
       return state;
   }
@@ -364,6 +375,7 @@ export const useFleetStore = create<FleetState>((set) => ({
   shards: [],
   excludedPilotIds: [],
   hiddenShardKeys: [],
+  freeTextViewersOnly: false,
   wsStatus: 'disconnected',
   selectedPilotId: null,
   squadRoles: typeof window === 'undefined' ? {} : loadSquadRoles(),
@@ -379,6 +391,8 @@ export const useFleetStore = create<FleetState>((set) => ({
           ? null
           : state.selectedPilotId,
     })),
+
+  setFreeTextViewersOnly: (freeTextViewersOnly) => set({ freeTextViewersOnly }),
 
   toggleShardHidden: (shardKey) =>
     set((state) => {
@@ -419,6 +433,7 @@ export const useFleetStore = create<FleetState>((set) => ({
       shards: [],
       excludedPilotIds: [],
       hiddenShardKeys: [],
+      freeTextViewersOnly: false,
       selectedPilotId: null,
     });
   },
