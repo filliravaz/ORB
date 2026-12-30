@@ -227,7 +227,11 @@ export class FleetStarmapLayer {
     for (const pilotId in pilots) {
       const pilot = pilots[pilotId];
       if (!pilot) continue;
-      if (isLive && getPilotDatalinkState(pilot, wallNowMs) === 'expired') continue;
+      if (isLive) {
+        if (getPilotDatalinkState(pilot, wallNowMs) === 'expired') continue;
+      } else if (pilot.disconnectedAtMs != null) {
+        continue;
+      }
       activeIds.add(pilotId);
 
       let visual = this.visuals.get(pilotId);

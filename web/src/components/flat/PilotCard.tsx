@@ -36,7 +36,7 @@ interface PilotCardProps {
   onSelectPilot?: (pilotId: string) => void;
   /** Admin-only action in live mode to exclude this pilot from the operation. */
   onExcludePilot?: (pilotId: string) => void;
-  /** True when the pilot has not sent telemetry for >30s (shown at bottom for 5m). */
+  /** True when the pilot is disconnected or has not sent telemetry for >30s (shown at bottom for 1m). */
   datalinkOffline?: boolean;
 }
 
@@ -265,7 +265,7 @@ export const PilotCard = memo(function PilotCard({
             )}
             {datalinkOffline ? (
               <span
-                title="No telemetry received for over 30s — pilot will drop off after 5 minutes"
+                title="Datalink lost — pilot will drop off after 1 minute"
                 className="inline-flex items-center gap-1 px-1.5 py-px rounded bg-amber-400/20 border border-amber-400/75 text-amber-200 text-[9.5px] font-bold mono-telemetry leading-tight shadow-[0_0_8px_rgba(251,191,36,0.22)]"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse" />

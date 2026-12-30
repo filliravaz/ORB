@@ -4,6 +4,7 @@ import type { AlertDto } from '../../types/telemetry';
 import {
   DATALINK_EXPIRE_AFTER_MS,
   DATALINK_OFFLINE_AFTER_MS,
+  DATALINK_OFFLINE_GRACE_MS,
   getActiveSosCallsigns,
   getPilotDatalinkState,
 } from './telemetryHelpers.ts';
@@ -31,13 +32,18 @@ test('getActiveSosCallsigns picks Help and Sos senders, not other alert kinds', 
   assert.deepEqual([...senders], ['viper', 'maverick']);
 });
 
-test('getPilotDatalinkState transitions online -> offline (>30s) -> expired (>5m30s)', () => {
+test('getPilotDatalinkState transitions online -> offline (>30s) -> expired (>1m30s) and clean disconnect -> expired (>1m)', () => {
   const t0 = 1_700_000_000_000;
-  const pilot = { lastTelemetryAtMs: t0 };
+  const silent = { lastTelemetryAtMs: t0, disconnectedAtMs: null };
 
-  assert.equal(getPilotDatalinkState(pilot, t0), 'online');
-  assert.equal(getPilotDatalinkState(pilot, t0 + DATALINK_OFFLINE_AFTER_MS), 'online');
-  assert.equal(getPilotDatalinkState(pilot, t0 + DATALINK_OFFLINE_AFTER_MS + 1), 'offline');
-  assert.equal(getPilotDatalinkState(pilot, t0 + DATALINK_EXPIRE_AFTER_MS), 'offline');
-  assert.equal(getPilotDatalinkState(pilot, t0 + DATALINK_EXPIRE_AFTER_MS + 1), 'expired');
+  assert.equal(getPilotDatalinkState(silent, t0), 'online');
+  assert.equal(getPilotDatalinkState(silent, t0 + DATALINK_OFFLINE_AFTER_MS), 'online');
+  assert.equal(getPilotDatalinkState(silent, t0 + DATALINK_OFFLINE_AFTER_MS + 1), 'offline');
+  assert.equal(getPilotDatalinkState(silent, t0 + DATALINK_EXPIRE_AFTER_MS), 'offline');
+  assert.equal(getPilotDatalinkState(silent, t0 + DATALINK_EXPIRE_AFTER_MS + 1), 'expired');
+
+  const disconnected = { lastTelemetryAtMs: t0, disconnectedAtMs: t0 };
+  assert.equal(getPilotDatalinkState(disconnected, t0), 'offline');
+  assert.equal(getPilotDatalinkState(disconnected, t0 + DATALINK_OFFLINE_GRACE_MS), 'offline');
+  assert.equal(getPilotDatalinkState(disconnected, t0 + DATALINK_OFFLINE_GRACE_MS + 1), 'expired');
 });

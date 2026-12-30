@@ -149,7 +149,9 @@ export function FlatView() {
           if (!isPilotVisible(p.pilotId, shards, excludedPilotIds, hiddenShardKeys)) {
             return false;
           }
-          if (replayMode === 'live' && getPilotDatalinkState(p, nowMs) === 'expired') {
+          if (replayMode === 'live') {
+            if (getPilotDatalinkState(p, nowMs) === 'expired') return false;
+          } else if (p.disconnectedAtMs != null) {
             return false;
           }
           return true;
@@ -261,7 +263,9 @@ export function FlatView() {
     (selectedPilotId ? pilotsMap[selectedPilotId] : null) ?? null;
   const selectedPilot =
     rawSelectedPilot &&
-    !(replayMode === 'live' && getPilotDatalinkState(rawSelectedPilot, nowMs) === 'expired')
+    !(replayMode === 'live'
+      ? getPilotDatalinkState(rawSelectedPilot, nowMs) === 'expired'
+      : rawSelectedPilot.disconnectedAtMs != null)
       ? rawSelectedPilot
       : null;
   const selectedPilotOffline =
