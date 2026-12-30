@@ -144,6 +144,9 @@ pub struct HudState {
     pub local_disabled_categories: Vec<String>,
     /// Global hotkeys that failed OS registration (e.g. Win32 error 1409 — already in use).
     pub failed_hotkeys: Vec<crate::hotkeys::HotkeyRegFailure>,
+    /// True when the server restricts free-text comms to telemetry viewers/admins
+    /// and this pilot is not a viewer. Help/SOS and ACK remain enabled.
+    pub free_text_restricted: bool,
 }
 
 impl Default for HudState {
@@ -167,6 +170,7 @@ impl Default for HudState {
             local_disabled_fields: Vec::new(),
             local_disabled_categories: Vec::new(),
             failed_hotkeys: Vec::new(),
+            free_text_restricted: false,
         }
     }
 }

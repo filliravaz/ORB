@@ -645,6 +645,9 @@ fn handle_server_packet(
                     join_callsigns: s.join_callsigns,
                 };
             }
+            Some(server_packet::Payload::CommsPolicy(p)) => {
+                guard.free_text_restricted = p.free_text_restricted;
+            }
             // S9 consent flow: a pushed profile is NOT applied here — it is
             // stashed as the pending prompt (single slot; a strictly newer
             // revision replaces it, an older one is ignored). The active
@@ -689,6 +692,9 @@ fn set_status(
             return;
         }
         guard.relay_status = status;
+        if guard.relay_status != LinkStatus::Connected {
+            guard.free_text_restricted = false;
+        }
     }
     if let Some(ctx) = egui_ctx_rx.borrow().as_ref() {
         ctx.request_repaint();

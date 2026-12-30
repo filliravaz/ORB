@@ -23,6 +23,7 @@ public sealed class FleetBroadcaster
     private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel, Action? OnEnded)> _adminSockets = new();
     private readonly ConcurrentDictionary<Guid, Action<WsEnvelope, string>> _recordingTaps = new();
     private readonly ConcurrentDictionary<Guid, byte> _mutedUsers = new();
+    private readonly ConcurrentDictionary<Guid, byte> _viewerUsers = new();
 
     public void SetUserMuted(Guid userId, bool muted)
     {
@@ -31,6 +32,14 @@ public sealed class FleetBroadcaster
     }
 
     public bool IsUserMuted(Guid userId) => _mutedUsers.ContainsKey(userId);
+
+    public void SetUserCanView(Guid userId, bool canView)
+    {
+        if (canView) _viewerUsers[userId] = 0;
+        else _viewerUsers.TryRemove(userId, out _);
+    }
+
+    public bool IsUserViewer(Guid userId) => _viewerUsers.ContainsKey(userId);
 
     public ActiveGrpcClient RegisterGrpcClient(
         Guid tokenId,
@@ -198,4 +207,27 @@ public sealed class FleetBroadcaster
             });
         }
     }
+
+    public void BroadcastCommsPolicyToGrpcClients(bool freeTextViewersOnly, long timestampMs)
+    {
+        foreach (var client in _grpcClients.Values)
+        {
+            client.OutboundChannel.Writer.TryWrite(BuildCommsPolicyPacket(client.UserId, freeTextViewersOnly, timestampMs));
+        }
+    }
+
+    public void SendCommsPolicyToUser(Guid userId, bool freeTextViewersOnly, long timestampMs)
+    {
+        PushToUser(userId, BuildCommsPolicyPacket(userId, freeTextViewersOnly, timestampMs));
+    }
+
+    public ServerPacket BuildCommsPolicyPacket(Guid userId, bool freeTextViewersOnly, long timestampMs) =>
+        new()
+        {
+            TimestampMs = (ulong)timestampMs,
+            CommsPolicy = new CommsPolicy
+            {
+                FreeTextRestricted = freeTextViewersOnly && !IsUserViewer(userId)
+            }
+        };
 }

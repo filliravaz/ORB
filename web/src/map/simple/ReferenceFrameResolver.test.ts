@@ -188,3 +188,80 @@ test('ReferenceFrameResolver picks the most specific POI or body from a > locati
   assert.equal(gate?.matchedPoiId, 'jumppoint-nyx-castra');
   assert.equal(gate?.x, -13500);
 });
+
+test('ReferenceFrameResolver rejects other-system frames and leaves empty frames unmapped', () => {
+  const stanton = new ReferenceFrameResolver(
+    {
+      id: 'stanton',
+      name: 'Stanton',
+      star: { id: 'stantonstar', name: 'Stanton', kind: 'star', position: { x: 0, y: 0, z: 0 }, radiusMeters: 100 },
+      bodies: [],
+      pois: [
+        {
+          id: 'jumppoint-stanton-pyro',
+          name: 'Stanton-Pyro Jump Point',
+          category: 'jumpPoint',
+          poiType: 'jumpGate',
+          gateTargetSystemId: 'pyro',
+          systemId: 'stanton',
+          parentBodyId: 'stantonstar',
+          position: { x: 3310, y: 0, z: 2797 },
+        },
+      ],
+    },
+    ['stanton', 'pyro', 'nyx'],
+  );
+
+  const pyro = new ReferenceFrameResolver(
+    {
+      id: 'pyro',
+      name: 'Pyro',
+      star: { id: 'pyrostar', name: 'Pyro', kind: 'star', position: { x: 0, y: 0, z: 0 }, radiusMeters: 100 },
+      bodies: [],
+      pois: [
+        {
+          id: 'jumppoint-pyro-stanton',
+          name: 'Pyro-Stanton Jump Point',
+          category: 'jumpPoint',
+          poiType: 'jumpGate',
+          gateTargetSystemId: 'stanton',
+          systemId: 'pyro',
+          parentBodyId: 'pyrostar',
+          position: { x: -3760, y: 0, z: -3743 },
+        },
+      ],
+    },
+    ['stanton', 'pyro', 'nyx'],
+  );
+
+  const makePos = (referenceFrame: string, coords = { x: 0, y: 0, z: 0 }) => ({
+    callsign: 'Pilot',
+    coords,
+    referenceFrame,
+    aimDirection: null,
+    altitude: 0,
+    radarAltitude: 0,
+    speed: 0,
+    isLanded: false,
+  });
+
+  // Empty frame must not map onto the star at (0,0,0)
+  const empty = stanton.resolve(makePos(''));
+  assert.equal(empty?.isMapped, false);
+
+  // Pilot in Stanton at Pyro Gateway maps in Stanton, but is null in Pyro (never in Pyro's sun)
+  assert.equal(stanton.resolve(makePos('Stanton > Pyro Gateway'))?.matchedPoiId, 'jumppoint-stanton-pyro');
+  assert.equal(pyro.resolve(makePos('Stanton > Pyro Gateway')), null);
+  assert.equal(pyro.resolve(makePos('Stanton > Pyro Gateway', { x: 120, y: 40, z: -15 })), null);
+
+  // Pilot in Pyro at Stanton Gateway maps in Pyro, but is null in Stanton (never in Stanton's sun)
+  assert.equal(pyro.resolve(makePos('Pyro > Stanton Gateway'))?.matchedPoiId, 'jumppoint-pyro-stanton');
+  assert.equal(stanton.resolve(makePos('Pyro > Stanton Gateway')), null);
+
+  // Pilot in Nyx at Stanton Gateway is null in both Stanton and Pyro
+  assert.equal(stanton.resolve(makePos('Nyx > Stanton Gateway')), null);
+  assert.equal(pyro.resolve(makePos('Nyx > Stanton Gateway')), null);
+
+  // Bare "Pyro Gateway" without system prefix must not substring-match Pyro's star
+  assert.equal(pyro.resolve(makePos('Pyro Gateway'))?.isMapped, false);
+});

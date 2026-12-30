@@ -148,6 +148,7 @@ export interface FleetSnapshotDto {
   alerts: AlertDto[];
   shards?: ShardDto[];
   excludedPilotIds?: string[];
+  freeTextViewersOnly?: boolean;
 }
 
 export interface PilotPresenceDto {
@@ -173,6 +174,7 @@ export type WsMessageType =
   | 'pilotOffline'
   | 'shards'
   | 'excludedPilots'
+  | 'commsPolicy'
   | 'replayTick';
 
 export interface WsEnvelope<T = unknown> {

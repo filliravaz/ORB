@@ -253,6 +253,12 @@ message ShardStatus {
   repeated string join_callsigns = 6;
 }
 
+// Live comms policy pushed to each connected pilot on connect and whenever
+// the admin-controlled free-text restriction or pilot view access changes.
+message CommsPolicy {
+  bool free_text_restricted = 1;
+}
+
 message ServerPacket {
   uint64 timestamp_ms = 1;
   oneof payload {
@@ -262,6 +268,7 @@ message ServerPacket {
     ServerNotice notice = 5;
     TelemetryProfile profile = 6;
     ShardStatus shard_status = 7;
+    CommsPolicy comms_policy = 8;
   }
 }
 

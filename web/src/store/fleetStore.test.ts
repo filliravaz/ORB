@@ -73,3 +73,25 @@ test('excluded pilots and hidden shards are filtered from visible pilots', async
   useFleetStore.getState().showAllShards();
   assert.deepEqual(Object.keys(getVisiblePilots(useFleetStore.getState())).sort(), ['p1', 'p2']);
 });
+
+test('commsPolicy envelope and snapshot hydrate freeTextViewersOnly', async () => {
+  useFleetStore.getState().clearFleet();
+  assert.equal(useFleetStore.getState().freeTextViewersOnly, false);
+
+  const { applyEnvelope } = useFleetStore.getState();
+  applyEnvelope({
+    type: 'snapshot',
+    ts: 1,
+    data: { pilots: [], alerts: [], freeTextViewersOnly: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(useFleetStore.getState().freeTextViewersOnly, true);
+
+  applyEnvelope({
+    type: 'commsPolicy',
+    ts: 2,
+    data: { freeTextViewersOnly: false },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(useFleetStore.getState().freeTextViewersOnly, false);
+});

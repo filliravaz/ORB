@@ -74,6 +74,26 @@ function makeBodyFixed(entry: FrameLookupEntry, lx: number, ly: number, lz: numb
 
 const FRAME_PREFIX_RE = /^(?:objectcontainer|oc|zone|starmap|grid|ref|ooc)[_:\-\s]+/i;
 
+const GENERIC_ROOT_KEYS = new Set([
+  'system',
+  'universe',
+  'solarsystem',
+  'root',
+  'global',
+]);
+
+const KNOWN_SC_SYSTEMS = [
+  'stanton',
+  'pyro',
+  'nyx',
+  'terra',
+  'magnus',
+  'castra',
+  'hadrian',
+  'odin',
+  'sol',
+];
+
 export function normalizeFrameKey(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return '';
@@ -93,30 +113,41 @@ export class ReferenceFrameResolver {
   private compactMap = new Map<string, FrameLookupEntry>();
   private allEntries: FrameLookupEntry[] = [];
   private rootKeys = new Set<string>();
+  private otherSystemKeys = new Set<string>();
 
-  constructor(system?: UniverseSystemData | null) {
-    this.setSystem(system ?? null);
+  constructor(system?: UniverseSystemData | null, knownSystems?: readonly string[]) {
+    this.setSystem(system ?? null, knownSystems);
   }
 
-  public setSystem(system: UniverseSystemData | null): void {
+  public setSystem(system: UniverseSystemData | null, knownSystems?: readonly string[]): void {
     this.system = system;
     this.exactMap.clear();
     this.compactMap.clear();
     this.allEntries = [];
     this.rootKeys.clear();
+    this.otherSystemKeys.clear();
 
     if (!system) return;
 
-    const rootCandidates = [
-      system.id,
-      system.name,
-      'system',
-      'universe',
-      'solarsystem',
-      'root',
-      'global',
-    ];
-    for (const candidate of rootCandidates) {
+    const ownKeys = new Set<string>();
+    const addOwn = (raw?: string | null) => {
+      if (!raw) return;
+      const norm = normalizeFrameKey(raw);
+      if (norm) {
+        ownKeys.add(norm);
+        ownKeys.add(compactFrameKey(norm));
+      }
+    };
+
+    addOwn(system.id);
+    addOwn(system.name);
+    if (system.star) {
+      addOwn(system.star.id);
+      addOwn(system.star.name);
+    }
+
+    for (const candidate of [system.id, system.name, system.star?.id, system.star?.name]) {
+      if (!candidate) continue;
       const norm = normalizeFrameKey(candidate);
       if (norm) {
         this.rootKeys.add(norm);
@@ -130,6 +161,15 @@ export class ReferenceFrameResolver {
     }
     for (const b of system.bodies) {
       bodies.push(b as ExtendedCelestialBody);
+      addOwn(b.id);
+      addOwn(b.name);
+    }
+
+    const otherCandidates = new Set<string>(KNOWN_SC_SYSTEMS);
+    if (knownSystems) {
+      for (const s of knownSystems) {
+        if (s) otherCandidates.add(s);
+      }
     }
 
     for (const body of bodies) {
@@ -184,6 +224,7 @@ export class ReferenceFrameResolver {
           poi.name?.match(/-\s*([a-z0-9]+)\s+jump\s+point/i)?.[1];
         if (target) {
           keys.add(`${target} Gateway`);
+          otherCandidates.add(target);
         }
       }
 
@@ -215,6 +256,15 @@ export class ReferenceFrameResolver {
               : null,
         });
       }
+    }
+
+    for (const candidate of otherCandidates) {
+      const norm = normalizeFrameKey(candidate);
+      if (!norm) continue;
+      const compact = compactFrameKey(norm);
+      if (ownKeys.has(norm) || ownKeys.has(compact)) continue;
+      this.otherSystemKeys.add(norm);
+      this.otherSystemKeys.add(compact);
     }
   }
 
@@ -268,13 +318,44 @@ export class ReferenceFrameResolver {
     const norm = normalizeFrameKey(rawFrame);
     const compact = compactFrameKey(norm);
 
-    if (!norm || this.rootKeys.has(norm) || this.rootKeys.has(compact)) {
+    if (!norm) {
+      // Empty reference frame has no system/location context; never anchor at the sun.
+      return {
+        x: lx,
+        y: ly,
+        z: lz,
+        resolvedFrame: 'unmapped',
+        isMapped: false,
+        parentBodyId: null,
+        matchedPoiId: null,
+      };
+    }
+
+    if (this.belongsToOtherSystem(rawFrame, norm)) {
+      return null;
+    }
+
+    if (this.rootKeys.has(norm) || this.rootKeys.has(compact)) {
       return {
         x: lx,
         y: ly,
         z: lz,
         resolvedFrame: this.system.name || this.system.id,
         isMapped: true,
+        parentBodyId: null,
+        matchedPoiId: null,
+        bodyFixed: null,
+      };
+    }
+
+    if (GENERIC_ROOT_KEYS.has(norm) || GENERIC_ROOT_KEYS.has(compact)) {
+      const hasCoords = lx !== 0 || ly !== 0 || lz !== 0;
+      return {
+        x: lx,
+        y: ly,
+        z: lz,
+        resolvedFrame: this.system.name || this.system.id,
+        isMapped: hasCoords,
         parentBodyId: null,
         matchedPoiId: null,
         bodyFixed: null,
@@ -344,11 +425,13 @@ export class ReferenceFrameResolver {
 
     // Fallback suffix / token containment match for verbose game container IDs
     // (e.g. "OOC_System_Planet_Name" matching "planet_name").
+    // Never substring-match star entries: strings like "Pyro Gateway" refer to
+    // a jump gate leading to Pyro from another system, not the Pyro star itself.
     let bestMatch: FrameLookupEntry | null = null;
     let bestSpec = 0;
     let bestLen = 0;
     for (const entry of this.allEntries) {
-      if (entry.compactKey.length < 4) continue;
+      if (entry.isStar || entry.compactKey.length < 4) continue;
       if (
         compact.endsWith(entry.compactKey) ||
         compact.includes(entry.compactKey)
@@ -363,5 +446,43 @@ export class ReferenceFrameResolver {
     }
 
     return bestMatch;
+  }
+
+  private belongsToOtherSystem(rawFrame: string, normalizedFull: string): boolean {
+    if (this.otherSystemKeys.size === 0) return false;
+
+    if (rawFrame.includes('>')) {
+      for (const segment of rawFrame.split('>')) {
+        const segNorm = normalizeFrameKey(segment);
+        if (!segNorm) continue;
+        if (
+          this.otherSystemKeys.has(segNorm) ||
+          this.otherSystemKeys.has(compactFrameKey(segNorm))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (
+      this.otherSystemKeys.has(normalizedFull) ||
+      this.otherSystemKeys.has(compactFrameKey(normalizedFull))
+    ) {
+      return true;
+    }
+
+    const firstToken = normalizedFull.split('_')[0];
+    if (
+      firstToken &&
+      this.otherSystemKeys.has(firstToken) &&
+      !normalizedFull.endsWith('_gateway') &&
+      !normalizedFull.includes('jump_point') &&
+      !normalizedFull.includes('jumppoint')
+    ) {
+      return true;
+    }
+
+    return false;
   }
 }

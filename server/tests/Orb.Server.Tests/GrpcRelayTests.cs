@@ -307,16 +307,179 @@ public sealed class GrpcRelayTests
     }
 
     private static async Task<ValidatedRelayToken> AddTokenAsync(
-        OrbDbContext db, Guid userId, DateTimeOffset? expiresAt = null)
+        OrbDbContext db,
+        Guid userId,
+        DateTimeOffset? expiresAt = null,
+        string callsign = "Maverick",
+        UserRole role = UserRole.Member,
+        bool canViewTelemetry = false)
     {
         var token = new RelayToken
         {
-            User = new User { Id = userId, Callsign = "Maverick", IsVerified = true },
+            User = new User
+            {
+                Id = userId,
+                Callsign = callsign,
+                Role = role,
+                CanViewTelemetry = canViewTelemetry,
+                IsVerified = true
+            },
             ExpiresAt = expiresAt
         };
         db.RelayTokens.Add(token);
         await db.SaveChangesAsync();
-        return new ValidatedRelayToken(token.Id, userId, "Maverick", UserRole.Member, ExpiresAt: expiresAt);
+        return new ValidatedRelayToken(token.Id, userId, callsign, role, ExpiresAt: expiresAt);
+    }
+
+    [Fact]
+    public async Task StreamRelay_FreeTextViewersOnly_EnforcesPolicyAndAllowsHelpAndRecall()
+    {
+        var stateStore = new FleetStateStore();
+        stateStore.SetFreeTextViewersOnly(true);
+        Assert.True(stateStore.CreateSnapshot().FreeTextViewersOnly);
+
+        var broadcaster = new FleetBroadcaster();
+        await using var db = NewDb();
+        var service = new RelayGrpcService(stateStore, broadcaster, db, NewLifetime(), NullLogger<RelayGrpcService>.Instance);
+
+        var nonViewerId = Guid.NewGuid();
+        var viewerId = Guid.NewGuid();
+        var nonViewerAuth = await AddTokenAsync(db, nonViewerId, callsign: "Rookie", canViewTelemetry: false);
+        var viewerAuth = await AddTokenAsync(db, viewerId, callsign: "Lead", canViewTelemetry: true);
+
+        var nonViewerCh = Channel.CreateUnbounded<ClientPacket>();
+        var nonViewerCtx = new TestServerCallContext(new Metadata());
+        nonViewerCtx.UserState[RelayAuthInterceptor.ValidatedTokenKey] = nonViewerAuth;
+        var nonViewerWriter = new TestServerStreamWriter<ServerPacket>();
+        var nonViewerStream = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(nonViewerCh.Reader),
+            nonViewerWriter,
+            nonViewerCtx);
+
+        var viewerCh = Channel.CreateUnbounded<ClientPacket>();
+        var viewerCtx = new TestServerCallContext(new Metadata());
+        viewerCtx.UserState[RelayAuthInterceptor.ValidatedTokenKey] = viewerAuth;
+        var viewerWriter = new TestServerStreamWriter<ServerPacket>();
+        var viewerStream = service.StreamRelay(
+            new TestAsyncStreamReader<ClientPacket>(viewerCh.Reader),
+            viewerWriter,
+            viewerCtx);
+
+        // Wait for both clients to receive their initial CommsPolicy packet
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while ((!nonViewerWriter.Writes.Any(p => p.PayloadCase == ServerPacket.PayloadOneofCase.CommsPolicy)
+                || !viewerWriter.Writes.Any(p => p.PayloadCase == ServerPacket.PayloadOneofCase.CommsPolicy))
+               && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        var nonViewerPolicy = Assert.Single(nonViewerWriter.Writes, p => p.PayloadCase == ServerPacket.PayloadOneofCase.CommsPolicy);
+        var viewerPolicy = Assert.Single(viewerWriter.Writes, p => p.PayloadCase == ServerPacket.PayloadOneofCase.CommsPolicy);
+        Assert.True(nonViewerPolicy.CommsPolicy.FreeTextRestricted);
+        Assert.False(viewerPolicy.CommsPolicy.FreeTextRestricted);
+
+        // Non-viewer sends free-text Comms -> must be blocked
+        await nonViewerCh.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 1000,
+            Comms = new FleetComms { Kind = AlertKind.Comms, Message = "blocked chat" }
+        });
+
+        // Non-viewer sends Help -> must be allowed
+        await nonViewerCh.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 1001,
+            Comms = new FleetComms { Kind = AlertKind.Help, Message = "need backup", ShipName = "Gladius" }
+        });
+
+        // Viewer sends free-text Comms -> must be allowed
+        await viewerCh.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 1002,
+            Comms = new FleetComms { Kind = AlertKind.Comms, Message = "on my way", ShipName = "Hornet" }
+        });
+
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        var alerts = stateStore.CreateSnapshot().Alerts;
+        while (alerts.Count < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            alerts = stateStore.CreateSnapshot().Alerts;
+        }
+
+        Assert.DoesNotContain(alerts, a => a.Message == "blocked chat");
+        var helpAlert = Assert.Single(alerts, a => a.Kind == "Help" && a.Sender == "Rookie");
+        Assert.Contains(alerts, a => a.Kind == "Comms" && a.Sender == "Lead" && a.Message == "on my way");
+
+        // Non-viewer recalls their Help alert -> must be allowed
+        await nonViewerCh.Writer.WriteAsync(new ClientPacket
+        {
+            TimestampMs = 1003,
+            Comms = new FleetComms { Kind = AlertKind.Help, TargetAlertId = helpAlert.AlertId }
+        });
+
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (stateStore.CreateSnapshot().Alerts.Any(a => a.AlertId == helpAlert.AlertId) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.DoesNotContain(stateStore.CreateSnapshot().Alerts, a => a.AlertId == helpAlert.AlertId);
+
+        nonViewerCh.Writer.Complete();
+        viewerCh.Writer.Complete();
+        await Task.WhenAll(nonViewerStream, viewerStream);
+    }
+
+    [Fact]
+    public void Broadcaster_CommsPolicy_RespectsViewerPermission()
+    {
+        var broadcaster = new FleetBroadcaster();
+        var viewerId = Guid.NewGuid();
+        var memberId = Guid.NewGuid();
+
+        broadcaster.SetUserCanView(viewerId, true);
+        broadcaster.SetUserCanView(memberId, false);
+
+        var viewerClient = broadcaster.RegisterGrpcClient(Guid.NewGuid(), viewerId, "Lead", CancellationToken.None);
+        var memberClient = broadcaster.RegisterGrpcClient(Guid.NewGuid(), memberId, "Rookie", CancellationToken.None);
+
+        broadcaster.BroadcastCommsPolicyToGrpcClients(true, 100);
+
+        Assert.True(viewerClient.OutboundChannel.Reader.TryRead(out var viewerPkt));
+        Assert.False(viewerPkt!.CommsPolicy.FreeTextRestricted);
+
+        Assert.True(memberClient.OutboundChannel.Reader.TryRead(out var memberPkt));
+        Assert.True(memberPkt!.CommsPolicy.FreeTextRestricted);
+
+        // Promoting member to viewer lifts the restriction live
+        broadcaster.SetUserCanView(memberId, true);
+        broadcaster.SendCommsPolicyToUser(memberId, true, 200);
+
+        Assert.True(memberClient.OutboundChannel.Reader.TryRead(out var updatedPkt));
+        Assert.False(updatedPkt!.CommsPolicy.FreeTextRestricted);
+    }
+
+    [Fact]
+    public void TryDismissAlert_NonAdminOnlyDismissesSosAndHelp_AdminDismissesAny()
+    {
+        var store = new FleetStateStore();
+        var comms = store.AddAlert("Pilot", "Comms", "hello", "Gladius", 100);
+        var sos = store.AddAlert("Pilot", "Sos", "mayday", "Gladius", 101);
+
+        // Non-admin cannot dismiss regular Comms alerts
+        Assert.False(store.TryDismissAlert(comms.AlertId, allowNonSos: false, out var forbidden));
+        Assert.True(forbidden);
+
+        // Non-admin can still dismiss SOS alerts
+        Assert.True(store.TryDismissAlert(sos.AlertId, allowNonSos: false, out forbidden));
+        Assert.False(forbidden);
+
+        // Admin can dismiss regular Comms alerts
+        Assert.True(store.TryDismissAlert(comms.AlertId, allowNonSos: true, out forbidden));
+        Assert.False(forbidden);
+        Assert.Empty(store.CreateSnapshot().Alerts);
     }
 
     [Fact]

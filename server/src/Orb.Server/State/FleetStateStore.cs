@@ -23,6 +23,11 @@ public sealed class FleetStateStore
     private readonly ShardTracker _shards = new();
     private readonly Lock _alertLock = new();
     private readonly LinkedList<AlertRecord> _alerts = new();
+    private volatile bool _freeTextViewersOnly;
+
+    public bool FreeTextViewersOnly => _freeTextViewersOnly;
+
+    public void SetFreeTextViewersOnly(bool restricted) => _freeTextViewersOnly = restricted;
 
     public int OnlinePilotCount => _pilots.Count;
 
@@ -201,7 +206,10 @@ public sealed class FleetStateStore
         }
     }
 
-    public bool TryDismissAlert(string alertId)
+    public bool TryDismissAlert(string alertId) =>
+        TryDismissAlert(alertId, allowNonSos: true, out _);
+
+    public bool TryDismissAlert(string alertId, bool allowNonSos, out bool forbidden)
     {
         lock (_alertLock)
         {
@@ -210,11 +218,22 @@ public sealed class FleetStateStore
             {
                 if (node.Value.AlertId == alertId)
                 {
+                    var isSosOrHelp =
+                        string.Equals(node.Value.Kind, "Sos", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(node.Value.Kind, "Help", StringComparison.OrdinalIgnoreCase);
+                    if (!allowNonSos && !isSosOrHelp)
+                    {
+                        forbidden = true;
+                        return false;
+                    }
+
                     _alerts.Remove(node);
+                    forbidden = false;
                     return true;
                 }
                 node = node.Next;
             }
+            forbidden = false;
             return false;
         }
     }
@@ -278,7 +297,7 @@ public sealed class FleetStateStore
         var shards = _shards.GetSnapshot(excludePilotIds);
         var excludedIds = excludePilotIds is null ? GetExcludedPilotIds() : null;
 
-        return new FleetSnapshotDto(pilots, alerts, shards, excludedIds);
+        return new FleetSnapshotDto(pilots, alerts, shards, excludedIds, _freeTextViewersOnly);
     }
 
     private sealed class AlertRecord

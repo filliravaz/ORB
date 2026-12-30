@@ -199,19 +199,26 @@ public static class AdminWebSocketHandler
                 return Results.Forbid();
             }
 
-            var isMuted = await db.Users
+            var userInfo = await db.Users
                 .Where(u => u.Id == userId)
-                .Select(u => u.IsMuted)
+                .Select(u => new { u.IsMuted, u.Role })
                 .FirstOrDefaultAsync(ct);
-            if (isMuted)
+            if (userInfo is null || userInfo.IsMuted)
             {
                 return Results.Json(
                     new { error = "You are muted and cannot dismiss alerts." },
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
-            if (!stateStore.TryDismissAlert(alertId))
+            var isAdmin = userInfo.Role == UserRole.Admin;
+            if (!stateStore.TryDismissAlert(alertId, allowNonSos: isAdmin, out var forbidden))
             {
+                if (forbidden)
+                {
+                    return Results.Json(
+                        new { error = "Only admins can dismiss non-SOS comms alerts." },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 return Results.NotFound();
             }
 
@@ -289,6 +296,20 @@ public static class AdminWebSocketHandler
             broadcaster.BroadcastShardStatusToGrpcClients(stateStore, ts);
             return Results.Ok(new { shards });
         }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        // Toggle whether free-text fleet messages are restricted to telemetry viewers & admins.
+        app.MapPut("/api/fleet/comms/policy", (
+            CommsPolicyRequest req,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            stateStore.SetFreeTextViewersOnly(req.FreeTextViewersOnly);
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var payload = new { freeTextViewersOnly = req.FreeTextViewersOnly };
+            broadcaster.BroadcastToAdmins(new WsEnvelope("commsPolicy", ts, Data: payload));
+            broadcaster.BroadcastCommsPolicyToGrpcClients(req.FreeTextViewersOnly, ts);
+            return Results.Ok(payload);
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
     }
 
     public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)
@@ -304,6 +325,7 @@ public static class AdminWebSocketHandler
     }
 
     public sealed record AdminAlertRequest(string Message, string? Kind = null, string? ShipName = null, string? Mode = null, string? Level = null);
+    public sealed record CommsPolicyRequest(bool FreeTextViewersOnly);
 
     // The cookie principal is re-read from the database on every request (AuthEndpoints.ValidatePrincipalAsync).
     private static Guid? GetTelemetryViewerId(HttpContext context, ITokenService tokenService)

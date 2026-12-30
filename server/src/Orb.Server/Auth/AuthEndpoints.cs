@@ -301,6 +301,7 @@ public static class AuthEndpoints
             UpdateTelemetryAccessRequest req,
             OrbDbContext db,
             FleetBroadcaster broadcaster,
+            FleetStateStore stateStore,
             CancellationToken ct) =>
         {
             var user = await db.Users
@@ -316,7 +317,13 @@ public static class AuthEndpoints
             user.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
-            if (!CanWatchFleet(user))
+            var canWatch = CanWatchFleet(user);
+            broadcaster.SetUserCanView(user.Id, canWatch);
+            broadcaster.SendCommsPolicyToUser(
+                user.Id,
+                stateStore.FreeTextViewersOnly,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (!canWatch)
             {
                 broadcaster.CloseUserWebSockets(user.Id);
             }
@@ -355,6 +362,7 @@ public static class AuthEndpoints
             OrbDbContext db,
             IOptions<AuthOptions> authOptions,
             FleetBroadcaster broadcaster,
+            FleetStateStore stateStore,
             CancellationToken ct) =>
         {
             if (!Enum.TryParse<UserRole>(req.Role, ignoreCase: true, out var newRole)
@@ -401,7 +409,13 @@ public static class AuthEndpoints
             user.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
-            if (!CanWatchFleet(user))
+            var canWatch = CanWatchFleet(user);
+            broadcaster.SetUserCanView(user.Id, canWatch);
+            broadcaster.SendCommsPolicyToUser(
+                user.Id,
+                stateStore.FreeTextViewersOnly,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (!canWatch)
             {
                 broadcaster.CloseUserWebSockets(user.Id);
             }
