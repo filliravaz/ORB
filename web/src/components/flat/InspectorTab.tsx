@@ -12,6 +12,7 @@ import {
   Server,
   Shield,
   UserCheck,
+  WifiOff,
 } from 'lucide-react';
 import { excludePilot } from '../../api/fleet';
 import { useAuthStore } from '../../store/authStore';
@@ -45,9 +46,10 @@ import {
 
 interface InspectorTabProps {
   pilot: PilotState | null;
+  datalinkOffline?: boolean;
 }
 
-export function InspectorTab({ pilot }: InspectorTabProps) {
+export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabProps) {
   const { setActiveView, openPoiInDetailedView, assetCatalog } = useViewStore();
   const squadRoles = useFleetStore((s) => s.squadRoles);
   const setSquadRole = useFleetStore((s) => s.setSquadRole);
@@ -142,6 +144,22 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
 
   return (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
+      {datalinkOffline && (
+        <div className="rounded-lg overflow-hidden border border-amber-400/65 bg-amber-400/15">
+          <div className="h-1.5 w-full datalink-offline-bar" />
+          <div className="datalink-offline-sweep px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-mono text-amber-100">
+            <span className="inline-flex items-center gap-1.5 font-bold text-amber-200">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse" />
+              <WifiOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              DATALINK OFFLINE
+            </span>
+            <span className="text-amber-200 text-[10.5px] font-medium">
+              last seen {formatRelativeTime(pilot.lastTelemetryAtMs)}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Pilot Summary Header */}
       <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-3">
         <div className="flex items-start justify-between gap-2">

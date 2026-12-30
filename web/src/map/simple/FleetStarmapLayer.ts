@@ -1,6 +1,10 @@
 import * as THREE from 'three';
-import { getActiveSosCallsigns } from '../../components/flat/telemetryHelpers';
+import {
+  getActiveSosCallsigns,
+  getPilotDatalinkState,
+} from '../../components/flat/telemetryHelpers';
 import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
+import { useReplayStore } from '../../store/replayStore';
 import {
   LabelCandidateGrid,
   poiLabelScore,
@@ -217,9 +221,17 @@ export class FleetStarmapLayer {
       this.spreadIndex = assignSpreadIndices(entries);
     }
 
+    const isLive = useReplayStore.getState().mode === 'live';
+    const wallNowMs = Date.now();
+
     for (const pilotId in pilots) {
       const pilot = pilots[pilotId];
       if (!pilot) continue;
+      if (isLive) {
+        if (getPilotDatalinkState(pilot, wallNowMs) === 'expired') continue;
+      } else if (pilot.disconnectedAtMs != null) {
+        continue;
+      }
       activeIds.add(pilotId);
 
       let visual = this.visuals.get(pilotId);

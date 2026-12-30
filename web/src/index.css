@@ -163,11 +163,80 @@
   animation: orb-signal-flow 1.6s linear infinite;
 }
 
+@keyframes datalink-stripe-slide {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 16px 0;
+  }
+}
+
+@keyframes datalink-stripe-glow {
+  0%, 100% {
+    filter: brightness(0.82);
+  }
+  50% {
+    filter: brightness(1.32);
+  }
+}
+
+@keyframes datalink-scan-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.datalink-offline-bar {
+  background-image: linear-gradient(
+    -45deg,
+    #fbbf24 25%,
+    #14161d 25%,
+    #14161d 50%,
+    #fbbf24 50%,
+    #fbbf24 75%,
+    #14161d 75%,
+    #14161d 100%
+  );
+  background-size: 16px 16px;
+  animation:
+    datalink-stripe-slide 1.1s linear infinite,
+    datalink-stripe-glow 2.2s ease-in-out infinite;
+}
+
+.datalink-offline-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.datalink-offline-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(251, 191, 36, 0.32) 50%,
+    transparent 100%
+  );
+  animation: datalink-scan-sweep 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .orb-signal-dot {
     animation: none !important;
     left: calc(50% - 4px);
     opacity: 0.9;
+  }
+
+  .datalink-offline-bar,
+  .datalink-offline-sweep::after {
+    animation: none !important;
   }
 
   .animate-pulse {

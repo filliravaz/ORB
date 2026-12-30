@@ -22,6 +22,10 @@ export interface PilotState {
   callsign: string;
   connectedAtMs: number;
   lastSeenMs: number;
+  /** Local wall-clock ms of the last telemetry sample (clock-skew-adjusted on snapshot). */
+  lastTelemetryAtMs: number;
+  /** Local wall-clock ms when the pilot cleanly disconnected (null while connected). */
+  disconnectedAtMs: number | null;
   position: PositionDto | null;
   positionHistory: PilotPositionSample[];
   status: StatusDto | null;
@@ -171,13 +175,17 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       const snap = env.data as FleetSnapshotDto | null | undefined;
       if (!snap) return state;
 
+      const nowLocal = Date.now();
       const pilots: Record<string, PilotState> = {};
       for (const p of snap.pilots ?? []) {
+        const ageMs = Math.max(0, env.ts - p.lastSeenMs);
         pilots[p.pilotId] = {
           pilotId: p.pilotId,
           callsign: p.callsign,
           connectedAtMs: p.connectedAtMs,
           lastSeenMs: p.lastSeenMs,
+          lastTelemetryAtMs: nowLocal - ageMs,
+          disconnectedAtMs: null,
           position: p.position,
           positionHistory: p.position
             ? [{ ts: p.lastSeenMs || env.ts, position: p.position }]
@@ -214,6 +222,8 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign,
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: Date.now(),
+        disconnectedAtMs: null,
         position: pos,
         positionHistory: pushPositionSample(
           existing?.positionHistory ?? [],
@@ -239,6 +249,8 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign,
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: Date.now(),
+        disconnectedAtMs: null,
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: st,
@@ -306,6 +318,10 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign: presence?.callsign || existing?.callsign || 'Unknown',
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: existing?.disconnectedAtMs != null
+          ? Date.now()
+          : (existing?.lastTelemetryAtMs ?? Date.now()),
+        disconnectedAtMs: null,
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: existing?.status ?? null,
@@ -318,12 +334,16 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
     case 'pilotOffline': {
       const pilotId = env.pilotId;
       if (!pilotId || !(pilotId in state.pilots)) return state;
-      const nextPilots = { ...state.pilots };
-      delete nextPilots[pilotId];
+      const existing = state.pilots[pilotId];
+      const nowLocal = Date.now();
       return {
-        pilots: nextPilots,
-        selectedPilotId:
-          state.selectedPilotId === pilotId ? null : state.selectedPilotId,
+        pilots: {
+          ...state.pilots,
+          [pilotId]: {
+            ...existing,
+            disconnectedAtMs: existing.disconnectedAtMs ?? nowLocal,
+          },
+        },
       };
     }
 

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -253,6 +255,248 @@ pub fn spawn_hotkey_listener(
     HotkeyHandle { tx: cfg_tx }
 }
 
+/// Deduplication window between Win32 `WM_INPUT` (Raw Input) and `WM_HOTKEY`
+/// (`RegisterHotKey`) so a single physical key press never fires an action twice.
+const HOTKEY_DEDUP_WINDOW: Duration = Duration::from_millis(120);
+
+const MOD_BIT_CTRL: u8 = 1 << 0;
+const MOD_BIT_ALT: u8 = 1 << 1;
+const MOD_BIT_SHIFT: u8 = 1 << 2;
+
+const VK_CODE_SHIFT: usize = 0x10;
+const VK_CODE_CONTROL: usize = 0x11;
+const VK_CODE_MENU: usize = 0x12;
+const VK_CODE_LSHIFT: usize = 0xA0;
+const VK_CODE_RSHIFT: usize = 0xA1;
+const VK_CODE_LCONTROL: usize = 0xA2;
+const VK_CODE_RCONTROL: usize = 0xA3;
+const VK_CODE_LMENU: usize = 0xA4;
+const VK_CODE_RMENU: usize = 0xA5;
+
+/// Pure hotkey state machine shared by the Win32 `WM_INPUT` (Raw Input) sink
+/// and `WM_HOTKEY` (`RegisterHotKey`) path. Tracks pressed virtual keys for
+/// edge-triggering (no key repeat) and deduplicates dual delivery.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HotkeyDispatcher {
+    bindings: Vec<(HotkeyAction, u8, u32)>,
+    pressed: [bool; 256],
+    last_fired: [Option<Instant>; 5],
+    dedup_window: Duration,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl HotkeyDispatcher {
+    fn new(cfg: &HotkeyConfig) -> Self {
+        let mut s = Self {
+            bindings: Vec::new(),
+            pressed: [false; 256],
+            last_fired: [None; 5],
+            dedup_window: HOTKEY_DEDUP_WINDOW,
+        };
+        s.set_config(cfg);
+        s
+    }
+
+    fn set_config(&mut self, cfg: &HotkeyConfig) {
+        self.bindings.clear();
+        for (action, key_str) in [
+            (HotkeyAction::ToggleInteract, cfg.toggle_interact.as_str()),
+            (HotkeyAction::CallForHelp, cfg.call_for_help.as_str()),
+            (HotkeyAction::AckAlert, cfg.ack_alert.as_str()),
+            (HotkeyAction::ToggleHud, cfg.toggle_hud.as_str()),
+            (HotkeyAction::ToggleSettings, cfg.toggle_settings.as_str()),
+        ] {
+            if let Some((mods, vk)) = spec_to_vk(key_str) {
+                self.bindings.push((action, mods, vk));
+            }
+        }
+        self.clear_pressed();
+    }
+
+    fn clear_pressed(&mut self) {
+        self.pressed = [false; 256];
+    }
+
+    fn current_mods(&self) -> u8 {
+        let mut mods = 0u8;
+        if self.pressed[VK_CODE_CONTROL]
+            || self.pressed[VK_CODE_LCONTROL]
+            || self.pressed[VK_CODE_RCONTROL]
+        {
+            mods |= MOD_BIT_CTRL;
+        }
+        if self.pressed[VK_CODE_MENU]
+            || self.pressed[VK_CODE_LMENU]
+            || self.pressed[VK_CODE_RMENU]
+        {
+            mods |= MOD_BIT_ALT;
+        }
+        if self.pressed[VK_CODE_SHIFT]
+            || self.pressed[VK_CODE_LSHIFT]
+            || self.pressed[VK_CODE_RSHIFT]
+        {
+            mods |= MOD_BIT_SHIFT;
+        }
+        mods
+    }
+
+    /// Process a Raw Input keyboard event (`WM_INPUT` / `RIM_TYPEKEYBOARD`).
+    /// Always tracks key-up so modifier/repeat state never gets stuck.
+    fn on_raw_key(
+        &mut self,
+        vk: u32,
+        is_up: bool,
+        muted: bool,
+        now: Instant,
+    ) -> Option<HotkeyAction> {
+        // 0xFF is Windows' keyboard overrun / synthetic sentinel; ignore out-of-range VKs.
+        if vk == 0 || vk >= 255 {
+            return None;
+        }
+        let idx = vk as usize;
+        if is_up {
+            self.pressed[idx] = false;
+            return None;
+        }
+        // Ignore auto-repeat while the key is held down (matches MOD_NOREPEAT).
+        if self.pressed[idx] {
+            return None;
+        }
+        self.pressed[idx] = true;
+        if muted {
+            return None;
+        }
+
+        let mods = self.current_mods();
+        let matched = self
+            .bindings
+            .iter()
+            .find(|(_, req_mods, req_vk)| *req_vk == vk && *req_mods == mods)
+            .map(|(action, _, _)| *action)?;
+
+        self.try_fire(matched, now)
+    }
+
+    /// Process a `RegisterHotKey` (`WM_HOTKEY`) event.
+    fn on_wm_hotkey(
+        &mut self,
+        action: HotkeyAction,
+        muted: bool,
+        now: Instant,
+    ) -> Option<HotkeyAction> {
+        if muted {
+            return None;
+        }
+        self.try_fire(action, now)
+    }
+
+    fn try_fire(&mut self, action: HotkeyAction, now: Instant) -> Option<HotkeyAction> {
+        let slot = (action as usize).checked_sub(1)?;
+        if let Some(prev) = self.last_fired[slot]
+            && now.saturating_duration_since(prev) < self.dedup_window
+        {
+            return None;
+        }
+        self.last_fired[slot] = Some(now);
+        Some(action)
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spec_to_vk(spec: &str) -> Option<(u8, u32)> {
+    let s = parse_hotkey(spec)?;
+    let mut mods = 0u8;
+    if s.ctrl {
+        mods |= MOD_BIT_CTRL;
+    }
+    if s.alt {
+        mods |= MOD_BIT_ALT;
+    }
+    if s.shift {
+        mods |= MOD_BIT_SHIFT;
+    }
+    let vk = match s.key {
+        // Win32 VK_F1 (0x70) through VK_F24 (0x87) are contiguous.
+        HotkeyKey::F(n @ 1..=24) => 0x70u32 + (n as u32 - 1),
+        // Win32 VK_NUMPAD0 (0x60) through VK_NUMPAD9 (0x69) are contiguous.
+        HotkeyKey::Numpad(n @ 0..=9) => 0x60u32 + n as u32,
+        HotkeyKey::Char(c) => c as u32,
+        HotkeyKey::F(_) | HotkeyKey::Numpad(_) => return None,
+    };
+    Some((mods, vk))
+}
+
+#[cfg(windows)]
+fn create_raw_input_sink() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::{
+        RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, HWND_MESSAGE, RegisterClassW, WNDCLASSW,
+    };
+
+    let class_name: Vec<u16> = "OrbRawHotkeySink\0".encode_utf16().collect();
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(DefWindowProcW),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        tracing::warn!(
+            "Failed to create Raw Input message window (Win32 error {}); falling back to RegisterHotKey only",
+            unsafe { GetLastError() }
+        );
+        return std::ptr::null_mut();
+    }
+
+    let rid = RAWINPUTDEVICE {
+        usUsagePage: 0x01, // HID_USAGE_PAGE_GENERIC
+        usUsage: 0x06,     // HID_USAGE_GENERIC_KEYBOARD
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    };
+    let ok = unsafe {
+        RegisterRawInputDevices(&rid, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32)
+    };
+    if ok == 0 {
+        tracing::warn!(
+            "RegisterRawInputDevices(RIDEV_INPUTSINK) failed (Win32 error {}); falling back to RegisterHotKey only",
+            unsafe { GetLastError() }
+        );
+    } else {
+        tracing::info!("Registered passive Win32 Raw Input keyboard sink for in-game hotkeys");
+    }
+    hwnd
+}
+
 #[cfg(windows)]
 fn run_win32_hotkeys(
     cfg: HotkeyConfig,
@@ -261,16 +505,23 @@ fn run_win32_hotkeys(
     hud_state: SharedHudState,
 ) {
     use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MsgWaitForMultipleObjectsEx, PeekMessageW, MSG, PM_REMOVE, QS_ALLINPUT, WM_HOTKEY,
+        DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, MSG, PM_REMOVE, QS_ALLINPUT,
+        RI_KEY_BREAK, WM_HOTKEY, WM_INPUT,
     };
+
+    let _raw_hwnd = create_raw_input_sink();
 
     let mut current = cfg;
     let mut muted = false;
     let mut registered: Vec<(HotkeyAction, u32, u32)> = Vec::new();
+    let mut dispatcher = HotkeyDispatcher::new(&current);
 
     let register = |current: &HotkeyConfig,
                     registered: &mut Vec<(HotkeyAction, u32, u32)>| {
@@ -335,6 +586,7 @@ fn run_win32_hotkeys(
         }
         if changed {
             current = next;                 // ALWAYS keep latest config, even while muted
+            dispatcher.set_config(&current);
             if !muted {
                 unregister_all(&mut registered);
                 register(&current, &mut registered);
@@ -342,6 +594,7 @@ fn run_win32_hotkeys(
         }
         if new_mute != muted {              // act only on real transitions => no register spam
             muted = new_mute;
+            dispatcher.clear_pressed();
             if muted {
                 unregister_all(&mut registered);
             } else {
@@ -350,17 +603,47 @@ fn run_win32_hotkeys(
         }
 
         while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            if msg.message == WM_HOTKEY {
-                let action = match msg.wParam as i32 {
-                    1 => Some(HotkeyAction::ToggleInteract),
-                    2 => Some(HotkeyAction::CallForHelp),
-                    3 => Some(HotkeyAction::AckAlert),
-                    4 => Some(HotkeyAction::ToggleHud),
-                    5 => Some(HotkeyAction::ToggleSettings),
-                    _ => None,
-                };
-                if let Some(act) = action {
-                    let _ = tx.send(act);
+            match msg.message {
+                WM_HOTKEY => {
+                    let action = match msg.wParam as i32 {
+                        1 => Some(HotkeyAction::ToggleInteract),
+                        2 => Some(HotkeyAction::CallForHelp),
+                        3 => Some(HotkeyAction::AckAlert),
+                        4 => Some(HotkeyAction::ToggleHud),
+                        5 => Some(HotkeyAction::ToggleSettings),
+                        _ => None,
+                    };
+                    if let Some(act) = action
+                        && let Some(fired) = dispatcher.on_wm_hotkey(act, muted, Instant::now())
+                    {
+                        let _ = tx.send(fired);
+                    }
+                }
+                WM_INPUT => {
+                    let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+                    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+                    let res = unsafe {
+                        GetRawInputData(
+                            msg.lParam as HRAWINPUT,
+                            RID_INPUT,
+                            (&mut raw as *mut RAWINPUT).cast(),
+                            &mut size,
+                            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+                        )
+                    };
+                    if res != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD {
+                        let kb = unsafe { raw.data.keyboard };
+                        let is_up = (kb.Flags & RI_KEY_BREAK as u16) != 0;
+                        if let Some(fired) =
+                            dispatcher.on_raw_key(kb.VKey as u32, is_up, muted, Instant::now())
+                        {
+                            let _ = tx.send(fired);
+                        }
+                    }
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                _ => {
+                    unsafe { DispatchMessageW(&msg) };
                 }
             }
         }
@@ -578,5 +861,73 @@ mod tests {
             code: 5,
         };
         assert!(other.describe().contains("5"));
+    }
+
+    #[test]
+    fn raw_input_dispatcher_fires_once_suppresses_repeat_and_deduplicates_wm_hotkey() {
+        let cfg = HotkeyConfig {
+            toggle_hud: "F8".into(),
+            toggle_interact: "F9".into(),
+            call_for_help: "F10".into(),
+            ack_alert: "F11".into(),
+            toggle_settings: "CTRL+SHIFT+F12".into(),
+        };
+        let mut d = HotkeyDispatcher::new(&cfg);
+        let t0 = Instant::now();
+
+        // F8 = 0x77: Raw Input key-down fires ToggleHud
+        assert_eq!(d.on_raw_key(0x77, false, false, t0), Some(HotkeyAction::ToggleHud));
+        // Auto-repeat while held does not refire
+        assert_eq!(
+            d.on_raw_key(0x77, false, false, t0 + Duration::from_millis(200)),
+            None
+        );
+        // Simultaneous WM_HOTKEY within dedup window is ignored
+        assert_eq!(
+            d.on_wm_hotkey(HotkeyAction::ToggleHud, false, t0 + Duration::from_millis(10)),
+            None
+        );
+        // Key-up clears pressed state; pressing again after dedup window fires again
+        assert_eq!(
+            d.on_raw_key(0x77, true, false, t0 + Duration::from_millis(220)),
+            None
+        );
+        assert_eq!(
+            d.on_raw_key(0x77, false, false, t0 + Duration::from_millis(250)),
+            Some(HotkeyAction::ToggleHud)
+        );
+    }
+
+    #[test]
+    fn raw_input_dispatcher_matches_modifiers_and_respects_mute() {
+        let cfg = HotkeyConfig {
+            toggle_hud: "F8".into(),
+            toggle_interact: "F9".into(),
+            call_for_help: "F10".into(),
+            ack_alert: "F11".into(),
+            toggle_settings: "CTRL+SHIFT+F12".into(),
+        };
+        let mut d = HotkeyDispatcher::new(&cfg);
+        let t0 = Instant::now();
+
+        // Holding CTRL+SHIFT + F12 (0x7B) triggers ToggleSettings
+        assert_eq!(d.on_raw_key(VK_CODE_CONTROL as u32, false, false, t0), None);
+        assert_eq!(d.on_raw_key(VK_CODE_SHIFT as u32, false, false, t0), None);
+        assert_eq!(
+            d.on_raw_key(0x7B, false, false, t0),
+            Some(HotkeyAction::ToggleSettings)
+        );
+
+        // Bare F8 must NOT fire while CTRL+SHIFT are held
+        assert_eq!(d.on_raw_key(0x77, false, false, t0), None);
+
+        // Releasing modifiers + F8, then pressing F8 while muted does not fire
+        d.on_raw_key(VK_CODE_CONTROL as u32, true, false, t0);
+        d.on_raw_key(VK_CODE_SHIFT as u32, true, false, t0);
+        d.on_raw_key(0x77, true, false, t0);
+        assert_eq!(
+            d.on_raw_key(0x77, false, true, t0 + Duration::from_millis(300)),
+            None
+        );
     }
 }

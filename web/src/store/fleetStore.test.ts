@@ -21,7 +21,10 @@ test('a burst of messages updates the store once, in order', async () => {
   await new Promise((resolve) => setTimeout(resolve, 80));
   stop();
   assert.equal(updates, 1);
-  assert.deepEqual(Object.keys(useFleetStore.getState().pilots), ['b']);
+  const pilots = useFleetStore.getState().pilots;
+  assert.deepEqual(Object.keys(pilots).sort(), ['a', 'b']);
+  assert.equal(pilots.b.disconnectedAtMs, null);
+  assert.ok(typeof pilots.a.disconnectedAtMs === 'number');
 });
 
 test('clearing the fleet also drops messages that are still waiting', async () => {
