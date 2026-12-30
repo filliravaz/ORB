@@ -208,8 +208,9 @@ export function SimpleView() {
   }, [activeFetchKey, assetCatalog, assetBaseUrl, activeSystemId]);
 
   useEffect(() => {
-    engineRef.current?.setSystem(systemData, assetBaseUrl);
-  }, [systemData, assetBaseUrl]);
+    const knownSystems = assetCatalog?.systems.flatMap((s) => [s.id, s.name]);
+    engineRef.current?.setSystem(systemData, assetBaseUrl, knownSystems);
+  }, [systemData, assetBaseUrl, assetCatalog]);
 
   // Declared after the setSystem effect, so the engine already holds the new system.
   useEffect(() => {

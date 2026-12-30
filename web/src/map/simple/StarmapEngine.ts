@@ -447,9 +447,10 @@ export class StarmapEngine {
   public setSystem(
     system: UniverseSystemData | null,
     assetBaseUrl: string,
+    knownSystems?: readonly string[],
   ): void {
     this.systemName = system?.name || system?.id || 'No System';
-    this.resolver.setSystem(system);
+    this.resolver.setSystem(system, knownSystems);
     this.fleetLayer.reset();
     this.groundedWorldLayer.setAssetBaseUrl(assetBaseUrl);
     this.groundedWorldLayer.clearSystem();
