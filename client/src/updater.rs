@@ -150,7 +150,7 @@ pub fn verify_sha256(bytes: &[u8], sha256_text: &str) -> Result<(), String> {
         .trim()
         .to_ascii_lowercase();
     if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("Invalid SHA-256 checksum file format".into());
+        return Err(t("client.update_err_checksum_format").into());
     }
     let actual_bytes = digest(&SHA256, bytes);
     let actual: String = actual_bytes
@@ -159,8 +159,9 @@ pub fn verify_sha256(bytes: &[u8], sha256_text: &str) -> Result<(), String> {
         .map(|b| format!("{b:02x}"))
         .collect();
     if actual != expected {
-        return Err(format!(
-            "SHA-256 mismatch (expected {expected}, got {actual})"
+        return Err(t_fmt(
+            "client.update_err_checksum_mismatch",
+            &[&expected, &actual],
         ));
     }
     Ok(())
@@ -171,34 +172,34 @@ pub fn verify_sha256(bytes: &[u8], sha256_text: &str) -> Result<(), String> {
 pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
     if dest_dir.exists() {
         std::fs::remove_dir_all(dest_dir)
-            .map_err(|e| format!("Failed to clean staging directory: {e}"))?;
+            .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
     }
     std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create staging directory: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
 
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
-        .map_err(|e| format!("Failed to open update archive: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|e| format!("Failed to read archive entry: {e}"))?;
+            .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
         let Some(rel_path) = entry.enclosed_name() else {
-            return Err("Update archive contains an unsafe file path".into());
+            return Err(t("client.update_err_unsafe_path").into());
         };
         let out_path = dest_dir.join(&rel_path);
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)
-                .map_err(|e| format!("Failed to create directory: {e}"))?;
+                .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
         } else {
             if let Some(parent) = out_path.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+                    .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
             }
             let mut out = std::fs::File::create(&out_path)
-                .map_err(|e| format!("Failed to extract {}: {e}", rel_path.display()))?;
+                .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
             std::io::copy(&mut entry, &mut out)
-                .map_err(|e| format!("Failed to write {}: {e}", rel_path.display()))?;
+                .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
         }
     }
 
@@ -208,9 +209,7 @@ pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Strin
         "orb-client"
     };
     if !dest_dir.join(expected_bin).is_file() {
-        return Err(format!(
-            "Update archive did not contain {expected_bin}"
-        ));
+        return Err(t_fmt("client.update_err_missing_bin", &[expected_bin]));
     }
 
     Ok(())
@@ -262,11 +261,11 @@ fn fetch_release(
         let resp = client
             .get(&url)
             .send()
-            .map_err(|e| format!("GitHub request failed: {e}"))?;
+            .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
         if resp.status().is_success() {
             let rel: GitHubRelease = resp
                 .json()
-                .map_err(|e| format!("Failed to parse GitHub release: {e}"))?;
+                .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
             if !rel.draft {
                 return Ok(rel);
             }
@@ -279,19 +278,19 @@ fn fetch_release(
     let resp = client
         .get(&list_url)
         .send()
-        .map_err(|e| format!("GitHub releases list failed: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub API returned HTTP {} while looking for {server_version}",
-            resp.status().as_u16()
+        return Err(t_fmt(
+            "client.update_err_http",
+            &[&resp.status().as_u16().to_string()],
         ));
     }
     let releases: Vec<GitHubRelease> = resp
         .json()
-        .map_err(|e| format!("Failed to parse GitHub releases list: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
     find_matching_release(&releases, server_version)
         .cloned()
-        .ok_or_else(|| format!("No GitHub release found matching server version '{server_version}'"))
+        .ok_or_else(|| t_fmt("client.update_err_no_release", &[server_version]))
 }
 
 fn run_update(server_version: &str, on_progress: &impl Fn(String)) -> Result<(), String> {
@@ -299,65 +298,57 @@ fn run_update(server_version: &str, on_progress: &impl Fn(String)) -> Result<(),
         .user_agent(format!("ORB-Client/{CLIENT_VERSION}"))
         .timeout(Duration::from_secs(120))
         .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
 
     let release = fetch_release(&client, server_version)?;
     let kind = if release.prerelease { "pre-release" } else { "release" };
     tracing::info!("Matched GitHub {kind}: {}", release.tag_name);
 
-    let archive_asset = select_zip_asset(&release.assets).ok_or_else(|| {
-        format!(
-            "Release {} has no downloadable client archive for this platform",
-            release.tag_name
-        )
-    })?;
+    let archive_asset = select_zip_asset(&release.assets)
+        .ok_or_else(|| t_fmt("client.update_err_no_asset", &[&release.tag_name]))?;
 
     on_progress(t_fmt("client.update_downloading", &[&archive_asset.name]));
     let archive_resp = client
         .get(&archive_asset.browser_download_url)
         .send()
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
     if !archive_resp.status().is_success() {
-        return Err(format!(
-            "Failed to download {} (HTTP {})",
-            archive_asset.name,
-            archive_resp.status().as_u16()
+        return Err(t_fmt(
+            "client.update_err_download_http",
+            &[&archive_asset.name, &archive_resp.status().as_u16().to_string()],
         ));
     }
     let archive_bytes = archive_resp
         .bytes()
-        .map_err(|e| format!("Failed to read downloaded archive: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
 
-    if let Some(sha_asset) = select_sha256_asset(&release.assets, &archive_asset.name) {
-        on_progress(t("client.update_verifying").into());
-        let sha_resp = client
-            .get(&sha_asset.browser_download_url)
-            .send()
-            .map_err(|e| format!("Failed to download checksum {}: {e}", sha_asset.name))?;
-        if !sha_resp.status().is_success() {
-            return Err(format!(
-                "Failed to download checksum {} (HTTP {})",
-                sha_asset.name,
-                sha_resp.status().as_u16()
-            ));
-        }
-        let sha_text = sha_resp
-            .text()
-            .map_err(|e| format!("Failed to read checksum: {e}"))?;
-        verify_sha256(&archive_bytes, &sha_text)?;
-    } else {
-        tracing::warn!(
-            "Release {} has no .sha256 checksum asset for {}; proceeding without checksum verification",
-            release.tag_name,
-            archive_asset.name
-        );
+    let sha_asset = select_sha256_asset(&release.assets, &archive_asset.name).ok_or_else(|| {
+        t_fmt(
+            "client.update_err_no_checksum",
+            &[&release.tag_name, &archive_asset.name],
+        )
+    })?;
+    on_progress(t("client.update_verifying").into());
+    let sha_resp = client
+        .get(&sha_asset.browser_download_url)
+        .send()
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
+    if !sha_resp.status().is_success() {
+        return Err(t_fmt(
+            "client.update_err_download_http",
+            &[&sha_asset.name, &sha_resp.status().as_u16().to_string()],
+        ));
     }
+    let sha_text = sha_resp
+        .text()
+        .map_err(|e| t_fmt("client.update_err_network", &[&e.to_string()]))?;
+    verify_sha256(&archive_bytes, &sha_text)?;
 
     let current_exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
     let exe_dir = current_exe
         .parent()
-        .ok_or_else(|| "Failed to resolve executable directory".to_string())?;
+        .ok_or_else(|| t_fmt("client.update_err_apply", &["no parent directory"]))?;
     let staging_dir = exe_dir.join(".orb-update-staging");
 
     on_progress(t("client.update_extracting").into());
@@ -375,27 +366,27 @@ fn run_update(server_version: &str, on_progress: &impl Fn(String)) -> Result<(),
 fn extract_tar_gz_to_dir(archive_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
     if dest_dir.exists() {
         std::fs::remove_dir_all(dest_dir)
-            .map_err(|e| format!("Failed to clean staging directory: {e}"))?;
+            .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
     }
     std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create staging directory: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
 
     let tmp_tar = std::env::temp_dir().join(format!("orb-update-{}.tar.gz", std::process::id()));
     std::fs::write(&tmp_tar, archive_bytes)
-        .map_err(|e| format!("Failed to write temporary archive: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
 
     let status = std::process::Command::new("tar")
         .args(["-xzf", &tmp_tar.to_string_lossy(), "-C", &dest_dir.to_string_lossy()])
         .status()
-        .map_err(|e| format!("Failed to run tar to extract update: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_extract", &[&e.to_string()]))?;
     let _ = std::fs::remove_file(&tmp_tar);
     if !status.success() {
-        return Err("Failed to extract .tar.gz update archive".into());
+        return Err(t_fmt("client.update_err_extract", &["tar exited with error"]));
     }
 
     let expected_bin = if cfg!(windows) { "orb-client.exe" } else { "orb-client" };
     if !dest_dir.join(expected_bin).is_file() {
-        return Err(format!("Update archive did not contain {expected_bin}"));
+        return Err(t_fmt("client.update_err_missing_bin", &[expected_bin]));
     }
     Ok(())
 }
@@ -442,7 +433,7 @@ fn schedule_apply_and_restart(
     );
 
     std::fs::write(&script_path, script)
-        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
 
     std::process::Command::new("cmd.exe")
         .args(["/C", &script_path.to_string_lossy()])
@@ -451,7 +442,7 @@ fn schedule_apply_and_restart(
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("Failed to launch update helper: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
 
     Ok(())
 }
@@ -464,13 +455,13 @@ fn schedule_apply_and_restart(
 ) -> Result<(), String> {
     let staged_bin = staging_dir.join("orb-client");
     std::fs::rename(&staged_bin, current_exe)
-        .map_err(|e| format!("Failed to replace executable: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
     let _ = std::fs::remove_dir_all(staging_dir);
     std::process::Command::new(current_exe)
         .arg("--open-settings")
         .current_dir(exe_dir)
         .spawn()
-        .map_err(|e| format!("Failed to relaunch updated client: {e}"))?;
+        .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
     Ok(())
 }
 

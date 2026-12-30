@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 177] = [
+static EN: [(&str, &str); 189] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -182,6 +182,18 @@ static EN: [(&str, &str); 177] = [
     ("client.update_extracting", "Extracting update…"),
     ("client.update_applying", "Applying update and restarting…"),
     ("client.update_restarting", "Restarting ORB Client…"),
+    ("client.update_err_no_release", "No GitHub release found matching server version '{0}'"),
+    ("client.update_err_no_asset", "Release {0} has no downloadable client archive for this platform"),
+    ("client.update_err_http", "GitHub request failed (HTTP {0})"),
+    ("client.update_err_network", "Network error: {0}"),
+    ("client.update_err_download_http", "Failed to download {0} (HTTP {1})"),
+    ("client.update_err_no_checksum", "Release {0} has no SHA-256 checksum for {1}; auto-update aborted"),
+    ("client.update_err_checksum_format", "Invalid SHA-256 checksum file format"),
+    ("client.update_err_checksum_mismatch", "SHA-256 checksum mismatch (expected {0}, got {1})"),
+    ("client.update_err_extract", "Failed to extract update archive: {0}"),
+    ("client.update_err_unsafe_path", "Update archive contains an unsafe file path"),
+    ("client.update_err_missing_bin", "Update archive did not contain {0}"),
+    ("client.update_err_apply", "Failed to apply update: {0}"),
     // overlay.*
     ("overlay.fleet", "FLEET: {0}"),
     ("overlay.warn_hotkeys_body", "Check ORB client — settings need to be configured"),
@@ -222,7 +234,7 @@ static EN: [(&str, &str); 177] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 177] = [
+static IT: [(&str, &str); 189] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -373,6 +385,18 @@ static IT: [(&str, &str); 177] = [
     ("client.update_extracting", "Estrazione aggiornamento…"),
     ("client.update_applying", "Applicazione aggiornamento e riavvio…"),
     ("client.update_restarting", "Riavvio del client ORB…"),
+    ("client.update_err_no_release", "Nessuna release GitHub trovata per la versione server '{0}'"),
+    ("client.update_err_no_asset", "La release {0} non contiene un archivio client scaricabile per questa piattaforma"),
+    ("client.update_err_http", "Richiesta GitHub fallita (HTTP {0})"),
+    ("client.update_err_network", "Errore di rete: {0}"),
+    ("client.update_err_download_http", "Download di {0} fallito (HTTP {1})"),
+    ("client.update_err_no_checksum", "La release {0} non contiene il checksum SHA-256 per {1}; aggiornamento annullato"),
+    ("client.update_err_checksum_format", "Formato del file checksum SHA-256 non valido"),
+    ("client.update_err_checksum_mismatch", "Checksum SHA-256 non corrispondente (atteso {0}, ottenuto {1})"),
+    ("client.update_err_extract", "Estrazione dell'archivio di aggiornamento fallita: {0}"),
+    ("client.update_err_unsafe_path", "L'archivio di aggiornamento contiene un percorso file non sicuro"),
+    ("client.update_err_missing_bin", "L'archivio di aggiornamento non contiene {0}"),
+    ("client.update_err_apply", "Applicazione dell'aggiornamento fallita: {0}"),
     // overlay.*
     ("overlay.fleet", "FLOTTA: {0}"),
     ("overlay.warn_hotkeys_body", "Controlla il client ORB — impostazioni da configurare"),
