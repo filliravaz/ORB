@@ -173,12 +173,17 @@ public sealed class TelemetryRecorderService(
         });
         run.TapId = tapId;
 
+        // Capture the t=0 keyframe synchronously before returning so immediate mid-recording
+        // mutations (e.g. re-including a pilot) cannot race with opening chunk 0.
+        var initialSnapshotJson = WsJson.Serialize(
+            new WsEnvelope("snapshot", run.StartedAtMs, Data: stateStore.CreateSnapshot(initialExcludedSet)));
+
         lock (_stateLock)
         {
             _activeRun = run;
         }
 
-        run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run), CancellationToken.None);
+        run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run, initialSnapshotJson), CancellationToken.None);
         logger.LogInformation(
             "Started telemetry recording {SessionId} ({Name})",
             sessionId,
@@ -228,7 +233,10 @@ public sealed class TelemetryRecorderService(
             WriteSyntheticFrame(run, offsetMs, new WsEnvelope("shards", nowMs, Data: stateStore.CreateSnapshot(excludedSet).Shards));
         }
 
-        logger.LogInformation("Re-included pilot {PilotId} into active recording {SessionId}", pilotId, run.SessionId);
+        logger.LogInformation(
+            "Re-included pilot {PilotId} into active recording {SessionId}",
+            pilotId.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            run.SessionId);
         return true;
     }
 
@@ -427,7 +435,7 @@ public sealed class TelemetryRecorderService(
         await base.StopAsync(cancellationToken);
     }
 
-    private async Task RunChunkWriterLoopAsync(ActiveRecordingRun run)
+    private async Task RunChunkWriterLoopAsync(ActiveRecordingRun run, string initialSnapshotJson)
     {
         var chunkDurationMs = Math.Max(1, options.Value.ChunkDurationSeconds) * 1000L;
         var chunks = new List<RecordingChunkInfo>();
@@ -468,7 +476,7 @@ public sealed class TelemetryRecorderService(
             await recordingStore.WriteIndexAsync(run.SessionId, index);
         }
 
-        async Task<bool> OpenChunkAsync(long startOffsetMs)
+        async Task<bool> OpenChunkAsync(long startOffsetMs, string? prebuiltSnapshotJson = null)
         {
             var (_, isLowSpace, isCritical) = recordingStore.CheckDiskSpace();
             if (isCritical)
@@ -494,7 +502,8 @@ public sealed class TelemetryRecorderService(
 
             // Write full-fleet keyframe snapshot at the start of every chunk for fast seeking
             var snapTs = run.StartedAtMs + startOffsetMs;
-            var snapshotJson = WsJson.Serialize(new WsEnvelope("snapshot", snapTs, Data: stateStore.CreateSnapshot(run.GetExcludedSet())));
+            var snapshotJson = prebuiltSnapshotJson
+                ?? WsJson.Serialize(new WsEnvelope("snapshot", snapTs, Data: stateStore.CreateSnapshot(run.GetExcludedSet())));
             await currentWriter.WriteLineAsync($"{startOffsetMs}\t{snapshotJson}");
             currentChunkFrames++;
             return true;
@@ -505,7 +514,7 @@ public sealed class TelemetryRecorderService(
         try
         {
             // Always open chunk 0 immediately with an initial keyframe
-            if (!await OpenChunkAsync(0))
+            if (!await OpenChunkAsync(0, initialSnapshotJson))
             {
                 failure = diskFull;
                 return;
