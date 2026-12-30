@@ -20,6 +20,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         sc_auth_error,
         relay_status,
         online_pilots,
+        shard_status,
         telemetry,
         alerts,
         last_notice,
@@ -32,6 +33,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
             guard.sc_auth_error.clone(),
             guard.relay_status.clone(),
             guard.online_pilots,
+            guard.shard_status.clone(),
             guard.telemetry.clone(),
             guard.visible_alerts(guard.interactive, if app.overlay.compact { 3 } else { 5 }),
             guard.last_notice.clone(),
@@ -87,6 +89,25 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                             .color(TXT_SECONDARY),
                     );
 
+                    if !shard_status.current_label.is_empty() {
+                        ui.add_space(4.0);
+                        let wrong = !shard_status.target_label.is_empty() && !shard_status.on_target;
+                        let on_op = !shard_status.target_label.is_empty() && shard_status.on_target;
+                        let (fg, bg) = if wrong {
+                            (DANGER, DANGER_SOFT)
+                        } else if on_op {
+                            (OK, OK_SOFT)
+                        } else {
+                            (PRIMARY, PRIMARY_SOFT)
+                        };
+                        let text = if on_op {
+                            format!("SHD {} OK", shard_status.current_label)
+                        } else {
+                            format!("SHD {}", shard_status.current_label)
+                        };
+                        pill_chip(ui, &text, fg, bg);
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (mode_text, mode_col, mode_bg) = if interactive {
                             (
@@ -123,6 +144,113 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                 }
 
                 hud_divider(ui);
+
+                // Strong reminder when default F-key bindings overlap Star Citizen.
+                if crate::hotkeys::has_sc_f_key_overlap(&app.config.hotkeys) {
+                    egui::Frame::new()
+                        .fill(DANGER_SOFT)
+                        .stroke(egui::Stroke::new(1.0_f32, DANGER.gamma_multiply(0.75)))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!("! {}", t("overlay.warn_hotkeys_title")))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(DANGER),
+                            );
+                            ui.label(
+                                egui::RichText::new(t_fmt(
+                                    "overlay.warn_hotkeys_body",
+                                    &[&app.config.hotkeys.toggle_settings],
+                                ))
+                                .size(10.5)
+                                .color(TXT),
+                            );
+                            if interactive {
+                                ui.add_space(3.0);
+                                if hud_btn(ui, t("overlay.btn_open_settings"), DANGER) {
+                                    app.ui.section = super::client::NavSection::Hotkeys;
+                                    app.show_client_window();
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+
+                // Reminder to set up relay connection if not configured yet.
+                if app.config.auth_token.trim().is_empty()
+                    || matches!(relay_status, LinkStatus::Unauthenticated)
+                {
+                    egui::Frame::new()
+                        .fill(WARN_SOFT)
+                        .stroke(egui::Stroke::new(1.0_f32, WARN.gamma_multiply(0.75)))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!("! {}", t("overlay.warn_relay_title")))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(WARN),
+                            );
+                            ui.label(
+                                egui::RichText::new(t_fmt(
+                                    "overlay.warn_relay_body",
+                                    &[&app.config.hotkeys.toggle_settings],
+                                ))
+                                .size(10.5)
+                                .color(TXT),
+                            );
+                            if interactive {
+                                ui.add_space(3.0);
+                                if hud_btn(ui, t("overlay.btn_open_settings"), WARN) {
+                                    app.ui.section = super::client::NavSection::Connection;
+                                    app.show_client_window();
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+
+                // Wrong-shard warning when an admin marked an operation shard.
+                if !shard_status.target_label.is_empty() && !shard_status.on_target {
+                    let target_desc = if shard_status.target_region.is_empty() {
+                        shard_status.target_label.clone()
+                    } else {
+                        format!("{} ({})", shard_status.target_label, shard_status.target_region)
+                    };
+                    egui::Frame::new()
+                        .fill(DANGER_SOFT)
+                        .stroke(egui::Stroke::new(1.0_f32, DANGER.gamma_multiply(0.8)))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "! {}",
+                                    t_fmt("overlay.wrong_shard_title", &[&target_desc])
+                                ))
+                                .size(11.0)
+                                .strong()
+                                .color(DANGER),
+                            );
+                            let body = if shard_status.join_callsigns.is_empty() {
+                                t_fmt("overlay.wrong_shard_hint", &[&target_desc])
+                            } else {
+                                t_fmt("overlay.wrong_shard_join", &[&shard_status.join_callsigns.join(", ")])
+                            };
+                            ui.label(
+                                egui::RichText::new(body)
+                                    .size(10.5)
+                                    .color(TXT),
+                            );
+                        });
+                    ui.add_space(4.0);
+                }
 
                 // S9 consent prompt when SC is connected.
                 if sc_status == LinkStatus::Connected
