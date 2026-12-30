@@ -7,6 +7,7 @@ import type {
   FleetSnapshotDto,
   PilotPresenceDto,
   PositionDto,
+  ShardDto,
   StatusDto,
   WsEnvelope,
 } from '../types/telemetry';
@@ -73,15 +74,80 @@ interface FleetState {
   pilots: Record<string, PilotState>;
   alerts: AlertDto[];
   events: FleetEventEntry[];
+  shards: ShardDto[];
+  excludedPilotIds: string[];
+  /** Client-side visualization-only filter; never affects server-side recordings. */
+  hiddenShardKeys: string[];
   wsStatus: WsConnectionStatus;
   selectedPilotId: string | null;
   squadRoles: Record<string, string>;
   applyEnvelope: (env: WsEnvelope) => void;
   setWsStatus: (status: WsConnectionStatus) => void;
+  setExcludedPilotIds: (ids: string[]) => void;
+  toggleShardHidden: (shardKey: string) => void;
+  showAllShards: () => void;
   clearEvents: () => void;
   clearFleet: () => void;
   selectPilot: (id: string | null) => void;
   setSquadRole: (callsign: string, role: string) => void;
+}
+
+export function getPilotShard(
+  pilotId: string,
+  shards: readonly ShardDto[],
+): ShardDto | null {
+  for (const shard of shards) {
+    if (shard.pilotIds.includes(pilotId)) {
+      return shard;
+    }
+  }
+  return null;
+}
+
+export function isPilotVisible(
+  pilotId: string,
+  shards: readonly ShardDto[],
+  excludedPilotIds: readonly string[],
+  hiddenShardKeys: readonly string[],
+): boolean {
+  if (excludedPilotIds.includes(pilotId)) {
+    return false;
+  }
+  if (hiddenShardKeys.length > 0) {
+    const shard = getPilotShard(pilotId, shards);
+    if (shard && hiddenShardKeys.includes(shard.key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getVisiblePilots(
+  state: Pick<
+    FleetState,
+    'pilots' | 'shards' | 'excludedPilotIds' | 'hiddenShardKeys'
+  >,
+): Record<string, PilotState> {
+  if (
+    state.excludedPilotIds.length === 0 &&
+    state.hiddenShardKeys.length === 0
+  ) {
+    return state.pilots;
+  }
+  const visible: Record<string, PilotState> = {};
+  for (const [id, pilot] of Object.entries(state.pilots)) {
+    if (
+      isPilotVisible(
+        id,
+        state.shards,
+        state.excludedPilotIds,
+        state.hiddenShardKeys,
+      )
+    ) {
+      visible[id] = pilot;
+    }
+  }
+  return visible;
 }
 
 /** Messages are applied in batches, so the views redraw per batch and not per message. A timer, because animation frames stop in a hidden tab. */
@@ -118,13 +184,17 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         };
       }
 
+      const nextExcluded = snap.excludedPilotIds ?? [];
       const selectedStillExists =
         state.selectedPilotId !== null &&
-        Boolean(pilots[state.selectedPilotId]);
+        Boolean(pilots[state.selectedPilotId]) &&
+        !nextExcluded.includes(state.selectedPilotId);
 
       return {
         pilots,
         alerts: (snap.alerts ?? []).slice(0, MAX_ALERTS),
+        shards: snap.shards ?? [],
+        excludedPilotIds: nextExcluded,
         selectedPilotId: selectedStillExists ? state.selectedPilotId : null,
       };
     }
@@ -254,6 +324,34 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       };
     }
 
+    case 'shards': {
+      const nextShards = Array.isArray(env.data)
+        ? (env.data as ShardDto[])
+        : [];
+      const activeKeys = new Set(nextShards.map((s) => s.key));
+      const nextHidden = state.hiddenShardKeys.filter((k) =>
+        activeKeys.has(k),
+      );
+      return {
+        shards: nextShards,
+        hiddenShardKeys: nextHidden,
+      };
+    }
+
+    case 'excludedPilots': {
+      const nextExcluded = Array.isArray(env.data)
+        ? (env.data as string[])
+        : [];
+      return {
+        excludedPilotIds: nextExcluded,
+        selectedPilotId:
+          state.selectedPilotId &&
+          nextExcluded.includes(state.selectedPilotId)
+            ? null
+            : state.selectedPilotId,
+      };
+    }
+
     default:
       return state;
   }
@@ -263,11 +361,35 @@ export const useFleetStore = create<FleetState>((set) => ({
   pilots: {},
   alerts: [],
   events: [],
+  shards: [],
+  excludedPilotIds: [],
+  hiddenShardKeys: [],
   wsStatus: 'disconnected',
   selectedPilotId: null,
   squadRoles: typeof window === 'undefined' ? {} : loadSquadRoles(),
 
   setWsStatus: (wsStatus) => set({ wsStatus }),
+
+  setExcludedPilotIds: (excludedPilotIds) =>
+    set((state) => ({
+      excludedPilotIds,
+      selectedPilotId:
+        state.selectedPilotId &&
+        excludedPilotIds.includes(state.selectedPilotId)
+          ? null
+          : state.selectedPilotId,
+    })),
+
+  toggleShardHidden: (shardKey) =>
+    set((state) => {
+      const isHidden = state.hiddenShardKeys.includes(shardKey);
+      const hiddenShardKeys = isHidden
+        ? state.hiddenShardKeys.filter((k) => k !== shardKey)
+        : [...state.hiddenShardKeys, shardKey];
+      return { hiddenShardKeys };
+    }),
+
+  showAllShards: () => set({ hiddenShardKeys: [] }),
 
   selectPilot: (selectedPilotId) => set({ selectedPilotId }),
 
@@ -294,6 +416,9 @@ export const useFleetStore = create<FleetState>((set) => ({
       pilots: {},
       alerts: [],
       events: [],
+      shards: [],
+      excludedPilotIds: [],
+      hiddenShardKeys: [],
       selectedPilotId: null,
     });
   },

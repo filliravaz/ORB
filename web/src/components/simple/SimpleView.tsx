@@ -10,7 +10,7 @@ import {
 import { sharedAssetRequestManager } from '../../map/shared/AssetRequestManager';
 import { getActiveSosCallsigns } from '../flat/telemetryHelpers';
 import { SYNTHETIC_DEMO_SYSTEM } from '../../map/simple/syntheticSystem';
-import { useFleetStore } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import { useViewStore } from '../../store/viewStore';
 import type { UniverseSystemData } from '../../types/assets';
 import {
@@ -52,7 +52,20 @@ export function SimpleView() {
     openPoiInDetailedView,
   } = useViewStore();
 
-  const pilots = useFleetStore((s) => s.pilots);
+  const rawPilots = useFleetStore((s) => s.pilots);
+  const shards = useFleetStore((s) => s.shards);
+  const excludedPilotIds = useFleetStore((s) => s.excludedPilotIds);
+  const hiddenShardKeys = useFleetStore((s) => s.hiddenShardKeys);
+  const pilots = useMemo(
+    () =>
+      getVisiblePilots({
+        pilots: rawPilots,
+        shards,
+        excludedPilotIds,
+        hiddenShardKeys,
+      }),
+    [rawPilots, shards, excludedPilotIds, hiddenShardKeys],
+  );
   const alerts = useFleetStore((s) => s.alerts);
   const selectedPilotId = useFleetStore((s) => s.selectedPilotId);
   const selectPilot = useFleetStore((s) => s.selectPilot);

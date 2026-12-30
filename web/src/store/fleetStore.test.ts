@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { WsEnvelope } from '../types/telemetry.ts';
-import { useFleetStore } from './fleetStore.ts';
+import type { ShardDto, WsEnvelope } from '../types/telemetry.ts';
+import { getVisiblePilots, useFleetStore } from './fleetStore.ts';
 
 const online = (pilotId: string): WsEnvelope => ({
   type: 'pilotOnline',
@@ -11,6 +11,7 @@ const online = (pilotId: string): WsEnvelope => ({
 }) as WsEnvelope;
 
 test('a burst of messages updates the store once, in order', async () => {
+  useFleetStore.getState().clearFleet();
   let updates = 0;
   const stop = useFleetStore.subscribe(() => { updates += 1; });
   const { applyEnvelope } = useFleetStore.getState();
@@ -28,4 +29,47 @@ test('clearing the fleet also drops messages that are still waiting', async () =
   useFleetStore.getState().clearFleet();
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.deepEqual(useFleetStore.getState().pilots, {});
+});
+
+test('excluded pilots and hidden shards are filtered from visible pilots', async () => {
+  useFleetStore.getState().clearFleet();
+  const shards: ShardDto[] = [
+    {
+      key: 'pub_euw1b_001',
+      label: 'A',
+      colorIndex: 0,
+      region: 'EU',
+      shardId: 'pub_euw1b_001',
+      shardName: 'EU-001',
+      pilotIds: ['p1', 'p3'],
+    },
+    {
+      key: 'pub_use1b_001',
+      label: 'B',
+      colorIndex: 1,
+      region: 'US',
+      shardId: 'pub_use1b_001',
+      shardName: 'US-001',
+      pilotIds: ['p2'],
+    },
+  ];
+
+  const { applyEnvelope } = useFleetStore.getState();
+  applyEnvelope(online('p1'));
+  applyEnvelope(online('p2'));
+  applyEnvelope(online('p3'));
+  applyEnvelope({ type: 'shards', ts: 2, data: shards });
+  applyEnvelope({ type: 'excludedPilots', ts: 3, data: ['p3'] });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  // p3 is excluded; p1 and p2 are visible
+  assert.deepEqual(Object.keys(getVisiblePilots(useFleetStore.getState())).sort(), ['p1', 'p2']);
+
+  // Hide Shard B (visualization-only)
+  useFleetStore.getState().toggleShardHidden('pub_use1b_001');
+  assert.deepEqual(Object.keys(getVisiblePilots(useFleetStore.getState())), ['p1']);
+
+  // Show all shards again
+  useFleetStore.getState().showAllShards();
+  assert.deepEqual(Object.keys(getVisiblePilots(useFleetStore.getState())).sort(), ['p1', 'p2']);
 });

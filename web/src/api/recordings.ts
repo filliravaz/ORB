@@ -34,3 +34,17 @@ export function deleteRecording(id: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export interface IncludeInRecordingResponse {
+  included: boolean;
+  active: ActiveRecordingInfoDto | null;
+}
+
+export function includePilotInActiveRecording(
+  pilotId: string,
+): Promise<IncludeInRecordingResponse> {
+  return apiFetch<IncludeInRecordingResponse>(
+    `/api/recordings/active/include/${encodeURIComponent(pilotId)}`,
+    { method: 'POST' },
+  );
+}

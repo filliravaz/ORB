@@ -1,13 +1,15 @@
 import { memo } from 'react';
 import {
   AlertTriangle,
+  EyeOff,
   Footprints,
   MapPin,
   Navigation,
   ShieldAlert,
   Zap,
 } from 'lucide-react';
-import { useFleetStore, type PilotState } from '../../store/fleetStore';
+import { getPilotShard, useFleetStore, type PilotState } from '../../store/fleetStore';
+import { formatShardTooltip, getShardColor } from '../../store/shardColors';
 import {
   clampPercent,
   classifyLimbSeverity,
@@ -30,6 +32,8 @@ interface PilotCardProps {
   crew?: PilotState[];
   selectedPilotId?: string | null;
   onSelectPilot?: (pilotId: string) => void;
+  /** Admin-only action in live mode to exclude this pilot from the operation. */
+  onExcludePilot?: (pilotId: string) => void;
 }
 
 function getInjuredLimbsList(pilot: PilotState) {
@@ -88,6 +92,7 @@ export const PilotCard = memo(function PilotCard({
   crew,
   selectedPilotId,
   onSelectPilot,
+  onExcludePilot,
 }: PilotCardProps) {
   const pos = pilot.position;
   const st = pilot.status;
@@ -99,6 +104,8 @@ export const PilotCard = memo(function PilotCard({
   const assignedRole = useFleetStore(
     (s) => s.squadRoles[pilot.callsign.trim().toLowerCase()] ?? '',
   );
+  const shard = useFleetStore((s) => getPilotShard(pilot.pilotId, s.shards));
+  const shardColor = shard ? getShardColor(shard.colorIndex) : null;
 
   const onFoot = isPilotOnFoot(pilot);
   const loco = (st?.locomotion ?? '').toLowerCase();
@@ -228,6 +235,15 @@ export const PilotCard = memo(function PilotCard({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {shard && shardColor && (
+              <span
+                title={formatShardTooltip(shard)}
+                className={`inline-flex items-center gap-1 px-1.5 py-px rounded border text-[10px] font-medium mono-telemetry leading-tight ${shardColor.badge}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${shardColor.dot}`} />
+                Shard {shard.label}
+              </span>
+            )}
             {hasCrimestat && (
               <span className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-red-500/18 border border-red-500/40 text-red-200 text-[10px] font-medium mono-telemetry leading-tight">
                 <ShieldAlert className="w-2.5 h-2.5" />
@@ -265,6 +281,28 @@ export const PilotCard = memo(function PilotCard({
                   )
                 )}
               </>
+            )}
+            {onExcludePilot && (
+              <span
+                role="button"
+                tabIndex={0}
+                title="Exclude pilot from operation & future recordings"
+                aria-label={`Exclude ${pilot.callsign} from operation`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExcludePilot(pilot.pilotId);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onExcludePilot(pilot.pilotId);
+                  }
+                }}
+                className="p-0.5 rounded text-[#64748b] hover:text-amber-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                <EyeOff className="w-3 h-3" />
+              </span>
             )}
           </div>
         </div>

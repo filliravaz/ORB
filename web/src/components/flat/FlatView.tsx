@@ -5,13 +5,31 @@ import {
   ArrowUpDown,
   Bell,
   Coins,
+  Eye,
+  EyeOff,
   Plane,
   Search,
+  Server,
   ShieldAlert,
+  Star,
+  UserPlus,
   Users,
   Zap,
 } from 'lucide-react';
-import { useFleetStore } from '../../store/fleetStore';
+import {
+  clearTargetShard,
+  excludePilot,
+  includePilot,
+  setTargetShard,
+} from '../../api/fleet';
+import { useAuthStore } from '../../store/authStore';
+import {
+  getPilotShard,
+  isPilotVisible,
+  useFleetStore,
+} from '../../store/fleetStore';
+import { useReplayStore } from '../../store/replayStore';
+import { formatShardTooltip, getShardColor } from '../../store/shardColors';
 import { CommsAlertsTab } from './CommsAlertsTab';
 import { ContractSplitTab } from './ContractSplitTab';
 import { InspectorTab } from './InspectorTab';
@@ -50,16 +68,56 @@ const FILTER_OPTIONS: { id: FleetFilter; label: string }[] = [
 export function FlatView() {
   const pilotsMap = useFleetStore((s) => s.pilots);
   const alerts = useFleetStore((s) => s.alerts);
+  const shards = useFleetStore((s) => s.shards);
+  const excludedPilotIds = useFleetStore((s) => s.excludedPilotIds);
+  const hiddenShardKeys = useFleetStore((s) => s.hiddenShardKeys);
   const selectedPilotId = useFleetStore((s) => s.selectedPilotId);
   const selectPilot = useFleetStore((s) => s.selectPilot);
+  const setExcludedPilotIds = useFleetStore((s) => s.setExcludedPilotIds);
+  const toggleShardHidden = useFleetStore((s) => s.toggleShardHidden);
+  const showAllShards = useFleetStore((s) => s.showAllShards);
+  const user = useAuthStore((s) => s.user);
+  const replayMode = useReplayStore((s) => s.mode);
+  const isAdminLive = user?.role === 'Admin' && replayMode === 'live';
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FleetFilter>('all');
   const [sortBy, setSortBy] = useState<FleetSort>('severity');
   const [rightTab, setRightTab] = useState<TacticalTab>('inspector');
+  const [showExcludedDrawer, setShowExcludedDrawer] = useState(false);
   const tabRefs = useRef<Partial<Record<TacticalTab, HTMLButtonElement | null>>>(
     {},
   );
+
+  const handleExcludePilot = async (pilotId: string) => {
+    try {
+      const res = await excludePilot(pilotId);
+      setExcludedPilotIds(res.excludedPilotIds);
+    } catch {
+      // ignore; WS state remains authoritative
+    }
+  };
+
+  const handleIncludePilot = async (pilotId: string) => {
+    try {
+      const res = await includePilot(pilotId);
+      setExcludedPilotIds(res.excludedPilotIds);
+    } catch {
+      // ignore; WS state remains authoritative
+    }
+  };
+
+  const handleToggleTargetShard = async (shardKey: string, isTarget: boolean) => {
+    try {
+      if (isTarget) {
+        await clearTargetShard();
+      } else {
+        await setTargetShard(shardKey);
+      }
+    } catch {
+      // ignore; WS state remains authoritative
+    }
+  };
 
   const handleTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
@@ -78,10 +136,24 @@ export function FlatView() {
 
   const allPilots = useMemo(
     () =>
-      Object.values(pilotsMap).sort((a, b) =>
-        a.callsign.localeCompare(b.callsign),
-      ),
-    [pilotsMap],
+      Object.values(pilotsMap)
+        .filter((p) =>
+          isPilotVisible(p.pilotId, shards, excludedPilotIds, hiddenShardKeys),
+        )
+        .sort((a, b) => a.callsign.localeCompare(b.callsign)),
+    [pilotsMap, shards, excludedPilotIds, hiddenShardKeys],
+  );
+
+  const activeShards = useMemo(
+    () =>
+      shards
+        .map((s) => ({
+          ...s,
+          opPilotCount: s.pilotIds.filter((id) => !excludedPilotIds.includes(id))
+            .length,
+        }))
+        .filter((s) => s.opPilotCount > 0),
+    [shards, excludedPilotIds],
   );
 
   const summary = useMemo(() => computeFleetSummary(allPilots), [allPilots]);
@@ -401,8 +473,167 @@ export function FlatView() {
                 </option>
               </select>
             </label>
+
+            {replayMode === 'live' && excludedPilotIds.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={showExcludedDrawer}
+                onClick={() => setShowExcludedDrawer((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer shrink-0 ${
+                  showExcludedDrawer
+                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                    : 'bg-[#0e1015] border-white/[0.08] text-amber-300/90 hover:border-amber-400/35'
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>Excluded</span>
+                <span className="mono-telemetry text-[10.5px]">
+                  {excludedPilotIds.length}
+                </span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Shard Visibility Filter Bar (visualization-only; does not affect recording) */}
+        {activeShards.length > 0 && (
+          <div className="glass-panel rounded-xl px-3 py-1.5 flex flex-wrap items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#94a3b8]">
+              <Server className="w-3.5 h-3.5 text-[#64748b]" />
+              Shards
+            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {activeShards.map((shard) => {
+                const isHidden = hiddenShardKeys.includes(shard.key);
+                const isTarget = Boolean(shard.isTarget);
+                const color = getShardColor(shard.colorIndex);
+                return (
+                  <div
+                    key={shard.key}
+                    className={`inline-flex items-center rounded-md border transition-colors ${
+                      isHidden
+                        ? 'bg-[#0e1015] border-white/[0.07] text-[#64748b] opacity-70 hover:opacity-100'
+                        : isTarget
+                          ? `${color.activeChip} ring-1 ring-emerald-400/50`
+                          : color.activeChip
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!isHidden}
+                      title={`${formatShardTooltip(shard)} — click to ${isHidden ? 'show' : 'hide'} in visualization (recording unaffected)`}
+                      onClick={() => toggleShardHidden(shard.key)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium mono-telemetry cursor-pointer ${
+                        isHidden ? 'line-through' : ''
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${isHidden ? 'bg-[#475569]' : color.dot}`}
+                      />
+                      <span>Shard {shard.label}</span>
+                      {shard.region && (
+                        <span className="text-[10px] opacity-80">
+                          {shard.region}
+                        </span>
+                      )}
+                      <span className="text-[10px] opacity-75">
+                        ({shard.opPilotCount})
+                      </span>
+                      {isTarget && !isAdminLive && (
+                        <Star className="w-3 h-3 shrink-0 fill-emerald-400 text-emerald-400" />
+                      )}
+                      {isHidden ? (
+                        <EyeOff className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Eye className="w-3 h-3 shrink-0 opacity-75" />
+                      )}
+                    </button>
+                    {isAdminLive && (
+                      <button
+                        type="button"
+                        aria-pressed={isTarget}
+                        title={
+                          isTarget
+                            ? `Unmark Shard ${shard.label} as operation shard`
+                            : `Mark Shard ${shard.label} as the operation shard (notifies pilots on other shards in their overlay)`
+                        }
+                        onClick={() =>
+                          void handleToggleTargetShard(shard.key, isTarget)
+                        }
+                        className={`px-1.5 py-0.5 border-l border-white/[0.1] transition-colors cursor-pointer ${
+                          isTarget
+                            ? 'text-emerald-300 hover:text-emerald-200'
+                            : 'text-[#64748b] hover:text-emerald-300'
+                        }`}
+                      >
+                        <Star
+                          className={`w-3 h-3 ${isTarget ? 'fill-emerald-400' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {hiddenShardKeys.length > 0 && (
+                <button
+                  type="button"
+                  onClick={showAllShards}
+                  className="text-[11px] text-sky-300 hover:text-sky-200 px-1.5 py-0.5 cursor-pointer"
+                >
+                  Show all
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Excluded Pilots Panel (re-include into live op & active recording) */}
+        {replayMode === 'live' &&
+          showExcludedDrawer &&
+          excludedPilotIds.length > 0 && (
+            <div className="rounded-xl bg-amber-500/[0.07] border border-amber-400/25 px-3 py-2 flex flex-wrap items-center gap-2 shrink-0">
+              <span className="text-[11px] font-medium text-amber-200/90 mr-1">
+                Excluded from operation:
+              </span>
+              {excludedPilotIds.map((pid) => {
+                const p = pilotsMap[pid];
+                const shard = getPilotShard(pid, shards);
+                const shardColor = shard ? getShardColor(shard.colorIndex) : null;
+                return (
+                  <span
+                    key={pid}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0e1015] border border-white/[0.1] px-2 py-1 text-[11px] text-[#e2e8f0]"
+                  >
+                    <span className="font-medium">
+                      {p ? p.callsign : pid.slice(0, 8)}
+                    </span>
+                    {!p && (
+                      <span className="text-[10px] text-[#64748b]">offline</span>
+                    )}
+                    {shard && shardColor && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-1 py-px rounded border text-[9.5px] mono-telemetry ${shardColor.badge}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${shardColor.dot}`} />
+                        {shard.label}
+                      </span>
+                    )}
+                    {isAdminLive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleIncludePilot(pid)}
+                        title="Re-include pilot in live visualization and active recording"
+                        className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-medium text-emerald-200 transition-colors cursor-pointer"
+                      >
+                        <UserPlus className="w-2.5 h-2.5" />
+                        Re-include
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
         {/* Pilot Grid */}
         <div className="flex-1 min-h-0 overflow-y-auto pr-1">
@@ -451,6 +682,7 @@ export function FlatView() {
                     selectPilot(id);
                     setRightTab('inspector');
                   }}
+                  onExcludePilot={isAdminLive ? (id) => void handleExcludePilot(id) : undefined}
                 />
               ))}
             </div>

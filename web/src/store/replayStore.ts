@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   deleteRecording as apiDeleteRecording,
+  includePilotInActiveRecording as apiIncludePilotInActiveRecording,
   listRecordings,
   startRecording as apiStartRecording,
   stopRecording as apiStopRecording,
@@ -38,6 +39,7 @@ interface ReplayState {
   startRecording: (name?: string) => Promise<boolean>;
   stopRecording: (id?: string) => Promise<boolean>;
   deleteSession: (id: string) => Promise<boolean>;
+  includePilotInRecording: (pilotId: string) => Promise<boolean>;
   enterReplay: (session: RecordingSessionDto) => Promise<void>;
   exitReplay: () => void;
   sendPlay: (speed?: number) => void;
@@ -134,6 +136,23 @@ export const useReplayStore = create<ReplayState>((set, get) => ({
       set({
         error:
           err instanceof Error ? err.message : 'Failed to delete recording.',
+      });
+      return false;
+    }
+  },
+
+  includePilotInRecording: async (pilotId: string) => {
+    set({ error: null });
+    try {
+      const res = await apiIncludePilotInActiveRecording(pilotId);
+      set({ activeRecording: res.active ?? null });
+      return true;
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to include pilot in recording.',
       });
       return false;
     }
