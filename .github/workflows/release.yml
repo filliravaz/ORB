@@ -81,6 +81,15 @@ jobs:
       - name: Server
         run: dotnet test server/tests/Orb.Server.Tests
 
+      - name: Server third-party notices are complete
+        run: |
+          dotnet publish server/src/Orb.Server -c Release -o "$RUNNER_TEMP/server"
+          missing=0
+          for dll in $(find "$RUNNER_TEMP/server" -name '*.dll' ! -name 'Orb.Server.dll' ! -name '*.resources.dll' -exec basename {} .dll \; | sort -u); do
+            grep -qE "(^|[ ,])${dll//./\\.}([ ,]|$)" server/THIRD-PARTY-NOTICES.txt || { echo "::error::$dll is missing from server/THIRD-PARTY-NOTICES.txt"; missing=1; }
+          done
+          exit $missing
+
       - name: Web
         working-directory: web
         run: npm ci && npm run lint && npm test && npm run build
@@ -213,13 +222,22 @@ jobs:
           ORB_VERSION: ${{ needs.meta.outputs.tag }}
         run: cargo build --release
 
+      # The licenses of ORB, the Star Citizen SDK and the crates must travel with the binary.
+      - name: Collect licenses
+        shell: bash
+        run: |
+          mkdir -p package
+          node tools/client-notices.mjs package/THIRD-PARTY-NOTICES.txt
+          cp -r LICENSE LICENSE-EXCEPTION.md LICENSES package/
+
       - name: Package Windows binary
         if: matrix.runner == 'windows-latest'
         shell: pwsh
         run: |
           $archive = "orb-client-${{ needs.meta.outputs.tag }}-${{ matrix.os_label }}.zip"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "client/target/release/orb-client.exe" -DestinationPath "dist/$archive" -Force
+          Copy-Item "client/target/release/orb-client.exe" package/
+          Compress-Archive -Path "package/*" -DestinationPath "dist/$archive" -Force
           $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLower()
           "$hash  $archive" | Set-Content -Path "dist/$archive.sha256" -NoNewline
 
@@ -229,7 +247,8 @@ jobs:
         run: |
           ARCHIVE="orb-client-${{ needs.meta.outputs.tag }}-${{ matrix.os_label }}.tar.gz"
           mkdir -p dist
-          tar -czf "dist/$ARCHIVE" -C client/target/release orb-client
+          cp client/target/release/orb-client package/
+          tar -czf "dist/$ARCHIVE" -C package .
           (cd dist && sha256sum "$ARCHIVE" > "$ARCHIVE.sha256")
 
       - name: Upload client artifact

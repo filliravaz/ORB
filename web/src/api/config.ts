@@ -5,7 +5,10 @@ export interface RuntimeConfig {
   mapAssetsUrl: string;
 }
 
-export const CLIENT_RELEASES_URL = 'https://github.com/filliravaz/ORB/releases';
+export const SOURCE_URL = 'https://github.com/filliravaz/ORB';
+export const CLIENT_RELEASES_URL = `${SOURCE_URL}/releases`;
+/** Written by `vite build` (see vite.config.ts); absent from the dev server. */
+export const THIRD_PARTY_LICENSES_URL = '/third-party-licenses.txt';
 
 export const WEB_VERSION =
   (

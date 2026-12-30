@@ -15,6 +15,7 @@ import {
 import {
   getPublicServerConfig,
   isVersionMismatch,
+  THIRD_PARTY_LICENSES_URL,
   WEB_VERSION,
 } from './api/config';
 import { createToken, listTokens, revokeToken, rotateToken } from './api/tokens';
@@ -355,6 +356,15 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
           <span aria-hidden="true">·</span>
           <a href="#/terms" className="hover:text-[#f1f5f9] transition-colors">
             Terms of Service
+          </a>
+          <span aria-hidden="true">·</span>
+          <a
+            href={THIRD_PARTY_LICENSES_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-[#f1f5f9] transition-colors"
+          >
+            Third-party licenses
           </a>
         </div>
       </div>

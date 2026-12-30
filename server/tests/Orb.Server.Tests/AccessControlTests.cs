@@ -340,11 +340,14 @@ public sealed class AccessControlTests : IDisposable
         var mutedResp = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Spam", kind = "Comms" });
         Assert.Equal(HttpStatusCode.Forbidden, mutedResp.StatusCode);
 
-        // Unmute viewer -> allowed again
+        // Unmute viewer -> allowed again, and can dismiss an alert
         (await admin.PatchAsJsonAsync($"/api/users/{viewerId}/mute", new { isMuted = false }))
             .EnsureSuccessStatusCode();
-        var unmutedResp = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Back", kind = "Comms" });
+        var unmutedResp = await viewer.PostAsJsonAsync("/api/fleet/alerts", new { message = "Back", kind = "Sos" });
         Assert.Equal(HttpStatusCode.Created, unmutedResp.StatusCode);
+        var createdAlertId = (await unmutedResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("alertId").GetString()!;
+        Assert.Equal(HttpStatusCode.NoContent, (await viewer.DeleteAsync($"/api/fleet/alerts/{createdAlertId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await viewer.DeleteAsync($"/api/fleet/alerts/{createdAlertId}")).StatusCode);
     }
 
     [Fact]

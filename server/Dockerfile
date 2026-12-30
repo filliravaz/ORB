@@ -21,6 +21,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/publish .
+COPY LICENSE server/THIRD-PARTY-NOTICES.txt ./
 RUN mkdir -p /app/recordings
 
 ENV ASPNETCORE_ENVIRONMENT=Production

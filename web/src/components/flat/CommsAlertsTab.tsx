@@ -6,11 +6,16 @@ import {
   CheckCheck,
   Radio,
   Send,
+  X,
 } from 'lucide-react';
-import { sendAdminAlert } from '../../api/alerts';
+import { dismissAlert, sendAdminAlert } from '../../api/alerts';
 import { useAuthStore } from '../../store/authStore';
 import { useFleetStore } from '../../store/fleetStore';
-import { deriveCriticalAlerts, formatRelativeTime } from './telemetryHelpers';
+import {
+  deriveCriticalAlerts,
+  formatRelativeTime,
+  isSosAlert,
+} from './telemetryHelpers';
 
 function alertKindBadge(kind: string): string {
   const k = kind.toLowerCase();
@@ -48,10 +53,26 @@ export function CommsAlertsTab({
   const [shipName, setShipName] = useState('COMMAND');
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  const handleDismissSos = async (alertId: string) => {
+    setDismissingId(alertId);
+    setFeedback(null);
+    try {
+      await dismissAlert(alertId);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to dismiss SOS',
+      });
+    } finally {
+      setDismissingId(null);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -306,9 +327,24 @@ export function CommsAlertsTab({
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] mono-telemetry text-[#64748b] shrink-0">
-                      {formatRelativeTime(alert.timestampMs)}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[11px] mono-telemetry text-[#64748b]">
+                        {formatRelativeTime(alert.timestampMs)}
+                      </span>
+                      {!isMuted && isSosAlert(alert) && (
+                        <button
+                          type="button"
+                          disabled={dismissingId === alert.alertId}
+                          onClick={() => void handleDismissSos(alert.alertId)}
+                          title="Dismiss stale SOS for all viewers"
+                          aria-label={`Dismiss SOS from ${alert.sender}`}
+                          className="inline-flex items-center gap-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 px-1.5 py-0.5 text-[10px] font-medium text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" strokeWidth={2} />
+                          Dismiss
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-[#f1f5f9] text-xs leading-snug">

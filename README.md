@@ -130,5 +130,6 @@ ORB/
 
 - **Source code:** [GNU Affero General Public License v3.0 (AGPLv3)](LICENSE) with a **Section 7 Linking Exception** for the Star Citizen SDK crates ([LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md)).
 - **Star Citizen SDK crates:** `sc-telemetry-client`, `sc-telemetry-proto`, and `sc-telemetry-mock` are copyright Cloud Imperium Games and remain under the Star Citizen Developer Terms and Licence ([license](LICENSES/STAR-CITIZEN-SDK-LICENSE.txt), [notice](LICENSES/STAR-CITIZEN-SDK-NOTICE.txt)).
+- **Third-party libraries:** their licenses ship as `THIRD-PARTY-NOTICES.txt` in the client archives and the server image ([server list](server/THIRD-PARTY-NOTICES.txt)), and at `/third-party-licenses.txt` on the dashboard. The solar-time calibration data comes from [VerseTime](https://github.com/dydrmr/VerseTime) (GPL-3.0).
 - **Brand assets:** The **ORB** / **Operational Relay Board** name, logo, and associated assets (including `assets/` and `web/public/`) are excluded from AGPLv3. **All rights reserved.**
 - **Affiliation:** Independent, unofficial community project. Not endorsed or supported by Roberts Space Industries or Cloud Imperium Games.

@@ -113,6 +113,24 @@ public sealed class FleetStateStore
         }
     }
 
+    public bool TryDismissAlert(string alertId)
+    {
+        lock (_alertLock)
+        {
+            var node = _alerts.First;
+            while (node is not null)
+            {
+                if (node.Value.AlertId == alertId)
+                {
+                    _alerts.Remove(node);
+                    return true;
+                }
+                node = node.Next;
+            }
+            return false;
+        }
+    }
+
     public bool TryRecallAlert(string alertId, string sender)
     {
         lock (_alertLock)

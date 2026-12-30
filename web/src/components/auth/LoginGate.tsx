@@ -9,6 +9,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { getAuthProviders, type AuthProviderDto } from '../../api/auth';
+import { THIRD_PARTY_LICENSES_URL } from '../../api/config';
 import { useAuthStore } from '../../store/authStore';
 
 const SETUP_STEPS = [
@@ -223,6 +224,15 @@ export function LoginGate() {
             <span aria-hidden="true">·</span>
             <a href="#/terms" className="hover:text-[#f1f5f9] transition-colors">
               Terms of Service
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href={THIRD_PARTY_LICENSES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-[#f1f5f9] transition-colors"
+            >
+              Third-party licenses
             </a>
           </div>
         </div>
