@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 200] = [
+static EN: &[(&str, &str)] = &[
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -250,7 +250,7 @@ static EN: [(&str, &str); 200] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 200] = [
+static IT: &[(&str, &str)] = &[
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -476,14 +476,14 @@ fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static 
 /// Translate through `table`, falling back to EN, then to the key itself.
 /// `key` is `'static` because the last fallback leg returns it verbatim.
 fn t_in(table: &[(&'static str, &'static str)], key: &'static str) -> &'static str {
-    lookup(table, key).or_else(|| lookup(&EN, key)).unwrap_or(key)
+    lookup(table, key).or_else(|| lookup(EN, key)).unwrap_or(key)
 }
 
 /// Current-locale translation of `key`.
 pub fn t(key: &'static str) -> &'static str {
     let table: &[(&'static str, &'static str)] = match locale() {
-        Locale::It => &IT,
-        Locale::En => &EN,
+        Locale::It => IT,
+        Locale::En => EN,
     };
     t_in(table, key)
 }
