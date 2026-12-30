@@ -155,10 +155,13 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("! {}", t("overlay.warn_hotkeys_body")))
-                                        .size(10.5)
-                                        .color(DANGER),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("! {}", t("overlay.warn_hotkeys_body")))
+                                            .size(10.5)
+                                            .color(DANGER),
+                                    )
+                                    .truncate(),
                                 );
                                 if interactive {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

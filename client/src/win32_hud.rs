@@ -628,7 +628,7 @@ mod imp {
                     wide.as_ptr(),
                     -1,
                     &mut rc,
-                    0x0000_0020 | 0x0000_0004 | 0x0000_0800, // SINGLELINE | VCENTER | NOPREFIX
+                    0x0000_0020 | 0x0000_0004 | 0x0000_0800 | 0x0000_8000, // SINGLELINE | VCENTER | NOPREFIX | END_ELLIPSIS
                 );
             };
 
@@ -1036,6 +1036,7 @@ mod imp {
         stamp_round_box(pixels, w, h, 0, 0, w, h, r, fill, border);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stamp_round_box(
         pixels: &mut [u8],
         buf_w: i32,
@@ -1083,6 +1084,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn blit_icon(
         dst: &mut [u8],
         dw: i32,
@@ -1176,21 +1178,21 @@ mod imp {
         match msg {
             WM_TIMER if wparam == TIMER_TICK => {
                 // Check if the `--settings` child exited with EXIT_QUIT_ALL (42).
-                if let Some(child) = st.settings_child.as_mut() {
-                    if let Ok(Some(status)) = child.try_wait() {
-                        st.settings_child = None;
-                        st.settings_link = None;
-                        // Ensure global hotkeys are never left muted if the
-                        // settings window was closed mid-capture.
-                        st.hotkeys.set_muted(false);
-                        if status.code() == Some(EXIT_QUIT_ALL) {
-                            unsafe {
-                                remove_tray_icon(hwnd);
-                                DestroyWindow(hwnd);
-                                PostQuitMessage(0);
-                            }
-                            return 0;
+                if let Some(child) = st.settings_child.as_mut()
+                    && let Ok(Some(status)) = child.try_wait()
+                {
+                    st.settings_child = None;
+                    st.settings_link = None;
+                    // Ensure global hotkeys are never left muted if the
+                    // settings window was closed mid-capture.
+                    st.hotkeys.set_muted(false);
+                    if status.code() == Some(EXIT_QUIT_ALL) {
+                        unsafe {
+                            remove_tray_icon(hwnd);
+                            DestroyWindow(hwnd);
+                            PostQuitMessage(0);
                         }
+                        return 0;
                     }
                 }
                 // Reload SQLite settings automatically whenever --settings saves changes.
@@ -1445,6 +1447,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         config: ClientConfig,
         hud_state: SharedHudState,

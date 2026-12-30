@@ -61,6 +61,8 @@ impl From<crypto::CryptoError> for StoreError {
 }
 
 /// The client store. Cheap to share: all access goes through a mutex.
+type SecretRow = (Vec<u8>, Vec<u8>);
+
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
@@ -79,6 +81,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self {
             conn: Mutex::new(conn),
             key: [0u8; KEY_LEN],
@@ -207,7 +210,7 @@ impl Store {
 
     // ---- secrets (encrypted) ----
 
-    fn secret_get_raw(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, StoreError> {
+    fn secret_get_raw(&self, name: &str) -> Result<Option<SecretRow>, StoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT ciphertext, nonce FROM secrets WHERE name = ?1")?;
         let mut rows = stmt.query(params![name])?;

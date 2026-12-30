@@ -16,25 +16,25 @@ pub struct ConnectLink {
 
 /// Extract the first `orb://...` argument from CLI args, if any.
 pub fn find_uri_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
-    args.into_iter()
-        .skip(1)
-        .find(|a| a.len() >= 6 && a[..6].eq_ignore_ascii_case("orb://"))
+    args.into_iter().skip(1).find(|a| {
+        a.as_bytes()
+            .get(..6)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"orb://"))
+    })
 }
 
 /// Parse and validate an `orb://connect?server=...&token=...` URI.
 pub fn parse_connect_uri(raw: &str) -> Result<ConnectLink, String> {
     let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("orb://")
-        .or_else(|| trimmed.strip_prefix("ORB://"))
-        .or_else(|| {
-            if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("orb://") {
-                Some(&trimmed[6..])
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| "URI must start with orb://".to_string())?;
+    let rest = if trimmed
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"orb://"))
+    {
+        &trimmed[6..]
+    } else {
+        return Err("URI must start with orb://".to_string());
+    };
 
     let (action, query) = rest
         .split_once('?')
@@ -241,6 +241,9 @@ mod tests {
         assert!(parse_connect_uri("orb://connect?server=http://evil.com&token=abc").is_err());
         assert!(parse_connect_uri("orb://connect?server=https://orb.example.org").is_err());
         assert!(parse_connect_uri("orb://connect?server=https://orb.example.org&token=").is_err());
+        // Non-ASCII strings whose byte length >= 6 with a multi-byte char crossing byte 6 must not panic.
+        assert!(parse_connect_uri("aààà").is_err());
+        assert_eq!(find_uri_arg(["orb-client".into(), "aààà".into()]), None);
     }
 
     #[test]

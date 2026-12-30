@@ -4,7 +4,7 @@
 //! the running binary on restart.
 
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use eframe::egui;
 use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
+use crate::i18n::{t, t_fmt};
 use crate::state::CLIENT_VERSION;
 
 const GITHUB_API_BASE: &str = "https://api.github.com/repos/filliravaz/ORB";
@@ -84,21 +85,49 @@ pub fn find_matching_release<'a>(
         .find(|r| !r.draft && normalize_version(&r.tag_name) == want)
 }
 
-/// Pick the `.zip` asset for this client from a release's assets.
+/// Pick the target-appropriate release archive asset for this OS.
+/// On Windows, prefers `-windows-x64.zip` (`.zip`); on non-Windows, prefers
+/// `-linux-x64.tar.gz` (`.tar.gz`, falling back to `.zip` if present).
+pub fn select_archive_asset_for(assets: &[ReleaseAsset], windows: bool) -> Option<&ReleaseAsset> {
+    if windows {
+        let zips: Vec<&ReleaseAsset> = assets
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+            .collect();
+        zips.iter()
+            .copied()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-windows-x64.zip"))
+            .or_else(|| {
+                zips.iter()
+                    .copied()
+                    .find(|a| a.name.to_ascii_lowercase().contains("windows"))
+            })
+            .or_else(|| zips.first().copied())
+    } else {
+        let tars: Vec<&ReleaseAsset> = assets
+            .iter()
+            .filter(|a| a.name.to_ascii_lowercase().ends_with(".tar.gz"))
+            .collect();
+        tars.iter()
+            .copied()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-linux-x64.tar.gz"))
+            .or_else(|| {
+                tars.iter()
+                    .copied()
+                    .find(|a| a.name.to_ascii_lowercase().contains("linux"))
+            })
+            .or_else(|| tars.first().copied())
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+            })
+    }
+}
+
+/// Pick the archive asset for the current compilation target.
 pub fn select_zip_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
-    let zips: Vec<&ReleaseAsset> = assets
-        .iter()
-        .filter(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-        .collect();
-    zips.iter()
-        .copied()
-        .find(|a| a.name.to_ascii_lowercase().ends_with("-windows-x64.zip"))
-        .or_else(|| {
-            zips.iter()
-                .copied()
-                .find(|a| a.name.to_ascii_lowercase().contains("windows"))
-        })
-        .or_else(|| zips.first().copied())
+    select_archive_asset_for(assets, cfg!(windows))
 }
 
 /// Pick the matching `.sha256` sidecar asset for `zip_name`, if published.
@@ -154,7 +183,7 @@ pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Strin
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read archive entry: {e}"))?;
-        let Some(rel_path) = entry.enclosed_name().map(PathBuf::from) else {
+        let Some(rel_path) = entry.enclosed_name() else {
             return Err("Update archive contains an unsafe file path".into());
         };
         let out_path = dest_dir.join(&rel_path);
@@ -201,7 +230,7 @@ pub fn start_update(
     };
 
     set(
-        UpdateStatus::Working(format!("Looking up release {server_version} on GitHub…")),
+        UpdateStatus::Working(t_fmt("client.update_lookup", &[&server_version])),
         &status,
         &ctx,
     );
@@ -276,41 +305,52 @@ fn run_update(server_version: &str, on_progress: &impl Fn(String)) -> Result<(),
     let kind = if release.prerelease { "pre-release" } else { "release" };
     tracing::info!("Matched GitHub {kind}: {}", release.tag_name);
 
-    let zip_asset = select_zip_asset(&release.assets).ok_or_else(|| {
+    let archive_asset = select_zip_asset(&release.assets).ok_or_else(|| {
         format!(
-            "Release {} has no downloadable .zip asset",
+            "Release {} has no downloadable client archive for this platform",
             release.tag_name
         )
     })?;
 
-    on_progress(format!("Downloading {}…", zip_asset.name));
-    let zip_resp = client
-        .get(&zip_asset.browser_download_url)
+    on_progress(t_fmt("client.update_downloading", &[&archive_asset.name]));
+    let archive_resp = client
+        .get(&archive_asset.browser_download_url)
         .send()
         .map_err(|e| format!("Download failed: {e}"))?;
-    if !zip_resp.status().is_success() {
+    if !archive_resp.status().is_success() {
         return Err(format!(
             "Failed to download {} (HTTP {})",
-            zip_asset.name,
-            zip_resp.status().as_u16()
+            archive_asset.name,
+            archive_resp.status().as_u16()
         ));
     }
-    let zip_bytes = zip_resp
+    let archive_bytes = archive_resp
         .bytes()
         .map_err(|e| format!("Failed to read downloaded archive: {e}"))?;
 
-    if let Some(sha_asset) = select_sha256_asset(&release.assets, &zip_asset.name) {
-        on_progress("Verifying SHA-256 checksum…".into());
+    if let Some(sha_asset) = select_sha256_asset(&release.assets, &archive_asset.name) {
+        on_progress(t("client.update_verifying").into());
         let sha_resp = client
             .get(&sha_asset.browser_download_url)
             .send()
-            .map_err(|e| format!("Failed to download checksum: {e}"))?;
-        if sha_resp.status().is_success() {
-            let sha_text = sha_resp
-                .text()
-                .map_err(|e| format!("Failed to read checksum: {e}"))?;
-            verify_sha256(&zip_bytes, &sha_text)?;
+            .map_err(|e| format!("Failed to download checksum {}: {e}", sha_asset.name))?;
+        if !sha_resp.status().is_success() {
+            return Err(format!(
+                "Failed to download checksum {} (HTTP {})",
+                sha_asset.name,
+                sha_resp.status().as_u16()
+            ));
         }
+        let sha_text = sha_resp
+            .text()
+            .map_err(|e| format!("Failed to read checksum: {e}"))?;
+        verify_sha256(&archive_bytes, &sha_text)?;
+    } else {
+        tracing::warn!(
+            "Release {} has no .sha256 checksum asset for {}; proceeding without checksum verification",
+            release.tag_name,
+            archive_asset.name
+        );
     }
 
     let current_exe = std::env::current_exe()
@@ -320,11 +360,43 @@ fn run_update(server_version: &str, on_progress: &impl Fn(String)) -> Result<(),
         .ok_or_else(|| "Failed to resolve executable directory".to_string())?;
     let staging_dir = exe_dir.join(".orb-update-staging");
 
-    on_progress("Extracting update…".into());
-    extract_zip_to_dir(&zip_bytes, &staging_dir)?;
+    on_progress(t("client.update_extracting").into());
+    if archive_asset.name.to_ascii_lowercase().ends_with(".zip") {
+        extract_zip_to_dir(&archive_bytes, &staging_dir)?;
+    } else {
+        extract_tar_gz_to_dir(&archive_bytes, &staging_dir)?;
+    }
 
-    on_progress("Applying update and restarting…".into());
+    on_progress(t("client.update_applying").into());
     schedule_apply_and_restart(&current_exe, exe_dir, &staging_dir)?;
+    Ok(())
+}
+
+fn extract_tar_gz_to_dir(archive_bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
+    if dest_dir.exists() {
+        std::fs::remove_dir_all(dest_dir)
+            .map_err(|e| format!("Failed to clean staging directory: {e}"))?;
+    }
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create staging directory: {e}"))?;
+
+    let tmp_tar = std::env::temp_dir().join(format!("orb-update-{}.tar.gz", std::process::id()));
+    std::fs::write(&tmp_tar, archive_bytes)
+        .map_err(|e| format!("Failed to write temporary archive: {e}"))?;
+
+    let status = std::process::Command::new("tar")
+        .args(["-xzf", &tmp_tar.to_string_lossy(), "-C", &dest_dir.to_string_lossy()])
+        .status()
+        .map_err(|e| format!("Failed to run tar to extract update: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_tar);
+    if !status.success() {
+        return Err("Failed to extract .tar.gz update archive".into());
+    }
+
+    let expected_bin = if cfg!(windows) { "orb-client.exe" } else { "orb-client" };
+    if !dest_dir.join(expected_bin).is_file() {
+        return Err(format!("Update archive did not contain {expected_bin}"));
+    }
     Ok(())
 }
 
@@ -335,6 +407,7 @@ fn schedule_apply_and_restart(
     staging_dir: &Path,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script_path = std::env::temp_dir().join(format!("orb-update-{}.cmd", std::process::id()));
@@ -343,8 +416,10 @@ fn schedule_apply_and_restart(
     let staging_str = staging_dir.to_string_lossy();
     let target_exe_str = current_exe.to_string_lossy();
 
-    // Wait for both `--settings` and the parent daemon to release `orb-client.exe`,
-    // copy all staged files into place, clean up staging, and relaunch.
+    // Wait for both `--settings` and the parent daemon to release `orb-client.exe`
+    // using `ping` (console-safe; unlike `timeout`, it never fails when stdin is
+    // piped/null). On failure, clean staging and relaunch the existing binary so
+    // the pilot is never left with a closed client.
     let script = format!(
         "@echo off\r\n\
          setlocal\r\n\
@@ -353,8 +428,11 @@ fn schedule_apply_and_restart(
          set \"EXE={target_exe_str}\"\r\n\
          for /L %%i in (1,1,30) do (\r\n\
            copy /Y \"%SRC%\\orb-client.exe\" \"%EXE%\" >nul 2>&1 && goto copied\r\n\
-           timeout /T 1 /NOBREAK >nul\r\n\
+           ping -n 2 127.0.0.1 >nul\r\n\
          )\r\n\
+         rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n\
+         start \"\" \"%EXE%\" --open-settings\r\n\
+         del /F /Q \"%~f0\" >nul 2>&1\r\n\
          exit /B 1\r\n\
          :copied\r\n\
          xcopy /E /I /Y /Q \"%SRC%\\*\" \"%DST%\\\" >nul 2>&1\r\n\
@@ -368,6 +446,9 @@ fn schedule_apply_and_restart(
 
     std::process::Command::new("cmd.exe")
         .args(["/C", &script_path.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to launch update helper: {e}"))?;
@@ -460,10 +541,13 @@ mod tests {
                 browser_download_url: "https://example/win.zip.sha256".into(),
             },
         ];
-        let zip = select_zip_asset(&assets).unwrap();
-        assert_eq!(zip.name, "orb-client-v0.2.0-alpha.1-windows-x64.zip");
-        let sha = select_sha256_asset(&assets, &zip.name).unwrap();
+        let win = select_archive_asset_for(&assets, true).unwrap();
+        assert_eq!(win.name, "orb-client-v0.2.0-alpha.1-windows-x64.zip");
+        let sha = select_sha256_asset(&assets, &win.name).unwrap();
         assert_eq!(sha.name, "orb-client-v0.2.0-alpha.1-windows-x64.zip.sha256");
+
+        let linux = select_archive_asset_for(&assets, false).unwrap();
+        assert_eq!(linux.name, "orb-client-v0.2.0-alpha.1-linux-x64.tar.gz");
     }
 
     #[test]

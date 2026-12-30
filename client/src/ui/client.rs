@@ -342,9 +342,6 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         && crate::state::is_version_mismatch(crate::state::CLIENT_VERSION, sv)
     {
         let update_state = app.ui.update_status.lock().unwrap().clone();
-        if matches!(update_state, crate::updater::UpdateStatus::ReadyToRestart) {
-            app.request_quit(ui.ctx());
-        }
         section_card_tinted(ui, WARN_SOFT, WARN, t("client.update_title"), |ui| {
             ui.label(
                 egui::RichText::new(t_fmt(
@@ -383,7 +380,7 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
-                            egui::RichText::new("Restarting ORB Client…")
+                            egui::RichText::new(t("client.update_restarting"))
                                 .size(12.0)
                                 .color(OK),
                         );

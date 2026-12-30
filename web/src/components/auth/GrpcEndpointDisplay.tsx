@@ -1,35 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
-import {
-  CLIENT_RELEASES_URL,
-  getPublicServerConfig,
-  resolvePublicGrpcAddress,
-} from '../../api/config';
+import { CLIENT_RELEASES_URL } from '../../api/config';
+import { usePublicRelayAddress } from './usePublicRelayAddress';
 
 export function GrpcEndpointDisplay() {
-  const [address, setAddress] = useState<string>(() =>
-    resolvePublicGrpcAddress(''),
-  );
+  const { address } = usePublicRelayAddress();
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getPublicServerConfig().then((cfg) => {
-      if (!cancelled) {
-        setAddress(
-          resolvePublicGrpcAddress(
-            cfg.publicGrpcAddress,
-            cfg.grpcPort,
-            undefined,
-            cfg.grpcTls,
-          ),
-        );
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const handleCopy = async () => {
     try {

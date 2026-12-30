@@ -17,7 +17,6 @@ import {
   buildOrbConnectUri,
   getPublicServerConfig,
   isVersionMismatch,
-  resolvePublicGrpcAddress,
   THIRD_PARTY_LICENSES_URL,
   WEB_VERSION,
 } from './api/config';
@@ -26,6 +25,7 @@ import { FleetWsClient } from './api/wsClient';
 import { UsersPage } from './components/admin/UsersPage';
 import { LoginGate } from './components/auth/LoginGate';
 import { TokenManagerModal } from './components/auth/TokenManagerModal';
+import { usePublicRelayAddress } from './components/auth/usePublicRelayAddress';
 import { FlatView } from './components/flat/FlatView';
 import { LegalPage, type LegalDoc } from './components/legal/LegalPage';
 import { RecordingsDrawer } from './components/replay/RecordingsDrawer';
@@ -80,28 +80,8 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
   const [loadingTokens, setLoadingTokens] = useState(true);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [relayAddress, setRelayAddress] = useState<string>(() =>
-    resolvePublicGrpcAddress(''),
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    void getPublicServerConfig().then((cfg) => {
-      if (!cancelled) {
-        setRelayAddress(
-          resolvePublicGrpcAddress(
-            cfg.publicGrpcAddress,
-            cfg.grpcPort,
-            undefined,
-            cfg.grpcTls,
-          ),
-        );
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { address: relayAddress, ready: relayAddressReady } =
+    usePublicRelayAddress();
 
   const loadTokens = useCallback(async () => {
     setLoadingTokens(true);
@@ -260,13 +240,23 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
                 </button>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <a
-                  href={buildOrbConnectUri(relayAddress, token.rawToken)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 active:bg-sky-600 px-3.5 py-2 text-xs font-semibold text-[#0c0d10] transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" strokeWidth={2} />
-                  One-click setup in ORB Client
-                </a>
+                {relayAddressReady ? (
+                  <a
+                    href={buildOrbConnectUri(relayAddress, token.rawToken)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 active:bg-sky-600 px-3.5 py-2 text-xs font-semibold text-[#0c0d10] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" strokeWidth={2} />
+                    One-click setup in ORB Client
+                  </a>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/40 px-3.5 py-2 text-xs font-semibold text-[#0c0d10]/70 cursor-wait"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={2} />
+                    Resolving relay URL…
+                  </span>
+                )}
                 <span className="text-[11px] text-[#94a3b8]">
                   Opens <code className="mono-telemetry text-sky-300">orb://</code> directly (run client once first)
                 </span>

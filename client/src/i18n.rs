@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 172] = [
+static EN: [(&str, &str); 177] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -176,9 +176,14 @@ static EN: [(&str, &str); 172] = [
     ("client.update_btn", "Update to {0}"),
     ("client.update_retry", "Retry update"),
     ("client.update_manual", "Open GitHub releases"),
+    ("client.update_lookup", "Looking up release {0} on GitHub…"),
+    ("client.update_downloading", "Downloading {0}…"),
+    ("client.update_verifying", "Verifying SHA-256 checksum…"),
+    ("client.update_extracting", "Extracting update…"),
+    ("client.update_applying", "Applying update and restarting…"),
+    ("client.update_restarting", "Restarting ORB Client…"),
     // overlay.*
     ("overlay.fleet", "FLEET: {0}"),
-    ("overlay.warn_hotkeys_title", "REPLACE DEFAULT HOTKEYS"),
     ("overlay.warn_hotkeys_body", "Check ORB client — settings need to be configured"),
     ("overlay.warn_relay_title", "RELAY NOT CONFIGURED"),
     ("overlay.warn_relay_body", "Set up relay connection in Settings ({0})"),
@@ -217,7 +222,7 @@ static EN: [(&str, &str); 172] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 172] = [
+static IT: [(&str, &str); 177] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -362,9 +367,14 @@ static IT: [(&str, &str); 172] = [
     ("client.update_btn", "Aggiorna a {0}"),
     ("client.update_retry", "Riprova aggiornamento"),
     ("client.update_manual", "Apri release GitHub"),
+    ("client.update_lookup", "Ricerca release {0} su GitHub…"),
+    ("client.update_downloading", "Download di {0}…"),
+    ("client.update_verifying", "Verifica checksum SHA-256…"),
+    ("client.update_extracting", "Estrazione aggiornamento…"),
+    ("client.update_applying", "Applicazione aggiornamento e riavvio…"),
+    ("client.update_restarting", "Riavvio del client ORB…"),
     // overlay.*
     ("overlay.fleet", "FLOTTA: {0}"),
-    ("overlay.warn_hotkeys_title", "SOSTITUISCI TASTI PREDEFINITI"),
     ("overlay.warn_hotkeys_body", "Controlla il client ORB — impostazioni da configurare"),
     ("overlay.warn_relay_title", "RELAY NON CONFIGURATO"),
     ("overlay.warn_relay_body", "Configura la connessione relay in Impostazioni ({0})"),

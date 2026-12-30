@@ -109,7 +109,7 @@ impl OrbHudApp {
             healed = true;
         }
         if overlay.interact_h < overlay.h.max(240) || overlay.interact_h > 800 {
-            overlay.interact_h = overlay.h.max(300).min(720);
+            overlay.interact_h = overlay.h.clamp(300, 720);
             healed = true;
         }
         if healed {
@@ -315,6 +315,15 @@ impl eframe::App for OrbHudApp {
                 image,
                 egui::TextureOptions::LINEAR,
             ));
+        }
+
+        // If the auto-updater staged a new binary, quit cleanly regardless of
+        // which Control Center tab is currently open so the helper can swap it.
+        if matches!(
+            *self.ui.update_status.lock().unwrap(),
+            crate::updater::UpdateStatus::ReadyToRestart
+        ) {
+            self.request_quit(ctx);
         }
 
         // On Windows, the egui app runs only as the on-demand `--settings`
