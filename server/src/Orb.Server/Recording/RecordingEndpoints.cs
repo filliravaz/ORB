@@ -2,6 +2,8 @@ using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Orb.Server.Auth;
 using Orb.Server.Data;
+using Orb.Server.State;
+using Orb.Server.WebSockets;
 
 namespace Orb.Server.Recording;
 
@@ -69,6 +71,32 @@ public static class RecordingEndpoints
         {
             var stopped = await recorder.StopRecordingAsync(id, ct);
             return stopped is null ? Results.NotFound(new { error = "Recording not active." }) : Results.Ok(stopped);
+        });
+
+        // Re-include a pilot who was excluded when the active recording started (e.g., joined the op midway).
+        group.MapPost("/active/include/{pilotId}", (
+            string pilotId,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster,
+            TelemetryRecorderService recorder) =>
+        {
+            if (recorder.GetActiveRecording() is null)
+            {
+                return Results.NotFound(new { error = "No active recording." });
+            }
+
+            var includedInRecording = recorder.IncludePilotInActiveRecording(pilotId);
+            if (stateStore.IncludePilot(pilotId))
+            {
+                var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                broadcaster.BroadcastToAdmins(new WsEnvelope("excludedPilots", ts, Data: stateStore.GetExcludedPilotIds()));
+            }
+
+            return Results.Ok(new
+            {
+                included = includedInRecording,
+                active = recorder.GetActiveRecording()
+            });
         });
 
         group.MapDelete("/{id:guid}", async (

@@ -179,7 +179,7 @@ public sealed class GrpcRelayTests
         Assert.Equal(ServerPacket.PayloadOneofCase.Profile, first.PayloadCase);
         Assert.Equal(1ul, first.Profile.Revision);
         Assert.Equal(5f, first.Profile.PositionHz);
-        Assert.Equal(1f, first.Profile.StatusHz);
+        Assert.Equal(5f, first.Profile.StatusHz);
         Assert.Equal("Maverick", first.Profile.Callsign);
         Assert.Empty(first.Profile.DisabledFields);
         Assert.Empty(first.Profile.DisabledCategories);

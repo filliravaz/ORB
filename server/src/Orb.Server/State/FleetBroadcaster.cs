@@ -185,4 +185,17 @@ public sealed class FleetBroadcaster
             }
         }
     }
+
+    public void BroadcastShardStatusToGrpcClients(FleetStateStore stateStore, long timestampMs)
+    {
+        foreach (var client in _grpcClients.Values)
+        {
+            var status = stateStore.BuildPilotShardStatus(client.UserId.ToString());
+            client.OutboundChannel.Writer.TryWrite(new ServerPacket
+            {
+                TimestampMs = (ulong)timestampMs,
+                ShardStatus = status
+            });
+        }
+    }
 }

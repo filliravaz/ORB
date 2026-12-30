@@ -64,7 +64,7 @@ public sealed class PilotProfile
     public User User { get; set; } = null!;
     public long Revision { get; set; } = 1;
     public float PositionHz { get; set; } = 5f;
-    public float StatusHz { get; set; } = 1f;
+    public float StatusHz { get; set; } = 5f;
     public List<string> DisabledFields { get; set; } = [];
     public List<string> DisabledCategories { get; set; } = [];
 }
