@@ -642,7 +642,12 @@ function TermsContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
             ORB source code
           </a>{' '}
           ·{' '}
-          <a href={THIRD_PARTY_LICENSES_URL} className="text-sky-400 hover:text-sky-300">
+          <a
+            href={THIRD_PARTY_LICENSES_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="text-sky-400 hover:text-sky-300"
+          >
             Licenses of the libraries used by this dashboard
           </a>
         </p>

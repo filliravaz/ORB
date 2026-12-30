@@ -358,7 +358,12 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
             Terms of Service
           </a>
           <span aria-hidden="true">·</span>
-          <a href={THIRD_PARTY_LICENSES_URL} className="hover:text-[#f1f5f9] transition-colors">
+          <a
+            href={THIRD_PARTY_LICENSES_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-[#f1f5f9] transition-colors"
+          >
             Third-party licenses
           </a>
         </div>
