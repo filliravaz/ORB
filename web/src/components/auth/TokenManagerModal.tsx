@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   Copy,
   KeyRound,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { createToken, listTokens, revokeToken } from '../../api/tokens';
 import type { CreatedRelayTokenDto, RelayTokenDto } from '../../types/telemetry';
+import { SetupGuideContent } from '../setup/SetupGuideContent';
 import { GrpcEndpointDisplay } from './GrpcEndpointDisplay';
 
 interface TokenManagerModalProps {
@@ -42,6 +44,7 @@ function getTokenStatus(
 }
 
 function TokenManagerContent({ onClose }: { onClose: () => void }) {
+  const [activeTab, setActiveTab] = useState<'tokens' | 'guide'>('tokens');
   const [tokens, setTokens] = useState<RelayTokenDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -204,39 +207,91 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
     >
       <div
         ref={dialogRef}
-        className="w-full max-w-2xl glass-panel-elevated rounded-xl overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-3xl glass-panel-elevated rounded-xl overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.075] bg-[#12141a]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.075] bg-[#12141a]">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-sky-400">
-              <KeyRound className="w-4 h-4" strokeWidth={1.75} />
+              {activeTab === 'tokens' ? (
+                <KeyRound className="w-4 h-4" strokeWidth={1.75} />
+              ) : (
+                <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+              )}
             </div>
             <div>
               <h2
                 id="token-manager-title"
                 className="text-sm font-semibold text-[#f1f5f9]"
               >
-                Relay tokens
+                {activeTab === 'tokens'
+                  ? 'Relay tokens'
+                  : 'Client & telemetry setup guide'}
               </h2>
               <p className="text-xs text-[#94a3b8]">
-                {activeCount} active · Bearer credentials for your ORB desktop
-                client
+                {activeTab === 'tokens'
+                  ? `${activeCount} active · Bearer credentials for your ORB desktop client`
+                  : 'Connect ORB Client to Star Citizen local telemetry and this relay'}
               </p>
             </div>
           </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.06] transition-colors cursor-pointer"
-            aria-label="Close token manager"
-          >
-            <X className="w-4 h-4" strokeWidth={1.75} />
-          </button>
+
+          <div className="flex items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Relay token and setup sections"
+              className="flex items-center gap-0.5 p-1 rounded-lg bg-[#0e1015] border border-white/[0.08]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'tokens'}
+                onClick={() => setActiveTab('tokens')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  activeTab === 'tokens'
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30'
+                    : 'text-[#94a3b8] hover:text-[#f1f5f9] border border-transparent'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Tokens
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'guide'}
+                onClick={() => setActiveTab('guide')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  activeTab === 'guide'
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30'
+                    : 'text-[#94a3b8] hover:text-[#f1f5f9] border border-transparent'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Setup guide
+              </button>
+            </div>
+
+            <button
+              ref={closeBtnRef}
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-lg text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-white/[0.06] transition-colors cursor-pointer"
+              aria-label="Close token manager"
+            >
+              <X className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
+          {activeTab === 'guide' ? (
+            <SetupGuideContent
+              isSignedIn
+              onOpenTokens={() => setActiveTab('tokens')}
+            />
+          ) : (
+            <>
           {error && (
             <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-200">
               <AlertCircle
@@ -438,22 +493,35 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
               className="w-4 h-4 text-[#94a3b8] shrink-0 mt-0.5"
               strokeWidth={1.6}
             />
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-[#f1f5f9]">
-                Desktop client setup
+            <div className="space-y-1.5 flex-1 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-[#f1f5f9]">
+                  Desktop client setup
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('guide')}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  Watch animated setup guide
+                </button>
               </div>
               <p className="text-xs text-[#94a3b8] leading-relaxed">
-                In the ORB Desktop Relay app, set the gRPC relay URL below and
-                paste your{' '}
+                In the ORB Desktop Relay app (<strong className="text-[#f1f5f9] font-medium">Connection</strong>),
+                set the gRPC relay URL below, paste your{' '}
                 <code className="mono-telemetry text-[#f1f5f9]">
                   orb_live_…
                 </code>{' '}
-                token into the Relay Token field. Ensure Star Citizen is running
-                in Borderless Windowed mode with local telemetry enabled.
+                token into <strong className="text-[#f1f5f9] font-medium">Relay token</strong>, and
+                link your Star Citizen telemetry passphrase in{' '}
+                <strong className="text-[#f1f5f9] font-medium">Star Citizen link</strong>.
               </p>
               <GrpcEndpointDisplay />
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

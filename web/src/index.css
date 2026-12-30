@@ -141,7 +141,35 @@
   background: rgba(148, 163, 184, 0.36);
 }
 
+/* Animated telemetry packet travelling across setup diagram links */
+@keyframes orb-signal-flow {
+  0% {
+    left: 0%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    left: calc(100% - 8px);
+    opacity: 0;
+  }
+}
+
+.orb-signal-dot {
+  animation: orb-signal-flow 1.6s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .orb-signal-dot {
+    animation: none !important;
+    left: calc(50% - 4px);
+    opacity: 0.9;
+  }
+
   .animate-pulse {
     animation: none !important;
     opacity: 1;
