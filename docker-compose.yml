@@ -25,7 +25,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # web/nginx.conf proxies gRPC to "orb-server", so keep that name resolvable.
+    # web/Caddyfile proxies gRPC to "orb-server", so keep that name resolvable.
     networks:
       default:
         aliases:
@@ -89,7 +89,7 @@ services:
       - orb_recordings:/app/recordings
       - orb_settings:/app/settings
       # Persist DataProtection keys so sessions survive container recreation.
-      - orb_dataprotection:/root/.aspnet/DataProtection-Keys
+      - orb_dataprotection:/home/app/.aspnet/DataProtection-Keys
 
   web:
     image: ghcr.io/filliravaz/orb-web:${ORB_TAG:-latest}
@@ -104,7 +104,7 @@ services:
       - "80:80"
     volumes:
       # Optional pack built by tools/sc-map-builder
-      - ./map-assets:/usr/share/nginx/html/map-assets:ro
+      - ./map-assets:/srv/map-assets:ro
 
 volumes:
   orb_pgdata:

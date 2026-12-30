@@ -32,7 +32,7 @@ services:
       Server__HttpPort: "${Server__HttpPort:-8080}"
       Server__GrpcPort: "${Server__GrpcPort:-5001}"
       Server__PublicGrpcAddress: "${Server__PublicGrpcAddress:-}"
-      # Set to true in Production when proxying plaintext h2c via web/nginx.conf.
+      # Set to true in Production when proxying plaintext h2c via web/Caddyfile.
       Server__AllowPlaintextGrpcBehindProxy: "${Server__AllowPlaintextGrpcBehindProxy:-false}"
       Server__TrustedProxies: "${Server__TrustedProxies:-}"
       Server__AllowedOrigins__0: "${Server__AllowedOrigins__0:-${Auth__FrontendBaseUrl:-http://localhost:5173}}"
@@ -76,7 +76,7 @@ services:
       - orb_recordings:/app/recordings
       - orb_settings:/app/settings
       # Persist DataProtection keys so sessions survive container recreation.
-      - orb_dataprotection:/root/.aspnet/DataProtection-Keys
+      - orb_dataprotection:/home/app/.aspnet/DataProtection-Keys
 
 volumes:
   orb_pgdata:
