@@ -350,8 +350,10 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         .ui
         .pending_uri_checked_at
         .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500));
-    if should_poll_uri {
-        refresh_pending_uri(app);
+    if should_poll_uri && refresh_pending_uri(app) {
+        // Only a newly staged/replaced pending link steals focus; repeated
+        // polls of the same pending identity stay quiet.
+        app.bring_client_to_foreground(ctx);
     }
 
     // Main content pane.
@@ -361,6 +363,11 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 20)))
         .show(ctx, |ui| {
+            ui.set_max_width(700.0);
+            // Keep the pending orb:// confirmation visible on every tab and
+            // pinned above the scroll area so it cannot be hidden by the
+            // active section or its scroll position.
+            pending_uri_confirm_card(ui, app);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -382,11 +389,20 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 // ---------------------------------------------------------------------------
 
 /// Reload the pending `orb://` confirmation entry from the store and reset the
-/// periodic poll timer.
-fn refresh_pending_uri(app: &mut OrbHudApp) {
-    let guard = app.store.lock().unwrap();
-    app.ui.pending_uri = crate::uri_link::load_pending_connect(&guard);
+/// periodic poll timer. Returns `true` only when a new or replacement pending
+/// identity appeared since the previous poll.
+fn refresh_pending_uri(app: &mut OrbHudApp) -> bool {
+    let next = {
+        let guard = app.store.lock().unwrap();
+        crate::uri_link::load_pending_connect(&guard)
+    };
+    let is_new = crate::uri_link::is_new_pending(
+        app.ui.pending_uri.as_ref().map(|p| p.created_at_ms),
+        next.as_ref().map(|p| p.created_at_ms),
+    );
+    app.ui.pending_uri = next;
     app.ui.pending_uri_checked_at = Some(std::time::Instant::now());
+    is_new
 }
 
 fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
@@ -432,7 +448,7 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     Ok(None) => {
                         // The displayed entry was replaced or expired: reload the
                         // current state instead of applying an unseen link.
-                        refresh_pending_uri(app);
+                        let _ = refresh_pending_uri(app);
                         app.ui.connection_notice =
                             Some((t("client.uri_confirm_stale").into(), false));
                     }
@@ -446,7 +462,7 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     let guard = app.store.lock().unwrap();
                     crate::uri_link::cancel_pending_connect(&guard, pending.created_at_ms);
                 }
-                refresh_pending_uri(app);
+                let _ = refresh_pending_uri(app);
             }
         });
     });
@@ -472,8 +488,6 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     };
 
     page_header(ui, t("client.nav_overview"), t("client.overview_desc"));
-
-    pending_uri_confirm_card(ui, app);
 
     if hotkeys::has_sc_f_key_overlap(&app.config.hotkeys) {
         section_card_tinted(ui, DANGER_SOFT, DANGER, t("client.warn_hotkeys_title"), |ui| {
@@ -703,8 +717,6 @@ fn connection_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     let has_sc_pass = app.store.lock().unwrap().has_secret(SECRET_SC_PASSPHRASE);
 
     page_header(ui, t("client.nav_connection"), t("client.connection_desc"));
-
-    pending_uri_confirm_card(ui, app);
 
     // Relay account & token card.
     section_card(ui, t("client.card_account"), |ui| {
@@ -1409,6 +1421,8 @@ fn lang_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18
         let _ = settings::set_general(&g, &general);
         drop(g);
         i18n::set_locale(locale);
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Title(t("window.title_settings").to_owned()));
         app.refresh_tray_locale();
         ui.ctx().request_repaint();
     }
@@ -1838,6 +1852,50 @@ mod tests {
             false,
         );
         (app, token_rx, addr_rx, path)
+    }
+
+    #[test]
+    fn refresh_pending_uri_signals_only_new_identities_and_keeps_section() {
+        let (mut app, _token_rx, _addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.section = NavSection::Telemetry;
+
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(app.ui.pending_uri.is_none());
+
+        let first = crate::uri_link::ConnectLink {
+            server: "https://first.example.org/grpc".into(),
+            token: "orb_live_first_token_1111".into(),
+        };
+        crate::uri_link::stage_pending_connect(&app.store.lock().unwrap(), &first).unwrap();
+        assert!(refresh_pending_uri(&mut app));
+        assert_eq!(app.ui.pending_uri.as_ref().unwrap().server, first.server);
+        // The card is rendered globally, so the active tab is left untouched.
+        assert_eq!(app.ui.section, NavSection::Telemetry);
+
+        // Repeated polls for the same pending identity must not steal focus.
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(!refresh_pending_uri(&mut app));
+
+        // A replacement link has a new identity and triggers again.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = crate::uri_link::ConnectLink {
+            server: "https://second.example.org/grpc".into(),
+            token: "orb_live_second_token_2222".into(),
+        };
+        crate::uri_link::stage_pending_connect(&app.store.lock().unwrap(), &second).unwrap();
+        assert!(refresh_pending_uri(&mut app));
+        assert_eq!(app.ui.pending_uri.as_ref().unwrap().server, second.server);
+        assert_eq!(app.ui.section, NavSection::Telemetry);
+
+        // Clearing the pending entry is not a new prompt.
+        crate::uri_link::clear_pending_connect(&app.store.lock().unwrap());
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(app.ui.pending_uri.is_none());
+
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

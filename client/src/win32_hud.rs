@@ -233,7 +233,8 @@ mod imp {
             let _ = st.passphrase_tx.send(p);
         }
         let pending_uri_ms = crate::uri_link::load_pending_connect(&g).map(|p| p.created_at_ms);
-        let open_for_uri = pending_uri_ms.is_some() && pending_uri_ms != st.last_pending_uri_ms;
+        let open_for_uri =
+            crate::uri_link::is_new_pending(st.last_pending_uri_ms, pending_uri_ms);
         st.last_pending_uri_ms = pending_uri_ms;
         drop(g);
         st.last_render_hash = None;

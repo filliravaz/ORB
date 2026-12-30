@@ -104,6 +104,16 @@ fn main() -> eframe::Result<()> {
         }
     }
     let config = ClientConfig::bootstrap(&store.lock().unwrap());
+    // Apply the saved locale before creating any window so titles match the
+    // daemon's lookup title and the UI language from the first frame.
+    let lang = store::settings::get_general(&store.lock().unwrap())
+        .map(|g| g.lang)
+        .unwrap_or_default();
+    i18n::set_locale(if lang == "it" {
+        i18n::Locale::It
+    } else {
+        i18n::Locale::En
+    });
 
     // Live telemetry profile seeded with local defaults + bootstrap callsign.
     let mut prof = TelemetryProfile::client_default();

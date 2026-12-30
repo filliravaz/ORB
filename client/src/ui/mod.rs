@@ -276,6 +276,31 @@ impl OrbHudApp {
         self.pending_client_focus = true;
     }
 
+    /// Bring the Control Center to the foreground. On Windows the `--settings`
+    /// process owns it as the root eframe window; elsewhere it is the secondary
+    /// Control Center viewport, which must also be shown and focused.
+    pub fn bring_client_to_foreground(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            let hwnd = self
+                .root_hwnd
+                .filter(|&h| win32_overlay::is_window_valid(h))
+                .or_else(|| {
+                    win32_overlay::find_window_by_title(crate::i18n::t("window.title_settings"))
+                });
+            if let Some(hwnd) = hwnd {
+                win32_overlay::show_and_focus_window(hwnd);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.show_client_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+    }
+
     #[cfg_attr(windows, allow(dead_code))]
     fn drain_tray_commands(&mut self, ctx: &egui::Context) {
         if self.tray_commands.exit.swap(false, Ordering::Relaxed) {
@@ -349,6 +374,9 @@ impl eframe::App for OrbHudApp {
             if self.quitting {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 std::process::exit(42);
+            }
+            if self.root_hwnd.is_none_or(|h| !win32_overlay::is_window_valid(h)) {
+                self.root_hwnd = win32_overlay::extract_hwnd(_frame);
             }
             if let Some(link) = &mut self.overlay_link {
                 link.receive(&self.hud_state, &self.profile);

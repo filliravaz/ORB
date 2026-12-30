@@ -33,6 +33,13 @@ pub struct PendingConnect {
     pub created_at_ms: u64,
 }
 
+/// Whether `next` is a pending entry identity that differs from `previous`
+/// (a newly staged or replacement link). Clearing a pending entry is not a new
+/// prompt, and repeated polls of the same `created_at_ms` must not re-trigger it.
+pub fn is_new_pending(previous: Option<u64>, next: Option<u64>) -> bool {
+    next.is_some() && next != previous
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PendingUriMeta {
     server: String,
@@ -371,6 +378,17 @@ pub fn register_protocol_handler() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_only_new_or_replaced_pending_identities() {
+        assert!(!is_new_pending(None, None));
+        assert!(is_new_pending(None, Some(100)));
+        assert!(!is_new_pending(Some(100), Some(100)));
+        assert!(is_new_pending(Some(100), Some(200)));
+        assert!(!is_new_pending(Some(100), None));
+        // Re-staging after a clear is a new prompt again.
+        assert!(is_new_pending(None, Some(100)));
+    }
 
     #[test]
     fn parse_valid_connect_uri() {
