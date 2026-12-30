@@ -10,9 +10,11 @@ import {
   RefreshCw,
   Square,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { useFleetStore } from '../../store/fleetStore';
 import { useReplayStore } from '../../store/replayStore';
 import type { RecordingSessionDto } from '../../types/telemetry';
 import {
@@ -34,8 +36,12 @@ function RecordingsDrawerContent() {
   const startRecording = useReplayStore((s) => s.startRecording);
   const stopRecording = useReplayStore((s) => s.stopRecording);
   const deleteSession = useReplayStore((s) => s.deleteSession);
+  const includePilotInRecording = useReplayStore(
+    (s) => s.includePilotInRecording,
+  );
   const enterReplay = useReplayStore((s) => s.enterReplay);
   const clearError = useReplayStore((s) => s.clearError);
+  const excludedPilotIds = useFleetStore((s) => s.excludedPilotIds);
 
   const [nameInput, setNameInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -120,6 +126,12 @@ function RecordingsDrawerContent() {
     if (ok && confirmDeleteId === id) {
       setConfirmDeleteId(null);
     }
+    setBusyAction(null);
+  };
+
+  const handleIncludeInRecording = async (pilotId: string) => {
+    setBusyAction(`include:${pilotId}`);
+    await includePilotInRecording(pilotId);
     setBusyAction(null);
   };
 
@@ -252,6 +264,41 @@ function RecordingsDrawerContent() {
                   </div>
                 )}
 
+                {activeRecording.excludedPilots &&
+                  activeRecording.excludedPilots.length > 0 && (
+                    <div className="rounded-md bg-[#0c0d10] border border-white/[0.08] p-2.5 space-y-2">
+                      <div className="text-[11px] font-medium text-amber-200/90">
+                        Excluded from this recording (
+                        {activeRecording.excludedPilots.length})
+                      </div>
+                      <div className="space-y-1">
+                        {activeRecording.excludedPilots.map((ep) => (
+                          <div
+                            key={ep.pilotId}
+                            className="flex items-center justify-between gap-2 text-xs text-[#e2e8f0]"
+                          >
+                            <span className="truncate font-medium">
+                              {ep.callsign}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyAction === `include:${ep.pilotId}`}
+                              onClick={() =>
+                                void handleIncludeInRecording(ep.pilotId)
+                              }
+                              className="inline-flex items-center gap-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 px-2 py-0.5 text-[10.5px] font-medium text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              {busyAction === `include:${ep.pilotId}`
+                                ? 'Including'
+                                : 'Include'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                 <button
                   type="button"
                   onClick={() => void handleStop()}
@@ -280,6 +327,14 @@ function RecordingsDrawerContent() {
                     className="w-full rounded-md bg-[#0c0d10] border border-white/[0.08] focus:border-white/[0.16] focus:outline-none px-3 py-2 text-xs text-[#f1f5f9] placeholder:text-[#64748b]"
                   />
                 </label>
+
+                {excludedPilotIds.length > 0 && (
+                  <div className="rounded-md bg-amber-500/10 border border-amber-400/25 px-2.5 py-1.5 text-[11px] text-amber-200/90">
+                    {excludedPilotIds.length} excluded pilot
+                    {excludedPilotIds.length === 1 ? '' : 's'} will not be
+                    recorded. You can re-include them midway if they join.
+                  </div>
+                )}
 
                 <button
                   type="submit"

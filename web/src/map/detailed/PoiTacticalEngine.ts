@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
-import { useFleetStore } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import { useViewStore, watchNightVision } from '../../store/viewStore';
 import type { PoiManifest, PoiModuleInstance } from '../../types/assets';
 import { detectFloorPresets } from './detectFloorPresets';
@@ -408,7 +408,7 @@ export class PoiTacticalEngine {
   /** Throttled kill-zone check: which squad members stand inside a kill zone. */
   private evaluateOverlayWarnings(): void {
     const samples: { id: string; position: { x: number; y: number; z: number } }[] = [];
-    for (const pilotId of Object.keys(useFleetStore.getState().pilots)) {
+    for (const pilotId of Object.keys(getVisiblePilots(useFleetStore.getState()))) {
       const pos = this.squadLayer.getPilotWorldPosition(pilotId);
       if (pos) samples.push({ id: pilotId, position: { x: pos.x, y: pos.y, z: pos.z } });
     }

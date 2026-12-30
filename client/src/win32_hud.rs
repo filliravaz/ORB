@@ -51,7 +51,7 @@ mod imp {
     };
 
     use crate::config::ClientConfig;
-    use crate::hotkeys::HotkeyHandle;
+    use crate::hotkeys::{self, HotkeyHandle};
     use crate::i18n::{self, t, t_fmt};
     use crate::proto::orb::relay::v1::{
         AlertKind, ClientPacket, FleetComms, ProfileDecision, client_packet,
@@ -417,7 +417,7 @@ mod imp {
     /// Paint a rounded rectangle + optional text + gauges straight into a
     /// premultiplied 32-bpp BGRA DIB and push via `UpdateLayeredWindow`.
     unsafe fn render_overlay(st: &mut DaemonState) {
-        let (visible, interactive, sc_status, relay_status, online_pilots, telemetry, alerts, notice) = {
+        let (visible, interactive, sc_status, relay_status, online_pilots, shard_status, telemetry, alerts, notice) = {
             let g = st.hud_state.lock().unwrap();
             (
                 g.visible,
@@ -425,6 +425,7 @@ mod imp {
                 g.sc_status.clone(),
                 g.relay_status.clone(),
                 g.online_pilots,
+                g.shard_status.clone(),
                 g.telemetry.clone(),
                 g.visible_alerts(g.interactive, if st.overlay.compact { 2 } else { 4 }),
                 // The settings window is where a pushed profile is approved, so point there.
@@ -467,9 +468,28 @@ mod imp {
             st.last_render_hash = None;
         }
 
+        let show_hotkey_warn = hotkeys::has_sc_f_key_overlap(&st.config.hotkeys);
+        let show_relay_warn = st.config.auth_token.trim().is_empty()
+            || matches!(relay_status, LinkStatus::Unauthenticated);
+        let show_wrong_shard = !shard_status.target_label.is_empty() && !shard_status.on_target;
+
         let mut hasher = DefaultHasher::new();
         visible.hash(&mut hasher);
         interactive.hash(&mut hasher);
+        show_hotkey_warn.hash(&mut hasher);
+        show_relay_warn.hash(&mut hasher);
+        show_wrong_shard.hash(&mut hasher);
+        shard_status.current_label.hash(&mut hasher);
+        shard_status.current_region.hash(&mut hasher);
+        shard_status.target_label.hash(&mut hasher);
+        shard_status.target_region.hash(&mut hasher);
+        shard_status.on_target.hash(&mut hasher);
+        shard_status.join_callsigns.hash(&mut hasher);
+        st.config.hotkeys.toggle_hud.hash(&mut hasher);
+        st.config.hotkeys.toggle_interact.hash(&mut hasher);
+        st.config.hotkeys.call_for_help.hash(&mut hasher);
+        st.config.hotkeys.ack_alert.hash(&mut hasher);
+        st.config.hotkeys.toggle_settings.hash(&mut hasher);
         format!("{sc_status:?}").hash(&mut hasher);
         format!("{relay_status:?}").hash(&mut hasher);
         online_pilots.hash(&mut hasher);
@@ -512,6 +532,15 @@ mod imp {
 
         // Calculate exact content height dynamically in physical DPI pixels.
         let mut h: i32 = s(10 + 22 + 8); // top pad + header + divider
+        if show_hotkey_warn {
+            h += s(40);
+        }
+        if show_relay_warn {
+            h += s(40);
+        }
+        if show_wrong_shard {
+            h += s(40);
+        }
         if !telemetry.ship_name.is_empty() {
             h += s(22); // ship name row
             if compact {
@@ -628,7 +657,26 @@ mod imp {
             let (rr, rg, rb) = status_rgb(&relay_status);
             fill_circle(pad + s(99), y + s(10), s(3).max(2), rgb(rr, rg, rb));
             draw_text("RLY", pad + s(106), y, s(30), s(20), st.font_mono_sm, rgb(148, 163, 184));
-            draw_text(&format!("{online_pilots}"), pad + s(137), y, s(30), s(20), st.font_mono_sm, rgb(148, 163, 184));
+            draw_text(&format!("{online_pilots}"), pad + s(137), y, s(26), s(20), st.font_mono_sm, rgb(148, 163, 184));
+
+            if !shard_status.current_label.is_empty() {
+                let shd_txt = if !shard_status.target_label.is_empty() && shard_status.on_target {
+                    format!("SHD {} OK", shard_status.current_label)
+                } else {
+                    format!("SHD {}", shard_status.current_label)
+                };
+                let (sc_r, sc_g, sc_b, sf_r, sf_g, sf_b) = if show_wrong_shard {
+                    (252u8, 165u8, 165u8, 58u8, 18u8, 22u8)
+                } else if !shard_status.target_label.is_empty() && shard_status.on_target {
+                    (52u8, 211u8, 153u8, 14u8, 46u8, 36u8)
+                } else {
+                    (56u8, 189u8, 248u8, 14u8, 42u8, 60u8)
+                };
+                let sw = s((shd_txt.len() as i32 * 6 + 12).clamp(44, 78));
+                let sx = pad + s(162);
+                stamp_round_box(pixels, w, h, sx, y + s(2), sw, s(16), 5.0 * scale, (sf_r, sf_g, sf_b, 220), (sc_r, sc_g, sc_b, 150));
+                draw_text(&shd_txt, sx + s(6), y + s(2), sw - s(8), s(16), st.font_mono_sm, rgb(sc_r, sc_g, sc_b));
+            }
 
             // Mode badge on right.
             let mode_txt = if interactive {
@@ -647,6 +695,91 @@ mod imp {
             y += s(25);
             fill_rect_solid(pad, y, w - pad * 2, s(1).max(1), rgb(32, 37, 48));
             y += s(7);
+
+            // Strong setup reminders (visible even when locked; clickable when interactive).
+            if show_hotkey_warn {
+                let bh = s(34);
+                stamp_round_box(
+                    pixels,
+                    w,
+                    h,
+                    pad,
+                    y,
+                    w - pad * 2,
+                    bh,
+                    6.0 * scale,
+                    (58, 18, 22, 235),
+                    (239, 68, 68, 200),
+                );
+                let title = format!("! {}", t("overlay.warn_hotkeys_title"));
+                let body = t_fmt("overlay.warn_hotkeys_body", &[&st.config.hotkeys.toggle_settings]);
+                draw_text(&title, pad + s(8), y + s(2), w - pad * 2 - s(16), s(15), st.font_ui_bold, rgb(252, 165, 165));
+                draw_text(&body, pad + s(8), y + s(16), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(241, 245, 249));
+                if interactive {
+                    st.buttons.push(ButtonHit {
+                        rect: (pad, y, w - pad, y + bh),
+                        action: BtnAction::Settings,
+                    });
+                }
+                y += s(40);
+            }
+
+            if show_relay_warn {
+                let bh = s(34);
+                stamp_round_box(
+                    pixels,
+                    w,
+                    h,
+                    pad,
+                    y,
+                    w - pad * 2,
+                    bh,
+                    6.0 * scale,
+                    (52, 34, 10, 235),
+                    (245, 158, 11, 200),
+                );
+                let title = format!("! {}", t("overlay.warn_relay_title"));
+                let body = t_fmt("overlay.warn_relay_body", &[&st.config.hotkeys.toggle_settings]);
+                draw_text(&title, pad + s(8), y + s(2), w - pad * 2 - s(16), s(15), st.font_ui_bold, rgb(253, 224, 71));
+                draw_text(&body, pad + s(8), y + s(16), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(241, 245, 249));
+                if interactive {
+                    st.buttons.push(ButtonHit {
+                        rect: (pad, y, w - pad, y + bh),
+                        action: BtnAction::Settings,
+                    });
+                }
+                y += s(40);
+            }
+
+            if show_wrong_shard {
+                let bh = s(34);
+                stamp_round_box(
+                    pixels,
+                    w,
+                    h,
+                    pad,
+                    y,
+                    w - pad * 2,
+                    bh,
+                    6.0 * scale,
+                    (58, 18, 22, 235),
+                    (239, 68, 68, 210),
+                );
+                let target_desc = if shard_status.target_region.is_empty() {
+                    shard_status.target_label.clone()
+                } else {
+                    format!("{} ({})", shard_status.target_label, shard_status.target_region)
+                };
+                let title = format!("! {}", t_fmt("overlay.wrong_shard_title", &[&target_desc]));
+                let body = if shard_status.join_callsigns.is_empty() {
+                    t_fmt("overlay.wrong_shard_hint", &[&target_desc])
+                } else {
+                    t_fmt("overlay.wrong_shard_join", &[&shard_status.join_callsigns.join(", ")])
+                };
+                draw_text(&title, pad + s(8), y + s(2), w - pad * 2 - s(16), s(15), st.font_ui_bold, rgb(252, 165, 165));
+                draw_text(&body, pad + s(8), y + s(16), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(241, 245, 249));
+                y += s(40);
+            }
 
             // Telemetry section.
             if !telemetry.ship_name.is_empty() {

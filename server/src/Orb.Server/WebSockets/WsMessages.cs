@@ -102,7 +102,9 @@ public sealed record StatusDto(
     AnnunciatorsDto? Annunciators,
     AmmoDto? Ammo,
     FuelDto? Fuel,
-    IReadOnlyDictionary<string, string>? Extra);
+    IReadOnlyDictionary<string, string>? Extra,
+    string? ShardId = null,
+    string? ShardName = null);
 
 public sealed record DiscreteEventDto(
     string Callsign,
@@ -136,9 +138,25 @@ public sealed record PilotSnapshotDto(
     PositionDto? Position,
     StatusDto? Status);
 
+public sealed record ShardDto(
+    string Key,
+    string Label,
+    int ColorIndex,
+    string? Region,
+    string? ShardId,
+    string? ShardName,
+    IReadOnlyList<string> PilotIds,
+    bool IsTarget = false);
+
+public sealed record ExcludedPilotDto(
+    string PilotId,
+    string Callsign);
+
 public sealed record FleetSnapshotDto(
     IReadOnlyList<PilotSnapshotDto> Pilots,
-    IReadOnlyList<AlertDto> Alerts);
+    IReadOnlyList<AlertDto> Alerts,
+    IReadOnlyList<ShardDto>? Shards = null,
+    IReadOnlyList<string>? ExcludedPilotIds = null);
 
 public sealed record PilotPresenceDto(
     string Callsign,

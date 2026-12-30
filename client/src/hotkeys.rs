@@ -116,6 +116,34 @@ pub fn validate(bindings: &[(HotkeyAction, &str)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns `true` if `spec` is an unmodified function key (F1..F12), which
+/// overlaps with Star Citizen's default F-key bindings.
+pub fn is_bare_f_key(spec: &str) -> bool {
+    matches!(
+        parse_hotkey(spec),
+        Some(HotkeySpec {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key: HotkeyKey::F(_),
+        })
+    )
+}
+
+/// Returns `true` if any binding in `cfg` uses an unmodified F-key (such as
+/// the default F8–F11 bindings) that overlaps with Star Citizen's defaults.
+pub fn has_sc_f_key_overlap(cfg: &HotkeyConfig) -> bool {
+    [
+        cfg.toggle_hud.as_str(),
+        cfg.toggle_interact.as_str(),
+        cfg.call_for_help.as_str(),
+        cfg.ack_alert.as_str(),
+        cfg.toggle_settings.as_str(),
+    ]
+    .into_iter()
+    .any(is_bare_f_key)
+}
+
 /// If `captured` parses and equals another entry's parsed spec, return that
 /// entry's action. `skip` is the index of the row being edited.
 pub fn find_conflict(captured: &str, bindings: &[(HotkeyAction, &str)], skip: usize) -> Option<HotkeyAction> {
@@ -420,5 +448,20 @@ mod tests {
     fn find_conflict_invalid_captured_is_none() {
         let bindings = [(HotkeyAction::ToggleHud, "F8")];
         assert_eq!(find_conflict("F13", &bindings, 0), None);
+    }
+
+    #[test]
+    fn default_hotkeys_trigger_sc_f_key_overlap_warning() {
+        let defaults = HotkeyConfig::default();
+        assert!(has_sc_f_key_overlap(&defaults));
+
+        let safe = HotkeyConfig {
+            toggle_hud: "CTRL+SHIFT+H".into(),
+            toggle_interact: "CTRL+SHIFT+I".into(),
+            call_for_help: "CTRL+SHIFT+K".into(),
+            ack_alert: "CTRL+SHIFT+A".into(),
+            toggle_settings: "CTRL+SHIFT+F12".into(),
+        };
+        assert!(!has_sc_f_key_overlap(&safe));
     }
 }

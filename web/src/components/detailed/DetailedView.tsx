@@ -45,7 +45,7 @@ import {
 } from '../../map/detailed/TacticalOverlayLayer';
 import { SYNTHETIC_POI_ID } from '../../map/detailed/syntheticPoi';
 import type { TacticalLook } from '../../map/detailed/TacticalMaterials';
-import { useFleetStore } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import { getActiveSosCallsigns } from '../flat/telemetryHelpers';
 import { useViewStore } from '../../store/viewStore';
 import { NightVisionButton } from '../NightVisionButton';
@@ -96,7 +96,20 @@ export function DetailedView() {
   const assetBaseUrl = useViewStore((s) => s.assetBaseUrl);
   const setActiveView = useViewStore((s) => s.setActiveView);
 
-  const pilotsRecord = useFleetStore((s) => s.pilots);
+  const rawPilotsRecord = useFleetStore((s) => s.pilots);
+  const shards = useFleetStore((s) => s.shards);
+  const excludedPilotIds = useFleetStore((s) => s.excludedPilotIds);
+  const hiddenShardKeys = useFleetStore((s) => s.hiddenShardKeys);
+  const pilotsRecord = useMemo(
+    () =>
+      getVisiblePilots({
+        pilots: rawPilotsRecord,
+        shards,
+        excludedPilotIds,
+        hiddenShardKeys,
+      }),
+    [rawPilotsRecord, shards, excludedPilotIds, hiddenShardKeys],
+  );
   const alerts = useFleetStore((s) => s.alerts);
   const selectedPilotId = useFleetStore((s) => s.selectedPilotId);
   const selectPilot = useFleetStore((s) => s.selectPilot);

@@ -114,6 +114,11 @@ public sealed class RelayGrpcService(
             logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to {Transport} relay", auth.Callsign, pilotId, transport);
 
             BroadcastPresence("pilotOnline", pilotId, auth.Callsign, nowMs);
+            client.OutboundChannel.Writer.TryWrite(new ServerPacket
+            {
+                TimestampMs = (ulong)nowMs,
+                ShardStatus = stateStore.BuildPilotShardStatus(pilotId)
+            });
 
             // Background writer pumping ServerPacket outbound channel to this client
             writerTask = Task.Run(async () =>
@@ -194,10 +199,15 @@ public sealed class RelayGrpcService(
                 await writerTask;
             }
 
-            if (stateStore.RemovePilotIfConnection(pilotId, client.ConnectionId, out _))
+            if (stateStore.RemovePilotIfConnection(pilotId, client.ConnectionId, out _, out var shardsChanged))
             {
                 var offMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 BroadcastPresence("pilotOffline", pilotId, auth.Callsign, offMs);
+                if (shardsChanged)
+                {
+                    broadcaster.BroadcastToAdmins(new WsEnvelope("shards", offMs, Data: stateStore.GetShardsSnapshot()));
+                    broadcaster.BroadcastShardStatusToGrpcClients(stateStore, offMs);
+                }
             }
 
             logger.LogInformation("Pilot {Callsign} ({PilotId}) disconnected from {Transport} relay", auth.Callsign, pilotId, transport);
@@ -314,10 +324,17 @@ public sealed class RelayGrpcService(
             Annunciators: annunciators,
             Ammo: ammo,
             Fuel: fuel,
-            Extra: extra);
+            Extra: extra,
+            ShardId: string.IsNullOrWhiteSpace(st.ShardId) ? null : st.ShardId,
+            ShardName: string.IsNullOrWhiteSpace(st.ShardName) ? null : st.ShardName);
 
-        stateStore.UpdateStatus(pilotId, dto, ts);
+        stateStore.UpdateStatus(pilotId, dto, ts, out var shardsChanged);
         broadcaster.BroadcastToAdmins(new WsEnvelope("status", ts, pilotId, dto));
+        if (shardsChanged)
+        {
+            broadcaster.BroadcastToAdmins(new WsEnvelope("shards", ts, Data: stateStore.GetShardsSnapshot()));
+            broadcaster.BroadcastShardStatusToGrpcClients(stateStore, ts);
+        }
     }
 
     private void HandleDiscreteEvent(string pilotId, string callsign, DiscreteEvent ev, long ts)

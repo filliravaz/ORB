@@ -8,6 +8,7 @@ using Orb.Server.Configuration;
 using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Protos.Relay.V1;
+using Orb.Server.Recording;
 using Orb.Server.State;
 
 namespace Orb.Server.WebSockets;
@@ -218,6 +219,76 @@ public static class AdminWebSocketHandler
             broadcaster.BroadcastToAdmins(new WsEnvelope("alertRecall", ts, Data: new { alertId }));
             return Results.NoContent();
         }).RequireAuthorization("TelemetryViewer");
+
+        // Exclude a pilot from live visualization and future recordings (does not remove from an already-running recording).
+        app.MapPost("/api/fleet/pilots/{pilotId}/exclude", (
+            string pilotId,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            if (string.IsNullOrWhiteSpace(pilotId))
+            {
+                return Results.BadRequest(new { error = "Pilot ID is required." });
+            }
+
+            stateStore.ExcludePilot(pilotId);
+            var excluded = stateStore.GetExcludedPilotIds();
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("excludedPilots", ts, Data: excluded));
+            return Results.Ok(new { excludedPilotIds = excluded });
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        // Re-include a previously excluded pilot in live visualization and any active recording.
+        app.MapDelete("/api/fleet/pilots/{pilotId}/exclude", (
+            string pilotId,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster,
+            TelemetryRecorderService recorder) =>
+        {
+            if (string.IsNullOrWhiteSpace(pilotId))
+            {
+                return Results.BadRequest(new { error = "Pilot ID is required." });
+            }
+
+            stateStore.IncludePilot(pilotId);
+            recorder.IncludePilotInActiveRecording(pilotId);
+            var excluded = stateStore.GetExcludedPilotIds();
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("excludedPilots", ts, Data: excluded));
+            return Results.Ok(new { excludedPilotIds = excluded, activeRecording = recorder.GetActiveRecording() });
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        // Mark an active shard as the target ("correct") operation shard; pilots on other shards are notified in their overlay.
+        app.MapPost("/api/fleet/shards/{shardKey}/target", (
+            string shardKey,
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            if (string.IsNullOrWhiteSpace(shardKey))
+            {
+                return Results.BadRequest(new { error = "Shard key is required." });
+            }
+
+            stateStore.SetTargetShard(shardKey);
+            var shards = stateStore.GetShardsSnapshot();
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("shards", ts, Data: shards));
+            broadcaster.BroadcastShardStatusToGrpcClients(stateStore, ts);
+            return Results.Ok(new { shards });
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
+
+        // Clear the target operation shard marking.
+        app.MapDelete("/api/fleet/shards/target", (
+            FleetStateStore stateStore,
+            FleetBroadcaster broadcaster) =>
+        {
+            stateStore.SetTargetShard(null);
+            var shards = stateStore.GetShardsSnapshot();
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.BroadcastToAdmins(new WsEnvelope("shards", ts, Data: shards));
+            broadcaster.BroadcastShardStatusToGrpcClients(stateStore, ts);
+            return Results.Ok(new { shards });
+        }).RequireAuthorization("AdminOnly").RequireRateLimiting("api");
     }
 
     public static bool IsAllowedOrigin(HttpContext context, ServerOptions options)

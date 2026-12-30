@@ -295,6 +295,36 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
 
     page_header(ui, t("client.nav_overview"), t("client.overview_desc"));
 
+    if hotkeys::has_sc_f_key_overlap(&app.config.hotkeys) {
+        section_card_tinted(ui, DANGER_SOFT, DANGER, t("client.warn_hotkeys_title"), |ui| {
+            ui.label(
+                egui::RichText::new(t("client.warn_hotkeys_body"))
+                    .size(12.5)
+                    .color(TXT),
+            );
+            ui.add_space(6.0);
+            if action_btn(ui, t("client.warn_hotkeys_btn"), true) {
+                app.ui.section = NavSection::Hotkeys;
+            }
+        });
+        ui.add_space(12.0);
+    }
+
+    if app.config.auth_token.trim().is_empty() || matches!(relay_status, LinkStatus::Unauthenticated) {
+        section_card_tinted(ui, WARN_SOFT, WARN, t("client.warn_relay_title"), |ui| {
+            ui.label(
+                egui::RichText::new(t("client.warn_relay_body"))
+                    .size(12.5)
+                    .color(TXT),
+            );
+            ui.add_space(6.0);
+            if action_btn(ui, t("client.btn_configure_conn"), true) {
+                app.ui.section = NavSection::Connection;
+            }
+        });
+        ui.add_space(12.0);
+    }
+
     if let Some(sv) = server_version.as_deref()
         && crate::state::is_version_mismatch(crate::state::CLIENT_VERSION, sv)
     {
@@ -707,6 +737,17 @@ fn overlay_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
 
 fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     page_header(ui, t("client.nav_hotkeys"), t("client.hotkeys_desc"));
+
+    if app.ui.hotkeys.iter().any(|k| hotkeys::is_bare_f_key(k)) {
+        section_card_tinted(ui, DANGER_SOFT, DANGER, t("client.warn_hotkeys_title"), |ui| {
+            ui.label(
+                egui::RichText::new(t("client.warn_hotkeys_body"))
+                    .size(12.5)
+                    .color(TXT),
+            );
+        });
+        ui.add_space(12.0);
+    }
 
     section_card(ui, t("client.sub_bindings"), |ui| {
         poll_hotkey_capture(ui, app);

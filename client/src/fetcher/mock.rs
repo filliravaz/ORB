@@ -3,10 +3,10 @@ use std::time::Duration;
 use eframe::egui;
 use sc_telemetry_proto::v1::{
     ActorContract, ActorCrewRole, ActorFrame, ActorLocation, ActorLocomotionState, ActorState,
-    ActorVitals, ContractDetails, ContractObjective, FrameHeader, GameFrame, GameState, Gauge,
-    LocationName, TelemetryStreamResponse, VehicleFlight, VehicleFlightInstruments,
-    VehicleFlightState, VehicleFrame, VehicleMasterMode, VehicleMasterModeState, VehicleShields,
-    VehicleState, VehicleType,
+    ActorVitals, ContractDetails, ContractObjective, FrameHeader, GameDebugInfo, GameFrame,
+    GameState, Gauge, LocationName, ServerPerformance, TelemetryStreamResponse, VehicleFlight,
+    VehicleFlightInstruments, VehicleFlightState, VehicleFrame, VehicleMasterMode,
+    VehicleMasterModeState, VehicleShields, VehicleState, VehicleType,
 };
 use tokio::sync::watch;
 
@@ -48,7 +48,24 @@ pub(crate) async fn run_mock_telemetry(
                 state: GameState::InGame as i32,
                 menu_open: false,
                 game_mode: "SC_Default".to_string(),
-                debug: None,
+                debug: Some(GameDebugInfo {
+                    fps: 60.0,
+                    frame_time_ms: 16.6,
+                    main_thread_ms: 8.2,
+                    render_thread_ms: 6.4,
+                    gpu_ms: Some(11.0),
+                    vram: None,
+                    network: None,
+                    server: Some(ServerPerformance {
+                        fps: 28.5,
+                        min_frame_time_ms: 32.0,
+                        max_frame_time_ms: 41.0,
+                        hitch_count: 0,
+                    }),
+                    universe_time_unix_ms: now_ms() as i64,
+                    shard_id: Some("pub_euw1b_1001".to_string()),
+                    shard_name: Some("EU-001".to_string()),
+                }),
             }),
             vehicle: Some(VehicleFrame {
                 state: Some(VehicleState {

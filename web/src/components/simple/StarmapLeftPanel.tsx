@@ -3,12 +3,16 @@ import {
   Box,
   ChevronDown,
   ChevronLeft,
+  Eye,
+  EyeOff,
   MapPin,
   Navigation,
   Search,
+  Star,
   Users,
 } from 'lucide-react';
-import type { PilotState } from '../../store/fleetStore';
+import { getPilotShard, useFleetStore, type PilotState } from '../../store/fleetStore';
+import { formatShardTooltip, getShardColor } from '../../store/shardColors';
 import type { CelestialBodyData, PoiSummaryData } from '../../types/assets';
 import { POI_TYPE_INFO } from '../../map/shared/poiTaxonomy';
 import { bodyTypeLabel, type BodyNode, type MoonNode, type StarmapTree } from './starmapModel';
@@ -574,6 +578,18 @@ function PilotSection({
   onSelectPilot,
   onToggleFollow,
 }: PilotSectionProps) {
+  const shards = useFleetStore((s) => s.shards);
+  const excludedPilotIds = useFleetStore((s) => s.excludedPilotIds);
+  const hiddenShardKeys = useFleetStore((s) => s.hiddenShardKeys);
+  const toggleShardHidden = useFleetStore((s) => s.toggleShardHidden);
+
+  const activeShards = shards
+    .map((s) => ({
+      ...s,
+      opCount: s.pilotIds.filter((id) => !excludedPilotIds.includes(id)).length,
+    }))
+    .filter((s) => s.opCount > 0);
+
   return (
     <section className="mt-3 space-y-1.5 px-1">
       <div className="flex items-center justify-between px-1">
@@ -583,6 +599,36 @@ function PilotSection({
         </span>
         <span className="mono-telemetry text-[11px] text-[#cbd5e1]">{pilots.length}</span>
       </div>
+
+      {activeShards.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-1">
+          {activeShards.map((shard) => {
+            const hidden = hiddenShardKeys.includes(shard.key);
+            const color = getShardColor(shard.colorIndex);
+            return (
+              <button
+                key={shard.key}
+                type="button"
+                aria-pressed={!hidden}
+                title={`${formatShardTooltip(shard)} — click to ${hidden ? 'show' : 'hide'} in visualization`}
+                onClick={() => toggleShardHidden(shard.key)}
+                className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] mono-telemetry transition-colors cursor-pointer ${
+                  hidden
+                    ? 'border-white/[0.08] bg-[#0e1015] text-[#64748b] line-through opacity-70 hover:opacity-100'
+                    : color.activeChip
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${hidden ? 'bg-[#475569]' : color.dot}`} />
+                <span>{shard.label}</span>
+                {shard.isTarget && (
+                  <Star className="h-2.5 w-2.5 fill-emerald-400 text-emerald-400" />
+                )}
+                {hidden ? <EyeOff className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5 opacity-75" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {pilots.length === 0 ? (
         <div className="px-1 py-1 text-[11px] italic text-[#64748b]">
@@ -595,6 +641,8 @@ function PilotSection({
             const following = followingPilotId === pilot.pilotId;
             const hasSos = sosCallsigns.has(pilot.callsign.trim().toLowerCase());
             const cs = pilot.status?.crimeStat ?? 0;
+            const shard = getPilotShard(pilot.pilotId, shards);
+            const shardColor = shard ? getShardColor(shard.colorIndex) : null;
             return (
               <div
                 key={pilot.pilotId}
@@ -617,6 +665,15 @@ function PilotSection({
                     <span className="truncate text-xs font-medium text-[#f8fafc]">
                       {pilot.callsign}
                     </span>
+                    {shard && shardColor && (
+                      <span
+                        title={formatShardTooltip(shard)}
+                        className={`inline-flex items-center gap-0.5 rounded-sm border px-1 text-[9.5px] font-medium mono-telemetry ${shardColor.badge}`}
+                      >
+                        <span className={`h-1 w-1 rounded-full ${shardColor.dot}`} />
+                        {shard.label}
+                      </span>
+                    )}
                     {hasSos && (
                       <span className="rounded-sm bg-red-500/20 px-1 text-[10px] font-semibold text-red-300">
                         SOS

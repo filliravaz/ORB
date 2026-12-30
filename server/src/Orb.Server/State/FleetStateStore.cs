@@ -19,10 +19,15 @@ public sealed class FleetStateStore
     private const int MaxAlerts = 50;
 
     private readonly ConcurrentDictionary<string, PilotState> _pilots = new();
+    private readonly ConcurrentDictionary<string, string> _excludedPilots = new(StringComparer.Ordinal);
+    private readonly ShardTracker _shards = new();
     private readonly Lock _alertLock = new();
     private readonly LinkedList<AlertRecord> _alerts = new();
 
     public int OnlinePilotCount => _pilots.Count;
+
+    public int CountOnlinePilotsExcluding(IReadOnlySet<string> excludedPilotIds) =>
+        _pilots.Keys.Count(id => !excludedPilotIds.Contains(id));
 
     public PilotState UpsertPilotConnected(string pilotId, string callsign, Guid connectionId, long nowMs)
     {
@@ -58,8 +63,12 @@ public sealed class FleetStateStore
         }
     }
 
-    public void UpdateStatus(string pilotId, StatusDto status, long tsMs)
+    public void UpdateStatus(string pilotId, StatusDto status, long tsMs) =>
+        UpdateStatus(pilotId, status, tsMs, out _);
+
+    public void UpdateStatus(string pilotId, StatusDto status, long tsMs, out bool shardsChanged)
     {
+        shardsChanged = false;
         if (_pilots.TryGetValue(pilotId, out var pilot))
         {
             if (!string.IsNullOrWhiteSpace(status.Callsign))
@@ -68,21 +77,100 @@ public sealed class FleetStateStore
             }
             pilot.Status = status;
             pilot.LastSeenMs = tsMs;
+            shardsChanged = _shards.UpdatePilotShard(pilotId, status.ShardId, status.ShardName);
         }
     }
 
-    public bool RemovePilotIfConnection(string pilotId, Guid connectionId, out PilotState? removed)
+    public bool RemovePilotIfConnection(string pilotId, Guid connectionId, out PilotState? removed) =>
+        RemovePilotIfConnection(pilotId, connectionId, out removed, out _);
+
+    public bool RemovePilotIfConnection(string pilotId, Guid connectionId, out PilotState? removed, out bool shardsChanged)
     {
+        shardsChanged = false;
         if (_pilots.TryGetValue(pilotId, out var existing)
             && existing.ConnectionId == connectionId
             && _pilots.TryRemove(KeyValuePair.Create(pilotId, existing)))
         {
+            shardsChanged = _shards.RemovePilot(pilotId);
             removed = existing;
             return true;
         }
 
         removed = null;
         return false;
+    }
+
+    public IReadOnlyList<ShardDto> GetShardsSnapshot() => _shards.GetSnapshot();
+
+    public bool SetTargetShard(string? shardKey) => _shards.SetTargetShard(shardKey);
+
+    public Orb.Server.Protos.Relay.V1.ShardStatus BuildPilotShardStatus(string pilotId)
+    {
+        var status = _shards.GetPilotShardStatus(pilotId);
+        var pkt = new Orb.Server.Protos.Relay.V1.ShardStatus
+        {
+            CurrentShardLabel = status.CurrentLabel,
+            CurrentShardRegion = status.CurrentRegion,
+            TargetShardLabel = status.TargetLabel,
+            TargetShardRegion = status.TargetRegion,
+            OnTargetShard = status.OnTargetShard
+        };
+        foreach (var targetPilotId in status.TargetPilotIds)
+        {
+            if (IsPilotExcluded(targetPilotId)) continue;
+            var callsign = GetPilotCallsign(targetPilotId);
+            if (!string.IsNullOrWhiteSpace(callsign))
+            {
+                pkt.JoinCallsigns.Add(callsign);
+                if (pkt.JoinCallsigns.Count >= 5) break;
+            }
+        }
+        return pkt;
+    }
+
+    public bool ExcludePilot(string pilotId, string? callsign = null)
+    {
+        var resolved = !string.IsNullOrWhiteSpace(callsign)
+            ? callsign
+            : _pilots.TryGetValue(pilotId, out var p) ? p.Callsign : pilotId;
+        var added = !_excludedPilots.ContainsKey(pilotId);
+        _excludedPilots[pilotId] = resolved;
+        return added;
+    }
+
+    public bool IncludePilot(string pilotId) => _excludedPilots.TryRemove(pilotId, out _);
+
+    public bool IsPilotExcluded(string pilotId) => _excludedPilots.ContainsKey(pilotId);
+
+    public IReadOnlyList<string> GetExcludedPilotIds() =>
+        _excludedPilots.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+
+    public string GetPilotCallsign(string pilotId)
+    {
+        if (_pilots.TryGetValue(pilotId, out var pilot))
+        {
+            return pilot.Callsign;
+        }
+        if (_excludedPilots.TryGetValue(pilotId, out var stored))
+        {
+            return stored;
+        }
+        return pilotId;
+    }
+
+    public PilotSnapshotDto? GetPilotSnapshot(string pilotId)
+    {
+        if (!_pilots.TryGetValue(pilotId, out var p))
+        {
+            return null;
+        }
+        return new PilotSnapshotDto(
+            p.PilotId,
+            p.Callsign,
+            p.ConnectedAtMs,
+            p.LastSeenMs,
+            p.Position,
+            p.Status);
     }
 
     public AlertDto AddAlert(
@@ -168,9 +256,10 @@ public sealed class FleetStateStore
         }
     }
 
-    public FleetSnapshotDto CreateSnapshot()
+    public FleetSnapshotDto CreateSnapshot(IReadOnlySet<string>? excludePilotIds = null)
     {
         var pilots = _pilots.Values
+            .Where(p => excludePilotIds is null || !excludePilotIds.Contains(p.PilotId))
             .Select(p => new PilotSnapshotDto(
                 p.PilotId,
                 p.Callsign,
@@ -186,7 +275,10 @@ public sealed class FleetStateStore
             alerts = _alerts.Select(a => a.ToDto()).ToArray();
         }
 
-        return new FleetSnapshotDto(pilots, alerts);
+        var shards = _shards.GetSnapshot(excludePilotIds);
+        var excludedIds = excludePilotIds is null ? GetExcludedPilotIds() : null;
+
+        return new FleetSnapshotDto(pilots, alerts, shards, excludedIds);
     }
 
     private sealed class AlertRecord

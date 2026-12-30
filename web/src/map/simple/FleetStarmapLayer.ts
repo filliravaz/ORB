@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getActiveSosCallsigns } from '../../components/flat/telemetryHelpers';
-import { useFleetStore } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import {
   LabelCandidateGrid,
   poiLabelScore,
@@ -194,7 +194,9 @@ export class FleetStarmapLayer {
     selectedKind: 'body' | 'poi' | 'pilot' | null,
     selectedId: string | null,
   ): void {
-    const { pilots, alerts } = useFleetStore.getState();
+    const fleetState = useFleetStore.getState();
+    const pilots = getVisiblePilots(fleetState);
+    const { alerts } = fleetState;
 
     // Set of callsigns with active SOS alerts; the store replaces `alerts` immutably, so memoize by reference
     if (alerts !== this.sosAlertsRef) {

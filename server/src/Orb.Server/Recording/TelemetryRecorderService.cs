@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
 using System.Threading.Channels;
@@ -17,7 +18,8 @@ public sealed record ActiveRecordingInfo(
     DateTimeOffset StartedAt,
     long FrameCount,
     long DroppedFrameCount,
-    int PeakPilotCount);
+    int PeakPilotCount,
+    IReadOnlyList<ExcludedPilotDto>? ExcludedPilots = null);
 
 /// <summary>
 /// Realtime-safe asynchronous telemetry recorder.
@@ -47,13 +49,19 @@ public sealed class TelemetryRecorderService(
                 return null;
             }
 
+            var excludedPilots = _activeRun.ExcludedPilotIds.Keys
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .Select(id => new ExcludedPilotDto(id, stateStore.GetPilotCallsign(id)))
+                .ToArray();
+
             return new ActiveRecordingInfo(
                 _activeRun.SessionId,
                 _activeRun.Name,
                 _activeRun.StartedAt,
                 Interlocked.Read(ref _activeRun.FrameCount),
                 Interlocked.Read(ref _activeRun.DroppedFrameCount),
-                _activeRun.PeakPilotCount);
+                _activeRun.PeakPilotCount,
+                excludedPilots);
         }
     }
 
@@ -96,6 +104,9 @@ public sealed class TelemetryRecorderService(
         var sessionId = Guid.NewGuid();
         var resolvedName = SanitizeRecordingName(name, now);
 
+        var initialExcluded = stateStore.GetExcludedPilotIds();
+        var initialExcludedSet = new HashSet<string>(initialExcluded, StringComparer.Ordinal);
+
         var session = new RecordingSession
         {
             Id = sessionId,
@@ -103,7 +114,7 @@ public sealed class TelemetryRecorderService(
             StartedByUserId = startedByUserId,
             Status = RecordingStatus.Recording,
             StartedAt = now,
-            PeakPilotCount = stateStore.OnlinePilotCount,
+            PeakPilotCount = stateStore.CountOnlinePilotsExcluding(initialExcludedSet),
             StorageRelativePath = sessionId.ToString("N")
         };
 
@@ -124,19 +135,34 @@ public sealed class TelemetryRecorderService(
             FullMode = BoundedChannelFullMode.Wait // TryWrite returns false when full, so drops are counted
         });
 
-        var run = new ActiveRecordingRun(sessionId, resolvedName, now, channel);
+        var run = new ActiveRecordingRun(sessionId, resolvedName, now, channel, initialExcluded);
 
         // Register non-blocking tap on broadcaster
         var tapId = broadcaster.RegisterRecordingTap((envelope, json) =>
         {
+            // Live UI-only exclusion list broadcasts are not part of recorded telemetry.
+            if (envelope.Type == "excludedPilots")
+            {
+                return;
+            }
+
+            if (envelope.PilotId is not null && run.ExcludedPilotIds.ContainsKey(envelope.PilotId))
+            {
+                return;
+            }
+
             var offsetMs = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - run.StartedAtMs);
-            var pilots = stateStore.OnlinePilotCount;
+            var pilots = stateStore.CountOnlinePilotsExcluding(run.GetExcludedSet());
             if (pilots > run.PeakPilotCount)
             {
                 run.PeakPilotCount = pilots;
             }
 
-            if (run.Channel.Writer.TryWrite(new RecordedLine(offsetMs, json)))
+            var lineJson = envelope.Type == "shards"
+                ? WsJson.Serialize(new WsEnvelope("shards", envelope.Ts, Data: stateStore.CreateSnapshot(run.GetExcludedSet()).Shards))
+                : json;
+
+            if (run.Channel.Writer.TryWrite(new RecordedLine(offsetMs, lineJson)))
             {
                 Interlocked.Increment(ref run.FrameCount);
             }
@@ -147,17 +173,84 @@ public sealed class TelemetryRecorderService(
         });
         run.TapId = tapId;
 
+        // Capture the t=0 keyframe synchronously before returning so immediate mid-recording
+        // mutations (e.g. re-including a pilot) cannot race with opening chunk 0.
+        var initialSnapshotJson = WsJson.Serialize(
+            new WsEnvelope("snapshot", run.StartedAtMs, Data: stateStore.CreateSnapshot(initialExcludedSet)));
+
         lock (_stateLock)
         {
             _activeRun = run;
         }
 
-        run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run), CancellationToken.None);
+        run.WriterTask = Task.Run(() => RunChunkWriterLoopAsync(run, initialSnapshotJson), CancellationToken.None);
         logger.LogInformation(
             "Started telemetry recording {SessionId} ({Name})",
             sessionId,
             resolvedName.Replace("\r", string.Empty).Replace("\n", string.Empty));
         return session;
+    }
+
+    /// <summary>
+    /// Re-includes a pilot who was excluded when the active recording started,
+    /// so their telemetry is captured from this moment onward.
+    /// </summary>
+    public bool IncludePilotInActiveRecording(string pilotId)
+    {
+        ActiveRecordingRun? run;
+        lock (_stateLock)
+        {
+            run = _activeRun;
+        }
+
+        if (run is null || !run.ExcludedPilotIds.TryRemove(pilotId, out _))
+        {
+            return false;
+        }
+
+        // Inject current state immediately so replay sees the pilot join cleanly at this offset.
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var offsetMs = Math.Max(0, nowMs - run.StartedAtMs);
+        var snap = stateStore.GetPilotSnapshot(pilotId);
+        if (snap is not null)
+        {
+            var excludedSet = run.GetExcludedSet();
+            var onlineCount = stateStore.CountOnlinePilotsExcluding(excludedSet);
+            if (onlineCount > run.PeakPilotCount)
+            {
+                run.PeakPilotCount = onlineCount;
+            }
+
+            WriteSyntheticFrame(run, offsetMs, new WsEnvelope("pilotOnline", nowMs, pilotId, new PilotPresenceDto(snap.Callsign, onlineCount)));
+            if (snap.Status is not null)
+            {
+                WriteSyntheticFrame(run, offsetMs, new WsEnvelope("status", nowMs, pilotId, snap.Status));
+            }
+            if (snap.Position is not null)
+            {
+                WriteSyntheticFrame(run, offsetMs, new WsEnvelope("position", nowMs, pilotId, snap.Position));
+            }
+            WriteSyntheticFrame(run, offsetMs, new WsEnvelope("shards", nowMs, Data: stateStore.CreateSnapshot(excludedSet).Shards));
+        }
+
+        logger.LogInformation(
+            "Re-included pilot {PilotId} into active recording {SessionId}",
+            pilotId.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            run.SessionId);
+        return true;
+    }
+
+    private static void WriteSyntheticFrame(ActiveRecordingRun run, long offsetMs, WsEnvelope envelope)
+    {
+        var json = WsJson.Serialize(envelope);
+        if (run.Channel.Writer.TryWrite(new RecordedLine(offsetMs, json)))
+        {
+            Interlocked.Increment(ref run.FrameCount);
+        }
+        else
+        {
+            Interlocked.Increment(ref run.DroppedFrameCount);
+        }
     }
 
     public async Task<RecordingSession?> StopRecordingAsync(Guid? expectedSessionId = null, CancellationToken ct = default)
@@ -342,7 +435,7 @@ public sealed class TelemetryRecorderService(
         await base.StopAsync(cancellationToken);
     }
 
-    private async Task RunChunkWriterLoopAsync(ActiveRecordingRun run)
+    private async Task RunChunkWriterLoopAsync(ActiveRecordingRun run, string initialSnapshotJson)
     {
         var chunkDurationMs = Math.Max(1, options.Value.ChunkDurationSeconds) * 1000L;
         var chunks = new List<RecordingChunkInfo>();
@@ -383,7 +476,7 @@ public sealed class TelemetryRecorderService(
             await recordingStore.WriteIndexAsync(run.SessionId, index);
         }
 
-        async Task<bool> OpenChunkAsync(long startOffsetMs)
+        async Task<bool> OpenChunkAsync(long startOffsetMs, string? prebuiltSnapshotJson = null)
         {
             var (_, isLowSpace, isCritical) = recordingStore.CheckDiskSpace();
             if (isCritical)
@@ -409,7 +502,8 @@ public sealed class TelemetryRecorderService(
 
             // Write full-fleet keyframe snapshot at the start of every chunk for fast seeking
             var snapTs = run.StartedAtMs + startOffsetMs;
-            var snapshotJson = WsJson.Serialize(new WsEnvelope("snapshot", snapTs, Data: stateStore.CreateSnapshot()));
+            var snapshotJson = prebuiltSnapshotJson
+                ?? WsJson.Serialize(new WsEnvelope("snapshot", snapTs, Data: stateStore.CreateSnapshot(run.GetExcludedSet())));
             await currentWriter.WriteLineAsync($"{startOffsetMs}\t{snapshotJson}");
             currentChunkFrames++;
             return true;
@@ -420,7 +514,7 @@ public sealed class TelemetryRecorderService(
         try
         {
             // Always open chunk 0 immediately with an initial keyframe
-            if (!await OpenChunkAsync(0))
+            if (!await OpenChunkAsync(0, initialSnapshotJson))
             {
                 failure = diskFull;
                 return;
@@ -529,22 +623,42 @@ public sealed class TelemetryRecorderService(
             : cleaned;
     }
 
-    private sealed class ActiveRecordingRun(
-        Guid sessionId,
-        string name,
-        DateTimeOffset startedAt,
-        Channel<RecordedLine> channel)
+    private sealed class ActiveRecordingRun
     {
-        public Guid SessionId { get; } = sessionId;
-        public string Name { get; } = name;
-        public DateTimeOffset StartedAt { get; } = startedAt;
-        public long StartedAtMs { get; } = startedAt.ToUnixTimeMilliseconds();
-        public Channel<RecordedLine> Channel { get; } = channel;
+        public ActiveRecordingRun(
+            Guid sessionId,
+            string name,
+            DateTimeOffset startedAt,
+            Channel<RecordedLine> channel,
+            IEnumerable<string> initialExcludedPilotIds)
+        {
+            SessionId = sessionId;
+            Name = name;
+            StartedAt = startedAt;
+            StartedAtMs = startedAt.ToUnixTimeMilliseconds();
+            Channel = channel;
+            foreach (var id in initialExcludedPilotIds)
+            {
+                ExcludedPilotIds[id] = 0;
+            }
+        }
+
+        public Guid SessionId { get; }
+        public string Name { get; }
+        public DateTimeOffset StartedAt { get; }
+        public long StartedAtMs { get; }
+        public Channel<RecordedLine> Channel { get; }
+        public ConcurrentDictionary<string, byte> ExcludedPilotIds { get; } = new(StringComparer.Ordinal);
         public Guid TapId { get; set; }
         public Task? WriterTask { get; set; }
         public volatile bool Failed;
         public long FrameCount;
         public long DroppedFrameCount;
         public volatile int PeakPilotCount;
+
+        public IReadOnlySet<string> GetExcludedSet() =>
+            ExcludedPilotIds.IsEmpty
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : new HashSet<string>(ExcludedPilotIds.Keys, StringComparer.Ordinal);
     }
 }

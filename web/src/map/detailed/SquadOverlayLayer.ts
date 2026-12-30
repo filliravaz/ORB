@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getActiveSosCallsigns } from '../../components/flat/telemetryHelpers';
-import { useFleetStore, type PilotState } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore, type PilotState } from '../../store/fleetStore';
 import type { AssetVec3 } from '../../types/assets';
 import type { ActorHealthDto } from '../../types/telemetry';
 import { ShipModelCache } from '../shared/ShipModelCache.ts';
@@ -213,7 +213,8 @@ export class SquadOverlayLayer {
   ): void {
     this.elapsedSec += dt;
     const state = useFleetStore.getState();
-    const { pilots, alerts, selectedPilotId } = state;
+    const pilots = getVisiblePilots(state);
+    const { alerts, selectedPilotId } = state;
     const nowPerfMs = performance.now();
     const sosCallsigns = getActiveSosCallsigns(alerts);
 

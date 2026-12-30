@@ -111,8 +111,14 @@ public sealed class GrpcRelayTests
         });
 
         // Verify snapshot reflects stream 2 updates while stream 2 is still open
-        await Task.Delay(50);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         var snapshot = stateStore.CreateSnapshot();
+        while ((snapshot.Pilots.Count == 0 || snapshot.Pilots[0].Status is null || snapshot.Pilots[0].Position?.Speed != 300f)
+               && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            snapshot = stateStore.CreateSnapshot();
+        }
         var pilot = Assert.Single(snapshot.Pilots);
         Assert.Equal("Maverick", pilot.Callsign);
         Assert.Equal("Maverick", pilot.Position?.Callsign);
@@ -173,7 +179,7 @@ public sealed class GrpcRelayTests
         Assert.Equal(ServerPacket.PayloadOneofCase.Profile, first.PayloadCase);
         Assert.Equal(1ul, first.Profile.Revision);
         Assert.Equal(5f, first.Profile.PositionHz);
-        Assert.Equal(1f, first.Profile.StatusHz);
+        Assert.Equal(5f, first.Profile.StatusHz);
         Assert.Equal("Maverick", first.Profile.Callsign);
         Assert.Empty(first.Profile.DisabledFields);
         Assert.Empty(first.Profile.DisabledCategories);
@@ -221,10 +227,16 @@ public sealed class GrpcRelayTests
             }
         });
 
-        await Task.Delay(50);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var snapshot = stateStore.CreateSnapshot();
+        while ((snapshot.Pilots.Count == 0 || snapshot.Pilots[0].Position is null)
+               && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+            snapshot = stateStore.CreateSnapshot();
+        }
 
         // Position ingested => the stream is still alive after the Decision.
-        var snapshot = stateStore.CreateSnapshot();
         var pilot = Assert.Single(snapshot.Pilots);
         Assert.Equal(10f, pilot.Position!.Speed);
 

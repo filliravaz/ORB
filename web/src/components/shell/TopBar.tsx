@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
-import { useFleetStore } from '../../store/fleetStore';
+import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import { useReplayStore } from '../../store/replayStore';
 import { useViewStore, type ActiveView } from '../../store/viewStore';
 
@@ -33,7 +33,7 @@ const VIEW_OPTIONS: {
 export function TopBar({ onOpenTokens }: TopBarProps) {
   const { user, signOut } = useAuthStore();
   const wsStatus = useFleetStore((s) => s.wsStatus);
-  const pilotCount = useFleetStore((s) => Object.keys(s.pilots).length);
+  const pilotCount = useFleetStore((s) => Object.keys(getVisiblePilots(s)).length);
   const replayMode = useReplayStore((s) => s.mode);
   const replayWsStatus = useReplayStore((s) => s.replayWsStatus);
   const activeRecording = useReplayStore((s) => s.activeRecording);

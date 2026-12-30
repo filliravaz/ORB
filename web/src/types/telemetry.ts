@@ -92,6 +92,8 @@ export interface StatusDto {
   ammo: AmmoDto | null;
   fuel: FuelDto | null;
   extra: Record<string, string> | null;
+  shardId?: string | null;
+  shardName?: string | null;
 }
 
 export interface DiscreteEventDto {
@@ -125,9 +127,27 @@ export interface PilotSnapshotDto {
   status: StatusDto | null;
 }
 
+export interface ShardDto {
+  key: string;
+  label: string;
+  colorIndex: number;
+  region: string | null;
+  shardId: string | null;
+  shardName: string | null;
+  pilotIds: string[];
+  isTarget?: boolean;
+}
+
+export interface ExcludedPilotDto {
+  pilotId: string;
+  callsign: string;
+}
+
 export interface FleetSnapshotDto {
   pilots: PilotSnapshotDto[];
   alerts: AlertDto[];
+  shards?: ShardDto[];
+  excludedPilotIds?: string[];
 }
 
 export interface PilotPresenceDto {
@@ -151,6 +171,8 @@ export type WsMessageType =
   | 'ack'
   | 'pilotOnline'
   | 'pilotOffline'
+  | 'shards'
+  | 'excludedPilots'
   | 'replayTick';
 
 export interface WsEnvelope<T = unknown> {
@@ -231,4 +253,5 @@ export interface ActiveRecordingInfoDto {
   frameCount: number;
   droppedFrameCount: number;
   peakPilotCount: number;
+  excludedPilots?: ExcludedPilotDto[];
 }

@@ -30,7 +30,7 @@ fn percent(ratio: f32) -> f32 {
     ratio * 100.0
 }
 
-const SLOW_INTERVAL: Duration = Duration::from_millis(1000); // 1 Hz status (unused once profile-driven)
+const SLOW_INTERVAL: Duration = Duration::from_millis(200); // 5 Hz status (unused once profile-driven)
 
 pub struct TelemetryThrottler {
     profile: SharedTelemetryProfile,
@@ -73,6 +73,9 @@ struct SlowFields {
     contract_objective: String,
     decoy_count: u32,
     noise_count: u32,
+    shard_id: String,
+    shard_name: String,
+    server_fps: Option<f32>,
 }
 
 impl TelemetryThrottler {
@@ -323,7 +326,7 @@ impl TelemetryThrottler {
             }
         }
 
-        // 6. Send StatusUpdate at the profile's status_hz (1 Hz by default).
+        // 6. Send StatusUpdate at the profile's status_hz (5 Hz by default).
         // A blacklisted STATUS category skips the send entirely and leaves
         // last_slow_send untouched so the next enabled frame still fires.
         if let Some(si) = send_interval(status_hz)
@@ -331,6 +334,20 @@ impl TelemetryThrottler {
             && !cat_disabled(TelemetryCategory::Status)
         {
             self.last_slow_send = now;
+
+            if let Some(debug) = frame.game.as_ref().and_then(|g| g.debug.as_ref()) {
+                self.cached_slow.shard_id = debug.shard_id.clone().unwrap_or_default();
+                self.cached_slow.shard_name = debug.shard_name.clone().unwrap_or_default();
+                self.cached_slow.server_fps = debug
+                    .server
+                    .as_ref()
+                    .map(|s| s.fps)
+                    .filter(|fps| fps.is_finite() && *fps > 0.0);
+            } else if frame.game.is_some() {
+                self.cached_slow.shard_id.clear();
+                self.cached_slow.shard_name.clear();
+                self.cached_slow.server_fps = None;
+            }
 
             if let Some(vs) = frame.vehicle.as_ref().and_then(|v| v.state.as_ref()) {
                 self.cached_slow.ship_name = vs.name.clone();
@@ -492,6 +509,9 @@ impl TelemetryThrottler {
             if !qt_eta_str.is_empty() {
                 extra.insert("qt_eta_s".to_string(), qt_eta_str);
             }
+            if let Some(sfps) = self.cached_slow.server_fps {
+                extra.insert("server_fps".to_string(), format!("{sfps:.1}"));
+            }
 
             // Blacklisted CONTRACTS fields are dropped from the extra map.
             if field_off("contracts") {
@@ -571,6 +591,8 @@ impl TelemetryThrottler {
                         boost_reserves: percent(self.cached_slow.boost_reserves),
                     })
                 },
+                shard_id: self.cached_slow.shard_id.clone(),
+                shard_name: self.cached_slow.shard_name.clone(),
                 extra,
             };
 
@@ -957,7 +979,7 @@ mod tests {
         assert!(!private.iter().any(|p| matches!(p.payload, Some(client_packet::Payload::Event(_)))));
     }
 
-    // (d) client_default => both Position and Status appear over 2 s.
+    // (d) client_default => both Position and Status appear at ~5 Hz over 2 s.
     #[tokio::test]
     async fn client_default_emits_position_and_status() {
         let hud_state: SharedHudState = Arc::new(Mutex::new(HudState::default()));
@@ -974,7 +996,38 @@ mod tests {
             .iter()
             .filter(|p| matches!(p.payload, Some(client_packet::Payload::Position(_))))
             .count();
-        assert!(status >= 1, "expected at least one Status packet");
-        assert!(position >= 1, "expected at least one Position packet");
+        assert!(status >= 5, "expected ~5 Hz Status packets over 2 s, got {status}");
+        assert!(position >= 5, "expected ~5 Hz Position packets over 2 s, got {position}");
+    }
+
+    #[tokio::test]
+    async fn debug_shard_and_server_fps_forwarded_when_present() {
+        use sc_telemetry_proto::v1::{GameDebugInfo, ServerPerformance};
+
+        let mut frame = synth_frame();
+        frame.game.as_mut().unwrap().debug = Some(GameDebugInfo {
+            fps: 60.0,
+            frame_time_ms: 16.6,
+            main_thread_ms: 8.0,
+            render_thread_ms: 7.0,
+            gpu_ms: None,
+            vram: None,
+            network: None,
+            server: Some(ServerPerformance {
+                fps: 29.4,
+                min_frame_time_ms: 30.0,
+                max_frame_time_ms: 42.0,
+                hitch_count: 1,
+            }),
+            universe_time_unix_ms: 0,
+            shard_id: Some("pub_euw1b_1001".to_string()),
+            shard_name: Some("EU-001".to_string()),
+        });
+
+        let packets = packets_for(TelemetryProfile::client_default(), frame).await;
+        let status = status_of(&packets);
+        assert_eq!(status.shard_id, "pub_euw1b_1001");
+        assert_eq!(status.shard_name, "EU-001");
+        assert_eq!(status.extra.get("server_fps").map(String::as_str), Some("29.4"));
     }
 }

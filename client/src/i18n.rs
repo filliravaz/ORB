@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 154] = [
+static EN: [(&str, &str); 167] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -166,8 +166,21 @@ static EN: [(&str, &str); 154] = [
     ("client.notice_endpoints_saved", "Endpoints saved (restart to apply relay, SC address, or Mock mode changes)."),
     ("client.notice_sc_pass_sent", "SC passphrase saved and sent."),
     ("client.notice_logged_out", "Logged out — token cleared."),
+    ("client.warn_hotkeys_title", "Action required: replace default F-key hotkeys"),
+    ("client.warn_hotkeys_body", "The default F-key bindings (F8–F11) overlap with Star Citizen's default F-keys. Rebind them to modifier combos (e.g. CTRL+SHIFT+...) so they don't trigger in-game actions."),
+    ("client.warn_hotkeys_btn", "Change hotkeys"),
+    ("client.warn_relay_title", "Relay connection not set up"),
+    ("client.warn_relay_body", "Paste your relay token and verify the server address in Connection to stream telemetry and receive fleet alerts."),
     // overlay.*
     ("overlay.fleet", "FLEET: {0}"),
+    ("overlay.warn_hotkeys_title", "REPLACE DEFAULT HOTKEYS"),
+    ("overlay.warn_hotkeys_body", "F-keys overlap Star Citizen — rebind in Settings ({0})"),
+    ("overlay.warn_relay_title", "RELAY NOT CONFIGURED"),
+    ("overlay.warn_relay_body", "Set up relay connection in Settings ({0})"),
+    ("overlay.btn_open_settings", "OPEN SETTINGS"),
+    ("overlay.wrong_shard_title", "WRONG SHARD — Op is on Shard {0}"),
+    ("overlay.wrong_shard_join", "Join: {0}"),
+    ("overlay.wrong_shard_hint", "Switch to Shard {0} to join the operation"),
     ("overlay.mode_interact", "[{0}] INTERACT"),
     ("overlay.mode_locked", "[{0}] LOCKED"),
     ("overlay.passphrase_required", "SC telemetry passphrase required"),
@@ -199,7 +212,7 @@ static EN: [(&str, &str); 154] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 154] = [
+static IT: [(&str, &str); 167] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -334,8 +347,21 @@ static IT: [(&str, &str); 154] = [
     ("client.notice_endpoints_saved", "Endpoint salvati (riavvia per applicare modifiche a relay, indirizzo SC o mock)."),
     ("client.notice_sc_pass_sent", "Passphrase SC salvata e inviata."),
     ("client.notice_logged_out", "Disconnesso — token eliminato."),
+    ("client.warn_hotkeys_title", "Azione richiesta: sostituisci i tasti F predefiniti"),
+    ("client.warn_hotkeys_body", "I tasti F predefiniti (F8–F11) si sovrappongono ai comandi predefiniti di Star Citizen. Sostituiscili con combinazioni (es. CTRL+SHIFT+...) per evitare conflitti in gioco."),
+    ("client.warn_hotkeys_btn", "Cambia tasti rapidi"),
+    ("client.warn_relay_title", "Connessione relay non configurata"),
+    ("client.warn_relay_body", "Incolla il tuo token relay e verifica l'indirizzo server in Connessione per inviare telemetria e ricevere avvisi flotta."),
     // overlay.*
     ("overlay.fleet", "FLOTTA: {0}"),
+    ("overlay.warn_hotkeys_title", "SOSTITUISCI TASTI PREDEFINITI"),
+    ("overlay.warn_hotkeys_body", "I tasti F confliggono con Star Citizen — cambia in Impostazioni ({0})"),
+    ("overlay.warn_relay_title", "RELAY NON CONFIGURATO"),
+    ("overlay.warn_relay_body", "Configura la connessione relay in Impostazioni ({0})"),
+    ("overlay.btn_open_settings", "APRI IMPOSTAZIONI"),
+    ("overlay.wrong_shard_title", "SHARD ERRATO — L'op è su Shard {0}"),
+    ("overlay.wrong_shard_join", "Unisciti a: {0}"),
+    ("overlay.wrong_shard_hint", "Passa a Shard {0} per unirti all'operazione"),
     ("overlay.mode_interact", "[{0}] INTERAZIONE"),
     ("overlay.mode_locked", "[{0}] BLOCCATO"),
     ("overlay.passphrase_required", "Passphrase telemetria SC richiesta"),

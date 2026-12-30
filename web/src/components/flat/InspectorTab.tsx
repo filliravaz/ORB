@@ -4,14 +4,20 @@ import {
   Compass,
   Coins,
   Crosshair,
+  EyeOff,
   Fuel,
   Gauge,
   HeartPulse,
   Info,
+  Server,
   Shield,
   UserCheck,
 } from 'lucide-react';
-import { useFleetStore, type PilotState } from '../../store/fleetStore';
+import { excludePilot } from '../../api/fleet';
+import { useAuthStore } from '../../store/authStore';
+import { getPilotShard, useFleetStore, type PilotState } from '../../store/fleetStore';
+import { useReplayStore } from '../../store/replayStore';
+import { formatShardTooltip, getShardColor } from '../../store/shardColors';
 import { useViewStore } from '../../store/viewStore';
 
 const SQUAD_ROLE_PRESETS = [
@@ -45,6 +51,11 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
   const { setActiveView, openPoiInDetailedView, assetCatalog } = useViewStore();
   const squadRoles = useFleetStore((s) => s.squadRoles);
   const setSquadRole = useFleetStore((s) => s.setSquadRole);
+  const setExcludedPilotIds = useFleetStore((s) => s.setExcludedPilotIds);
+  const shards = useFleetStore((s) => s.shards);
+  const user = useAuthStore((s) => s.user);
+  const replayMode = useReplayStore((s) => s.mode);
+  const isAdminLive = user?.role === 'Admin' && replayMode === 'live';
 
   if (!pilot) {
     return (
@@ -72,6 +83,18 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
   const showVehicleSections = !isOnFoot;
   const assignedRole =
     squadRoles[pilot.callsign.trim().toLowerCase()] ?? '';
+  const shard = getPilotShard(pilot.pilotId, shards);
+  const shardColor = shard ? getShardColor(shard.colorIndex) : null;
+  const serverFps = st?.extra?.server_fps ?? null;
+
+  const handleExclude = async () => {
+    try {
+      const res = await excludePilot(pilot.pilotId);
+      setExcludedPilotIds(res.excludedPilotIds);
+    } catch {
+      // ignore; WS state remains authoritative
+    }
+  };
 
   const handleJumpDetailed = () => {
     const locationText = (
@@ -136,10 +159,45 @@ export function InspectorTab({ pilot }: InspectorTabProps) {
               ) : null}
             </div>
           </div>
-          <span className="text-[11px] mono-telemetry text-[#64748b] shrink-0">
-            {formatRelativeTime(pilot.lastSeenMs)}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {isAdminLive && (
+              <button
+                type="button"
+                onClick={() => void handleExclude()}
+                title="Exclude pilot from operation & future recordings"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#171a22] hover:bg-amber-500/15 border border-white/[0.08] hover:border-amber-400/35 text-[10.5px] font-medium text-[#94a3b8] hover:text-amber-200 transition-colors cursor-pointer"
+              >
+                <EyeOff className="w-3 h-3" />
+                Exclude
+              </button>
+            )}
+            <span className="text-[11px] mono-telemetry text-[#64748b]">
+              {formatRelativeTime(pilot.lastSeenMs)}
+            </span>
+          </div>
         </div>
+
+        {(shard || serverFps) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] mono-telemetry">
+            {shard && shardColor && (
+              <span
+                title={formatShardTooltip(shard)}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${shardColor.badge}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${shardColor.dot}`} />
+                Shard {shard.label}
+                {shard.region ? ` · ${shard.region}` : ''}
+                {shard.shardName ? ` (${shard.shardName})` : ''}
+              </span>
+            )}
+            {serverFps && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#171a22] border border-white/[0.08] text-[#94a3b8]">
+                <Server className="w-2.5 h-2.5 text-[#64748b]" />
+                {serverFps} sFPS
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1 text-[11px] mono-telemetry">
           {st?.locomotion && (
