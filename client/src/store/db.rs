@@ -21,6 +21,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_MIGRATED_FROM_TOML: &str = "migrated_from_toml";
 
 pub const SECRET_RELAY_TOKEN: &str = "relay_token";
+pub const SECRET_PENDING_RELAY_TOKEN: &str = "pending_relay_token";
 pub const SECRET_SC_PASSPHRASE: &str = "sc_passphrase";
 
 #[derive(Debug)]
@@ -61,6 +62,8 @@ impl From<crypto::CryptoError> for StoreError {
 }
 
 /// The client store. Cheap to share: all access goes through a mutex.
+type SecretRow = (Vec<u8>, Vec<u8>);
+
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
@@ -79,6 +82,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut store = Self {
             conn: Mutex::new(conn),
             key: [0u8; KEY_LEN],
@@ -207,7 +211,7 @@ impl Store {
 
     // ---- secrets (encrypted) ----
 
-    fn secret_get_raw(&self, name: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>, StoreError> {
+    fn secret_get_raw(&self, name: &str) -> Result<Option<SecretRow>, StoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT ciphertext, nonce FROM secrets WHERE name = ?1")?;
         let mut rows = stmt.query(params![name])?;
@@ -288,6 +292,14 @@ pub fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Last modification time of the default DB file, used to notice settings
+/// written by another process (e.g. an `orb://` link or the settings window).
+pub fn db_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(default_db_path())
+        .ok()
+        .and_then(|m| m.modified().ok())
 }
 
 pub fn encode_hex(bytes: &[u8]) -> String {

@@ -38,6 +38,26 @@ pub enum NavSection {
     Telemetry,
 }
 
+/// Connection fields as last read from (or written to) the store.
+/// A draft field equal to its snapshot has not been edited by the user, so
+/// saves leave the DB value alone and refreshes may adopt external changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionSnapshot {
+    pub sc_grpc_addr: String,
+    pub server_grpc_addr: String,
+    pub mock_sc: bool,
+}
+
+impl ConnectionSnapshot {
+    fn from_general(general: &GeneralGroup) -> Self {
+        Self {
+            sc_grpc_addr: general.sc_grpc_addr.clone(),
+            server_grpc_addr: general.server_grpc_addr.clone(),
+            mock_sc: general.mock_sc,
+        }
+    }
+}
+
 /// Editable draft state persisted across frames.
 #[derive(Debug, Default)]
 pub struct ClientUiState {
@@ -48,6 +68,8 @@ pub struct ClientUiState {
     pub sc_grpc_addr: String,
     pub server_grpc_addr: String,
     pub mock_sc: bool,
+    pub connection_snapshot: ConnectionSnapshot,
+    pub last_db_mtime: Option<std::time::SystemTime>,
     pub connection_notice: Option<(String, bool)>,
     pub hotkeys: [String; 5],
     pub hotkey_error: Option<String>,
@@ -68,6 +90,9 @@ pub struct ClientUiState {
     pub overlay_auto_show: bool,
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
+    pub update_status: std::sync::Arc<std::sync::Mutex<crate::updater::UpdateStatus>>,
+    pub pending_uri: Option<crate::uri_link::PendingConnect>,
+    pub pending_uri_checked_at: Option<std::time::Instant>,
     pub initialized: bool,
 }
 
@@ -86,6 +111,8 @@ impl ClientUiState {
             sc_grpc_addr: general.sc_grpc_addr.clone(),
             server_grpc_addr: general.server_grpc_addr.clone(),
             mock_sc: general.mock_sc,
+            connection_snapshot: ConnectionSnapshot::from_general(general),
+            last_db_mtime: None,
             connection_notice: None,
             hotkeys: [
                 hotkeys.toggle_hud.clone(),
@@ -110,8 +137,54 @@ impl ClientUiState {
             overlay_auto_show: overlay.auto_show_on_alert,
             disabled_fields: telemetry.disabled_fields.clone(),
             disabled_categories: telemetry.disabled_categories.clone(),
+            update_status: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::updater::UpdateStatus::Idle,
+            )),
+            pending_uri: None,
+            pending_uri_checked_at: None,
             initialized: true,
         }
+    }
+
+    /// Adopt connection fields changed in the store by another process (e.g. an
+    /// `orb://connect` link), leaving any field the user edited untouched.
+    fn refresh_connection_from_db(&mut self, general: &GeneralGroup) {
+        if self.sc_grpc_addr == self.connection_snapshot.sc_grpc_addr {
+            self.sc_grpc_addr = general.sc_grpc_addr.clone();
+        }
+        if self.server_grpc_addr == self.connection_snapshot.server_grpc_addr {
+            self.server_grpc_addr = general.server_grpc_addr.clone();
+        }
+        if self.mock_sc == self.connection_snapshot.mock_sc {
+            self.mock_sc = general.mock_sc;
+        }
+        self.connection_snapshot = ConnectionSnapshot::from_general(general);
+    }
+
+    /// Write the server address only when the user changed it since the last
+    /// DB read; otherwise keep the fresh DB value (e.g. one set by an `orb://`
+    /// link while this window was open). Adopts the result back into the draft.
+    fn merge_server_addr(&mut self, general: &mut GeneralGroup) {
+        if self.server_grpc_addr != self.connection_snapshot.server_grpc_addr {
+            general.server_grpc_addr = self.server_grpc_addr.trim().to_string();
+        }
+        self.server_grpc_addr = general.server_grpc_addr.clone();
+        self.connection_snapshot.server_grpc_addr = general.server_grpc_addr.clone();
+    }
+
+    /// Same merge for the Star Citizen endpoint and mock toggle.
+    fn merge_sc_endpoints(&mut self, general: &mut GeneralGroup) {
+        if self.sc_grpc_addr != self.connection_snapshot.sc_grpc_addr {
+            general.sc_grpc_addr = self.sc_grpc_addr.trim().to_string();
+        }
+        self.sc_grpc_addr = general.sc_grpc_addr.clone();
+        self.connection_snapshot.sc_grpc_addr = general.sc_grpc_addr.clone();
+
+        if self.mock_sc != self.connection_snapshot.mock_sc {
+            general.mock_sc = self.mock_sc;
+        }
+        self.mock_sc = general.mock_sc;
+        self.connection_snapshot.mock_sc = general.mock_sc;
     }
 }
 
@@ -125,6 +198,20 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         let telemetry = settings::get_telemetry(&guard).unwrap_or_default();
         drop(guard);
         app.ui = ClientUiState::from_store(&general, &hotkeys, &overlay, &telemetry);
+        app.ui.last_db_mtime = crate::store::db::db_mtime();
+    } else {
+        // Pick up connection settings written by another process (the daemon
+        // hot-reloads the same DB via mtime; this window has its own store
+        // connection and must refresh its drafts too).
+        let mtime = crate::store::db::db_mtime();
+        if mtime != app.ui.last_db_mtime {
+            let general = settings::get_general(&app.store.lock().unwrap()).ok();
+            if let Some(general) = general {
+                app.ui.last_db_mtime = mtime;
+                app.ui.refresh_connection_from_db(&general);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 
     // Left sidebar navigation rail.
@@ -257,6 +344,18 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
             });
         });
 
+    // Refresh pending orb:// confirmation entry periodically so an already-open
+    // Control Center window picks up a newly clicked orb:// link promptly.
+    let should_poll_uri = app
+        .ui
+        .pending_uri_checked_at
+        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500));
+    if should_poll_uri && refresh_pending_uri(app) {
+        // Only a newly staged/replaced pending link steals focus; repeated
+        // polls of the same pending identity stay quiet.
+        app.bring_client_to_foreground(ctx);
+    }
+
     // Main content pane.
     if app.ui.section != NavSection::Hotkeys && app.ui.capture.is_some() {
         set_capture(app, None);
@@ -264,6 +363,11 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 20)))
         .show(ctx, |ui| {
+            ui.set_max_width(700.0);
+            // Keep the pending orb:// confirmation visible on every tab and
+            // pinned above the scroll area so it cannot be hidden by the
+            // active section or its scroll position.
+            pending_uri_confirm_card(ui, app);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -283,6 +387,87 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 // ---------------------------------------------------------------------------
 // Sections
 // ---------------------------------------------------------------------------
+
+/// Reload the pending `orb://` confirmation entry from the store and reset the
+/// periodic poll timer. Returns `true` only when a new or replacement pending
+/// identity appeared since the previous poll.
+fn refresh_pending_uri(app: &mut OrbHudApp) -> bool {
+    let next = {
+        let guard = app.store.lock().unwrap();
+        crate::uri_link::load_pending_connect(&guard)
+    };
+    let is_new = crate::uri_link::is_new_pending(
+        app.ui.pending_uri.as_ref().map(|p| p.created_at_ms),
+        next.as_ref().map(|p| p.created_at_ms),
+    );
+    app.ui.pending_uri = next;
+    app.ui.pending_uri_checked_at = Some(std::time::Instant::now());
+    is_new
+}
+
+fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let Some(pending) = app.ui.pending_uri.clone() else {
+        return;
+    };
+    let current_server = if app.config.server_grpc_addr.trim().is_empty() {
+        "—".to_string()
+    } else {
+        app.config.server_grpc_addr.clone()
+    };
+    section_card_tinted(ui, WARN_SOFT, WARN, t("client.card_uri_confirm"), |ui| {
+        ui.label(
+            egui::RichText::new(t("client.uri_confirm_body"))
+                .size(12.5)
+                .color(TXT),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(t_fmt(
+                "client.uri_confirm_server",
+                &[&current_server, &pending.server],
+            ))
+            .monospace()
+            .size(11.5)
+            .color(TXT_SECONDARY),
+        );
+        ui.label(
+            egui::RichText::new(t_fmt("client.uri_confirm_token", &[&pending.token_masked]))
+                .monospace()
+                .size(11.5)
+                .color(TXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if action_btn(ui, t("consent.approve"), true) {
+                let res = {
+                    let guard = app.store.lock().unwrap();
+                    crate::uri_link::approve_pending_connect(&guard, pending.created_at_ms)
+                };
+                match res {
+                    Ok(Some(link)) => apply_approved_connect(app, link),
+                    Ok(None) => {
+                        // The displayed entry was replaced or expired: reload the
+                        // current state instead of applying an unseen link.
+                        let _ = refresh_pending_uri(app);
+                        app.ui.connection_notice =
+                            Some((t("client.uri_confirm_stale").into(), false));
+                    }
+                    Err(err) => {
+                        app.ui.connection_notice = Some((err, false));
+                    }
+                }
+            }
+            if action_btn(ui, t("client.cancel"), false) {
+                {
+                    let guard = app.store.lock().unwrap();
+                    crate::uri_link::cancel_pending_connect(&guard, pending.created_at_ms);
+                }
+                let _ = refresh_pending_uri(app);
+            }
+        });
+    });
+    ui.add_space(12.0);
+}
 
 fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     let (sc_status, relay_status, server_version, online_pilots, visible, interactive, pending) = {
@@ -319,7 +504,9 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         ui.add_space(12.0);
     }
 
-    if app.config.auth_token.trim().is_empty() || matches!(relay_status, LinkStatus::Unauthenticated) {
+    let has_token = !app.config.auth_token.trim().is_empty()
+        || app.store.lock().unwrap().has_secret(SECRET_RELAY_TOKEN);
+    if !has_token || matches!(relay_status, LinkStatus::Unauthenticated) {
         section_card_tinted(ui, WARN_SOFT, WARN, t("client.warn_relay_title"), |ui| {
             ui.label(
                 egui::RichText::new(t("client.warn_relay_body"))
@@ -337,20 +524,70 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     if let Some(sv) = server_version.as_deref()
         && crate::state::is_version_mismatch(crate::state::CLIENT_VERSION, sv)
     {
-        section_card_tinted(ui, WARN_SOFT, WARN, "Version Mismatch", |ui| {
+        let update_state = app.ui.update_status.lock().unwrap().clone();
+        section_card_tinted(ui, WARN_SOFT, WARN, t("client.update_title"), |ui| {
             ui.label(
-                egui::RichText::new(format!(
-                    "Client ({}) does not match server ({sv}). Please update ORB Client.",
-                    crate::state::CLIENT_VERSION
+                egui::RichText::new(t_fmt(
+                    "client.update_body",
+                    &[crate::state::CLIENT_VERSION, sv],
                 ))
                 .size(12.5)
                 .color(TXT),
             );
-            ui.add_space(4.0);
-            ui.hyperlink_to(
-                "Download latest release",
-                crate::state::CLIENT_RELEASES_URL,
-            );
+            ui.add_space(6.0);
+            match update_state {
+                crate::updater::UpdateStatus::Idle => {
+                    ui.horizontal(|ui| {
+                        let btn = t_fmt("client.update_btn", &[sv]);
+                        if action_btn(ui, &btn, true) {
+                            crate::updater::start_update(
+                                sv.to_string(),
+                                std::sync::Arc::clone(&app.ui.update_status),
+                                ui.ctx().clone(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.hyperlink_to(
+                            t("client.update_manual"),
+                            crate::state::CLIENT_RELEASES_URL,
+                        );
+                    });
+                }
+                crate::updater::UpdateStatus::Working(msg) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(msg).size(12.0).color(TXT_SECONDARY));
+                    });
+                }
+                crate::updater::UpdateStatus::ReadyToRestart => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(t("client.update_restarting"))
+                                .size(12.0)
+                                .color(OK),
+                        );
+                    });
+                }
+                crate::updater::UpdateStatus::Failed(err) => {
+                    ui.label(egui::RichText::new(err).size(12.0).color(DANGER));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if action_btn(ui, t("client.update_retry"), true) {
+                            crate::updater::start_update(
+                                sv.to_string(),
+                                std::sync::Arc::clone(&app.ui.update_status),
+                                ui.ctx().clone(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.hyperlink_to(
+                            t("client.update_manual"),
+                            crate::state::CLIENT_RELEASES_URL,
+                        );
+                    });
+                }
+            }
         });
         ui.add_space(12.0);
     }
@@ -1184,6 +1421,8 @@ fn lang_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, locale: i18
         let _ = settings::set_general(&g, &general);
         drop(g);
         i18n::set_locale(locale);
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Title(t("window.title_settings").to_owned()));
         app.refresh_tray_locale();
         ui.ctx().request_repaint();
     }
@@ -1202,40 +1441,51 @@ fn mode_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, compact: bo
 // Actions / persistence
 // ---------------------------------------------------------------------------
 
+fn apply_approved_connect(app: &mut OrbHudApp, link: crate::uri_link::ConnectLink) {
+    app.apply_relay_addr(link.server.clone());
+    app.ui.server_grpc_addr = link.server.clone();
+    app.ui.connection_snapshot.server_grpc_addr = link.server;
+    app.ui.last_db_mtime = crate::store::db::db_mtime();
+    app.config.auth_token = link.token.clone();
+    app.ui.token.clear();
+    let _ = app.relay_token_tx.send(link.token);
+    app.ui.pending_uri = None;
+    app.ui.connection_notice = Some((t("client.uri_confirm_applied").into(), true));
+}
+
 fn save_connection(app: &mut OrbHudApp) {
     let token = app.ui.token.trim().to_string();
     if token.is_empty() {
         app.ui.connection_notice = Some((t("client.notice_token_empty").into(), false));
         return;
     }
-    {
+    let server_addr = {
         let g = app.store.lock().unwrap();
         let _ = g.secret_set(SECRET_RELAY_TOKEN, token.as_bytes());
         let mut general = settings::get_general(&g).unwrap_or_default();
-        general.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
+        app.ui.merge_server_addr(&mut general);
         let _ = settings::set_general(&g, &general);
-    }
+        general.server_grpc_addr
+    };
     app.config.auth_token = token.clone();
-    app.config.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
+    app.apply_relay_addr(server_addr);
     app.ui.token.clear();
     let _ = app.relay_token_tx.send(token);
     app.ui.connection_notice = Some((t("client.notice_saved").into(), true));
 }
 
 fn save_endpoints(app: &mut OrbHudApp) {
-    let sc = app.ui.sc_grpc_addr.trim().to_string();
-    let srv = app.ui.server_grpc_addr.trim().to_string();
-    {
+    let general = {
         let g = app.store.lock().unwrap();
         let mut general = settings::get_general(&g).unwrap_or_default();
-        general.sc_grpc_addr = sc.clone();
-        general.server_grpc_addr = srv.clone();
-        general.mock_sc = app.ui.mock_sc;
+        app.ui.merge_server_addr(&mut general);
+        app.ui.merge_sc_endpoints(&mut general);
         let _ = settings::set_general(&g, &general);
-    }
-    app.config.sc_grpc_addr = sc;
-    app.config.server_grpc_addr = srv;
-    app.config.mock_sc = app.ui.mock_sc;
+        general
+    };
+    app.config.sc_grpc_addr = general.sc_grpc_addr;
+    app.apply_relay_addr(general.server_grpc_addr);
+    app.config.mock_sc = general.mock_sc;
     app.ui.connection_notice = Some((t("client.notice_endpoints_saved").into(), true));
 }
 
@@ -1546,6 +1796,251 @@ fn persist_overlay(app: &mut OrbHudApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex, RwLock};
+    use tokio::sync::{mpsc, watch};
+
+    fn temp_store(name: &str) -> (crate::store::db::Store, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "orb-client-ui-{}-{}.db",
+            name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        (crate::store::db::Store::open_at(&path).unwrap(), path)
+    }
+
+    fn ui_from_general(general: &GeneralGroup) -> ClientUiState {
+        ClientUiState::from_store(
+            general,
+            &HotkeyGroup::defaults(),
+            &OverlayGroup::defaults(),
+            &TelemetryGroup::defaults(),
+        )
+    }
+
+    fn test_app_with_watches() -> (
+        OrbHudApp,
+        watch::Receiver<String>,
+        watch::Receiver<String>,
+        std::path::PathBuf,
+    ) {
+        let (store, path) = temp_store("watches");
+        let config = crate::config::ClientConfig::default();
+        let (relay_tx, _relay_rx) = mpsc::channel(8);
+        let (passphrase_tx, _pass_rx) = mpsc::unbounded_channel();
+        let (ctx_tx, _ctx_rx) = watch::channel(None::<egui::Context>);
+        let (token_tx, token_rx) = watch::channel(config.auth_token.clone());
+        let (addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
+        let (action_tx, _action_rx) = mpsc::unbounded_channel();
+        let app = OrbHudApp::new(
+            config,
+            Arc::new(Mutex::new(crate::state::HudState::default())),
+            Arc::new(RwLock::new(
+                crate::proto::orb::relay::v1::TelemetryProfile::client_default(),
+            )),
+            relay_tx,
+            passphrase_tx,
+            ctx_tx,
+            token_tx,
+            addr_tx,
+            Arc::new(Mutex::new(store)),
+            crate::hotkeys::spawn_hotkey_listener(
+                crate::config::HotkeyConfig::default(),
+                action_tx,
+            ),
+            Arc::new(crate::tray::TrayCommands::default()),
+            false,
+        );
+        (app, token_rx, addr_rx, path)
+    }
+
+    #[test]
+    fn refresh_pending_uri_signals_only_new_identities_and_keeps_section() {
+        let (mut app, _token_rx, _addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.section = NavSection::Telemetry;
+
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(app.ui.pending_uri.is_none());
+
+        let first = crate::uri_link::ConnectLink {
+            server: "https://first.example.org/grpc".into(),
+            token: "orb_live_first_token_1111".into(),
+        };
+        crate::uri_link::stage_pending_connect(&app.store.lock().unwrap(), &first).unwrap();
+        assert!(refresh_pending_uri(&mut app));
+        assert_eq!(app.ui.pending_uri.as_ref().unwrap().server, first.server);
+        // The card is rendered globally, so the active tab is left untouched.
+        assert_eq!(app.ui.section, NavSection::Telemetry);
+
+        // Repeated polls for the same pending identity must not steal focus.
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(!refresh_pending_uri(&mut app));
+
+        // A replacement link has a new identity and triggers again.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = crate::uri_link::ConnectLink {
+            server: "https://second.example.org/grpc".into(),
+            token: "orb_live_second_token_2222".into(),
+        };
+        crate::uri_link::stage_pending_connect(&app.store.lock().unwrap(), &second).unwrap();
+        assert!(refresh_pending_uri(&mut app));
+        assert_eq!(app.ui.pending_uri.as_ref().unwrap().server, second.server);
+        assert_eq!(app.ui.section, NavSection::Telemetry);
+
+        // Clearing the pending entry is not a new prompt.
+        crate::uri_link::clear_pending_connect(&app.store.lock().unwrap());
+        assert!(!refresh_pending_uri(&mut app));
+        assert!(app.ui.pending_uri.is_none());
+
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_connection_sends_new_relay_address() {
+        let (mut app, token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.token = "orb_live_token".into();
+        app.ui.server_grpc_addr = "https://new.example.org/grpc".into();
+
+        save_connection(&mut app);
+
+        assert_eq!(app.config.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(*addr_rx.borrow(), "https://new.example.org/grpc");
+        assert_eq!(*token_rx.borrow(), "orb_live_token");
+        let saved = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        assert_eq!(saved.server_grpc_addr, "https://new.example.org/grpc");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_endpoints_sends_new_relay_address() {
+        let (mut app, _token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.server_grpc_addr = "https://endpoints.example.org/grpc".into();
+        app.ui.sc_grpc_addr = "127.0.0.1:3942".into();
+
+        save_endpoints(&mut app);
+
+        assert_eq!(app.config.server_grpc_addr, "https://endpoints.example.org/grpc");
+        assert_eq!(*addr_rx.borrow(), "https://endpoints.example.org/grpc");
+        assert_eq!(app.config.sc_grpc_addr, "127.0.0.1:3942");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn approved_connect_link_sends_new_server_address_and_token() {
+        let (mut app, token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+
+        apply_approved_connect(
+            &mut app,
+            crate::uri_link::ConnectLink {
+                server: "https://approved.example.org/grpc".into(),
+                token: "orb_live_approved".into(),
+            },
+        );
+
+        assert_eq!(app.config.server_grpc_addr, "https://approved.example.org/grpc");
+        assert_eq!(app.ui.server_grpc_addr, "https://approved.example.org/grpc");
+        assert_eq!(
+            app.ui.connection_snapshot.server_grpc_addr,
+            "https://approved.example.org/grpc"
+        );
+        assert_eq!(app.config.auth_token, "orb_live_approved");
+        assert_eq!(*addr_rx.borrow(), "https://approved.example.org/grpc");
+        assert_eq!(*token_rx.borrow(), "orb_live_approved");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saving_endpoints_preserves_externally_applied_server_address() {
+        let (store, path) = temp_store("preserve-uri");
+        let initial = GeneralGroup {
+            server_grpc_addr: "https://old.example.org/grpc".into(),
+            ..GeneralGroup::defaults()
+        };
+        settings::set_general(&store, &initial).unwrap();
+        let mut ui = ui_from_general(&initial);
+
+        // An orb:// link updates the DB while the settings window stays open.
+        let link = crate::uri_link::ConnectLink {
+            server: "https://new.example.org/grpc".into(),
+            token: "orb_live_new".into(),
+        };
+        crate::uri_link::apply_connect_uri(&store, &link).unwrap();
+
+        // The user only changes the SC endpoint and clicks "Save endpoints".
+        ui.sc_grpc_addr = "127.0.0.1:3942".into();
+        ui.mock_sc = true;
+        let mut general = settings::get_general(&store).unwrap();
+        ui.merge_server_addr(&mut general);
+        ui.merge_sc_endpoints(&mut general);
+        settings::set_general(&store, &general).unwrap();
+
+        let saved = settings::get_general(&store).unwrap();
+        assert_eq!(saved.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(saved.sc_grpc_addr, "127.0.0.1:3942");
+        assert!(saved.mock_sc);
+        assert_eq!(ui.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(
+            ui.connection_snapshot.server_grpc_addr,
+            "https://new.example.org/grpc"
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn edited_server_address_wins_over_external_value() {
+        let general = GeneralGroup::defaults();
+        let mut ui = ui_from_general(&general);
+        ui.server_grpc_addr = "https://typed.example.org/grpc".into();
+
+        let mut fresh = general.clone();
+        fresh.server_grpc_addr = "https://uri.example.org/grpc".into();
+        ui.merge_server_addr(&mut fresh);
+
+        assert_eq!(fresh.server_grpc_addr, "https://typed.example.org/grpc");
+        assert_eq!(ui.server_grpc_addr, "https://typed.example.org/grpc");
+    }
+
+    #[test]
+    fn refresh_adopts_external_changes_without_clobbering_edited_fields() {
+        let general = GeneralGroup::defaults();
+        let mut ui = ui_from_general(&general);
+        ui.server_grpc_addr = "https://draft.example.org/grpc".into();
+
+        let fresh = GeneralGroup {
+            sc_grpc_addr: "127.0.0.1:3942".into(),
+            server_grpc_addr: "https://uri.example.org/grpc".into(),
+            mock_sc: true,
+            ..general
+        };
+        ui.refresh_connection_from_db(&fresh);
+
+        // Untouched fields follow the DB; the edited server draft is kept.
+        assert_eq!(ui.sc_grpc_addr, "127.0.0.1:3942");
+        assert!(ui.mock_sc);
+        assert_eq!(ui.server_grpc_addr, "https://draft.example.org/grpc");
+        assert_eq!(
+            ui.connection_snapshot.server_grpc_addr,
+            "https://uri.example.org/grpc"
+        );
+
+        // Saving the draft then persists the user's edit.
+        let mut saved = fresh;
+        ui.merge_server_addr(&mut saved);
+        assert_eq!(saved.server_grpc_addr, "https://draft.example.org/grpc");
+    }
 
     #[test]
     fn combo_format_round_trips_through_parser() {

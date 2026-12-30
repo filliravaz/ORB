@@ -121,6 +121,7 @@ mod imp {
         prev_foreground: HWND,
         last_render_hash: Option<u64>,
         last_db_mtime: Option<SystemTime>,
+        last_pending_uri_ms: Option<u64>,
         last_render: Instant,
         buttons: Vec<ButtonHit>,
         dragging: bool,
@@ -195,12 +196,6 @@ mod imp {
         !matches!(err, ERROR_ALREADY_EXISTS | ERROR_ACCESS_DENIED)
     }
 
-    fn db_mtime() -> Option<SystemTime> {
-        std::fs::metadata(crate::store::db::default_db_path())
-            .ok()
-            .and_then(|m| m.modified().ok())
-    }
-
     fn reload_settings(st: &mut DaemonState) {
         let g = st.store.lock().unwrap();
         if let Ok(ov) = settings::get_overlay(&g) {
@@ -237,9 +232,16 @@ mod imp {
         {
             let _ = st.passphrase_tx.send(p);
         }
+        let pending_uri_ms = crate::uri_link::load_pending_connect(&g).map(|p| p.created_at_ms);
+        let open_for_uri =
+            crate::uri_link::is_new_pending(st.last_pending_uri_ms, pending_uri_ms);
+        st.last_pending_uri_ms = pending_uri_ms;
         drop(g);
         st.last_render_hash = None;
         unsafe { refresh_tray_tooltip(st.hwnd) };
+        if open_for_uri {
+            spawn_settings_window(st);
+        }
     }
 
     unsafe fn refresh_tray_tooltip(hwnd: HWND) {
@@ -536,7 +538,7 @@ mod imp {
         // Calculate exact content height dynamically in physical DPI pixels.
         let mut h: i32 = s(10 + 22 + 8); // top pad + header + divider
         if show_hotkey_warn {
-            h += s(40);
+            h += s(26);
         }
         if show_relay_warn {
             h += s(40);
@@ -628,7 +630,7 @@ mod imp {
                     wide.as_ptr(),
                     -1,
                     &mut rc,
-                    0x0000_0020 | 0x0000_0004 | 0x0000_0800, // SINGLELINE | VCENTER | NOPREFIX
+                    0x0000_0020 | 0x0000_0004 | 0x0000_0800 | 0x0000_8000, // SINGLELINE | VCENTER | NOPREFIX | END_ELLIPSIS
                 );
             };
 
@@ -699,9 +701,9 @@ mod imp {
             fill_rect_solid(pad, y, w - pad * 2, s(1).max(1), rgb(32, 37, 48));
             y += s(7);
 
-            // Strong setup reminders (visible even when locked; clickable when interactive).
+            // Compact single-line reminder when client settings need attention.
             if show_hotkey_warn {
-                let bh = s(34);
+                let bh = s(21);
                 stamp_round_box(
                     pixels,
                     w,
@@ -710,21 +712,19 @@ mod imp {
                     y,
                     w - pad * 2,
                     bh,
-                    6.0 * scale,
+                    5.0 * scale,
                     (58, 18, 22, 235),
-                    (239, 68, 68, 200),
+                    (239, 68, 68, 190),
                 );
-                let title = format!("! {}", t("overlay.warn_hotkeys_title"));
-                let body = t_fmt("overlay.warn_hotkeys_body", &[&st.config.hotkeys.toggle_settings]);
-                draw_text(&title, pad + s(8), y + s(2), w - pad * 2 - s(16), s(15), st.font_ui_bold, rgb(252, 165, 165));
-                draw_text(&body, pad + s(8), y + s(16), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(241, 245, 249));
+                let line = format!("! {}", t("overlay.warn_hotkeys_body"));
+                draw_text(&line, pad + s(8), y + s(3), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(252, 165, 165));
                 if interactive {
                     st.buttons.push(ButtonHit {
                         rect: (pad, y, w - pad, y + bh),
                         action: BtnAction::Settings,
                     });
                 }
-                y += s(40);
+                y += s(26);
             }
 
             if show_relay_warn {
@@ -1038,6 +1038,7 @@ mod imp {
         stamp_round_box(pixels, w, h, 0, 0, w, h, r, fill, border);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stamp_round_box(
         pixels: &mut [u8],
         buf_w: i32,
@@ -1085,6 +1086,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn blit_icon(
         dst: &mut [u8],
         dw: i32,
@@ -1178,25 +1180,25 @@ mod imp {
         match msg {
             WM_TIMER if wparam == TIMER_TICK => {
                 // Check if the `--settings` child exited with EXIT_QUIT_ALL (42).
-                if let Some(child) = st.settings_child.as_mut() {
-                    if let Ok(Some(status)) = child.try_wait() {
-                        st.settings_child = None;
-                        st.settings_link = None;
-                        // Ensure global hotkeys are never left muted if the
-                        // settings window was closed mid-capture.
-                        st.hotkeys.set_muted(false);
-                        if status.code() == Some(EXIT_QUIT_ALL) {
-                            unsafe {
-                                remove_tray_icon(hwnd);
-                                DestroyWindow(hwnd);
-                                PostQuitMessage(0);
-                            }
-                            return 0;
+                if let Some(child) = st.settings_child.as_mut()
+                    && let Ok(Some(status)) = child.try_wait()
+                {
+                    st.settings_child = None;
+                    st.settings_link = None;
+                    // Ensure global hotkeys are never left muted if the
+                    // settings window was closed mid-capture.
+                    st.hotkeys.set_muted(false);
+                    if status.code() == Some(EXIT_QUIT_ALL) {
+                        unsafe {
+                            remove_tray_icon(hwnd);
+                            DestroyWindow(hwnd);
+                            PostQuitMessage(0);
                         }
+                        return 0;
                     }
                 }
                 // Reload SQLite settings automatically whenever --settings saves changes.
-                let cur_mtime = db_mtime();
+                let cur_mtime = crate::store::db::db_mtime();
                 if cur_mtime != st.last_db_mtime {
                     st.last_db_mtime = cur_mtime;
                     reload_settings(st);
@@ -1447,6 +1449,7 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         config: ClientConfig,
         hud_state: SharedHudState,
@@ -1533,6 +1536,11 @@ mod imp {
             add_tray_icon(hwnd, hicon);
             let tc_msg = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
 
+            let initial_pending_uri_ms = {
+                let g = store.lock().unwrap();
+                crate::uri_link::load_pending_connect(&g).map(|p| p.created_at_ms)
+            };
+
             let state = Box::new(DaemonState {
                 hud_state,
                 profile,
@@ -1555,7 +1563,8 @@ mod imp {
                 last_visible: false,
                 prev_foreground: std::ptr::null_mut(),
                 last_render_hash: None,
-                last_db_mtime: db_mtime(),
+                last_db_mtime: crate::store::db::db_mtime(),
+                last_pending_uri_ms: initial_pending_uri_ms,
                 last_render: Instant::now(),
                 buttons: Vec::new(),
                 dragging: false,

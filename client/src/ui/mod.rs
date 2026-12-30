@@ -57,6 +57,7 @@ pub struct OrbHudApp {
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
     relay_token_tx: watch::Sender<String>,
+    relay_addr_tx: watch::Sender<String>,
     #[cfg_attr(windows, allow(dead_code))]
     root_hwnd: Option<isize>,
     #[cfg_attr(windows, allow(dead_code))]
@@ -88,6 +89,7 @@ impl OrbHudApp {
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
         relay_token_tx: watch::Sender<String>,
+        relay_addr_tx: watch::Sender<String>,
         store: Arc<Mutex<Store>>,
         hotkeys: HotkeyHandle,
         tray_commands: Arc<TrayCommands>,
@@ -109,7 +111,7 @@ impl OrbHudApp {
             healed = true;
         }
         if overlay.interact_h < overlay.h.max(240) || overlay.interact_h > 800 {
-            overlay.interact_h = overlay.h.max(300).min(720);
+            overlay.interact_h = overlay.h.clamp(300, 720);
             healed = true;
         }
         if healed {
@@ -135,6 +137,7 @@ impl OrbHudApp {
             passphrase_tx,
             egui_ctx_tx,
             relay_token_tx,
+            relay_addr_tx,
             root_hwnd: None,
             client_hwnd: None,
             overlay_hwnd: None,
@@ -179,6 +182,18 @@ impl OrbHudApp {
             })),
         };
         let _ = self.relay_tx.try_send(pkt);
+    }
+
+    /// Adopt a new effective relay address and notify the relay loop so it
+    /// reconnects to it. On Windows the settings window has no relay loop of
+    /// its own (the daemon reloads the store and updates its own watch channel),
+    /// so the send is a harmless no-op there.
+    pub fn apply_relay_addr(&mut self, addr: String) {
+        let changed = self.config.server_grpc_addr != addr;
+        self.config.server_grpc_addr = addr;
+        if changed {
+            let _ = self.relay_addr_tx.send(self.config.server_grpc_addr.clone());
+        }
     }
 
     pub fn send_profile_decision(&mut self, approved: bool) {
@@ -261,6 +276,31 @@ impl OrbHudApp {
         self.pending_client_focus = true;
     }
 
+    /// Bring the Control Center to the foreground. On Windows the `--settings`
+    /// process owns it as the root eframe window; elsewhere it is the secondary
+    /// Control Center viewport, which must also be shown and focused.
+    pub fn bring_client_to_foreground(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            let hwnd = self
+                .root_hwnd
+                .filter(|&h| win32_overlay::is_window_valid(h))
+                .or_else(|| {
+                    win32_overlay::find_window_by_title(crate::i18n::t("window.title_settings"))
+                });
+            if let Some(hwnd) = hwnd {
+                win32_overlay::show_and_focus_window(hwnd);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.show_client_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+    }
+
     #[cfg_attr(windows, allow(dead_code))]
     fn drain_tray_commands(&mut self, ctx: &egui::Context) {
         if self.tray_commands.exit.swap(false, Ordering::Relaxed) {
@@ -317,6 +357,15 @@ impl eframe::App for OrbHudApp {
             ));
         }
 
+        // If the auto-updater staged a new binary, quit cleanly regardless of
+        // which Control Center tab is currently open so the helper can swap it.
+        if matches!(
+            *self.ui.update_status.lock().unwrap(),
+            crate::updater::UpdateStatus::ReadyToRestart
+        ) {
+            self.request_quit(ctx);
+        }
+
         // On Windows, the egui app runs only as the on-demand `--settings`
         // Control Center process (the native Win32 daemon owns the tray + HUD).
         // Exit code 42 signals the parent daemon to shut down completely.
@@ -325,6 +374,9 @@ impl eframe::App for OrbHudApp {
             if self.quitting {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 std::process::exit(42);
+            }
+            if self.root_hwnd.is_none_or(|h| !win32_overlay::is_window_valid(h)) {
+                self.root_hwnd = win32_overlay::extract_hwnd(_frame);
             }
             if let Some(link) = &mut self.overlay_link {
                 link.receive(&self.hud_state, &self.profile);

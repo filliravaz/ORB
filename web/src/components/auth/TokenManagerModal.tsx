@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  ExternalLink,
   KeyRound,
   Plus,
   RefreshCw,
@@ -11,10 +12,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { buildOrbConnectUri } from '../../api/config';
 import { createToken, listTokens, revokeToken } from '../../api/tokens';
 import type { CreatedRelayTokenDto, RelayTokenDto } from '../../types/telemetry';
 import { SetupGuideContent } from '../setup/SetupGuideContent';
 import { GrpcEndpointDisplay } from './GrpcEndpointDisplay';
+import { usePublicRelayAddress } from './usePublicRelayAddress';
 
 interface TokenManagerModalProps {
   open: boolean;
@@ -58,6 +61,8 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
+  const { address: relayAddress, ready: relayAddressReady } =
+    usePublicRelayAddress();
 
   const refreshTokens = useCallback(async () => {
     setLoading(true);
@@ -333,6 +338,27 @@ function TokenManagerContent({ onClose }: { onClose: () => void }) {
                     </>
                   )}
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {relayAddressReady ? (
+                  <a
+                    href={buildOrbConnectUri(relayAddress, newlyCreated.rawToken)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 active:bg-sky-600 px-3.5 py-2 text-xs font-semibold text-[#0c0d10] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" strokeWidth={2} />
+                    One-click setup in ORB Client
+                  </a>
+                ) : (
+                  <span
+                    aria-disabled="true"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/40 px-3.5 py-2 text-xs font-semibold text-[#0c0d10]/70 cursor-wait"
+                  >
+                    Resolving relay URL…
+                  </span>
+                )}
+                <span className="text-[11px] text-[#94a3b8]">
+                  Uses <code className="mono-telemetry text-sky-300">orb://</code> (run client once first)
+                </span>
               </div>
               <p className="text-[11px] text-[#94a3b8]">
                 Revoking this token immediately disconnects any active gRPC

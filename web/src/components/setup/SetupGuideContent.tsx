@@ -151,11 +151,14 @@ export function SetupGuideContent({
               </h4>
             </div>
             <p className="text-xs text-[#94a3b8] leading-relaxed">
-              In <strong className="text-[#f1f5f9] font-medium">Relay account</strong>, paste your{' '}
-              <code className="mono-telemetry text-[#f1f5f9]">orb_live_…</code> key into{' '}
-              <strong className="text-[#f1f5f9] font-medium">Relay token</strong> and paste the URL
-              above into <strong className="text-[#f1f5f9] font-medium">Relay address</strong>, then
-              click <strong className="text-[#f1f5f9] font-medium">Save</strong>. Wait for{' '}
+              Create a relay token and click{' '}
+              <strong className="text-[#f1f5f9] font-medium">
+                One-click setup in ORB Client
+              </strong>{' '}
+              (<code className="mono-telemetry text-sky-300">orb://</code>) to
+              auto-configure your relay address and token. Or manually paste
+              them in <strong className="text-[#f1f5f9] font-medium">Connection → Relay account</strong>{' '}
+              and click <strong className="text-[#f1f5f9] font-medium">Save</strong> until{' '}
               <span className="mono-telemetry text-emerald-300">ORB Relay: ONLINE</span>.
             </p>
           </div>

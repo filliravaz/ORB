@@ -65,18 +65,37 @@ pub fn is_window_valid(_hwnd: isize) -> bool {
 }
 
 /// Restore and bring a normal window (the Client Control Center) to the front.
+/// Attaches to the current foreground thread so `SetForegroundWindow` is
+/// permitted even when a fullscreen/borderless game owns focus.
 #[cfg(windows)]
 pub fn show_and_focus_window(hwnd: isize) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
     };
 
     let hwnd_ptr = hwnd as windows_sys::Win32::Foundation::HWND;
     unsafe {
-        ShowWindow(hwnd_ptr, SW_SHOW);
-        ShowWindow(hwnd_ptr, SW_RESTORE);
+        if IsIconic(hwnd_ptr) != 0 {
+            ShowWindow(hwnd_ptr, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd_ptr, SW_SHOW);
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
         BringWindowToTop(hwnd_ptr);
         SetForegroundWindow(hwnd_ptr);
+        if attached {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
     }
 }
 

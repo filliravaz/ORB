@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isVersionMismatch, resolvePublicGrpcAddress } from './config.ts';
+import {
+  buildOrbConnectUri,
+  isVersionMismatch,
+  resolvePublicGrpcAddress,
+} from './config.ts';
 
 const LOC = {
   protocol: 'https:',
@@ -98,4 +102,11 @@ test('isVersionMismatch ignores dev/empty and strips leading v', () => {
   assert.equal(isVersionMismatch('v0.1-alpha.7', ''), false);
   assert.equal(isVersionMismatch('v0.1-alpha.7', '0.1-alpha.7'), false);
   assert.equal(isVersionMismatch('v0.1-alpha.7', 'v0.1-alpha.8'), true);
+});
+
+test('buildOrbConnectUri encodes server and token into an orb://connect URI', () => {
+  assert.equal(
+    buildOrbConnectUri('https://orb.example.com/grpc', 'orb_live_abc123'),
+    'orb://connect?server=https%3A%2F%2Forb.example.com%2Fgrpc&token=orb_live_abc123',
+  );
 });

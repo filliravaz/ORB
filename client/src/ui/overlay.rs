@@ -145,36 +145,33 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 
                 hud_divider(ui);
 
-                // Strong reminder when default F-key bindings overlap Star Citizen.
+                // Compact reminder when client settings need attention.
                 if crate::hotkeys::has_sc_f_key_overlap(&app.config.hotkeys) {
                     egui::Frame::new()
                         .fill(DANGER_SOFT)
                         .stroke(egui::Stroke::new(1.0_f32, DANGER.gamma_multiply(0.75)))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(
-                                egui::RichText::new(format!("! {}", t("overlay.warn_hotkeys_title")))
-                                    .size(11.0)
-                                    .strong()
-                                    .color(DANGER),
-                            );
-                            ui.label(
-                                egui::RichText::new(t_fmt(
-                                    "overlay.warn_hotkeys_body",
-                                    &[&app.config.hotkeys.toggle_settings],
-                                ))
-                                .size(10.5)
-                                .color(TXT),
-                            );
-                            if interactive {
-                                ui.add_space(3.0);
-                                if hud_btn(ui, t("overlay.btn_open_settings"), DANGER) {
-                                    app.ui.section = super::client::NavSection::Hotkeys;
-                                    app.show_client_window();
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("! {}", t("overlay.warn_hotkeys_body")))
+                                            .size(10.5)
+                                            .color(DANGER),
+                                    )
+                                    .truncate(),
+                                );
+                                if interactive {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if hud_btn(ui, t("client.tab_settings"), DANGER) {
+                                            app.ui.section = super::client::NavSection::Hotkeys;
+                                            app.show_client_window();
+                                        }
+                                    });
                                 }
-                            }
+                            });
                         });
                     ui.add_space(4.0);
                 }
