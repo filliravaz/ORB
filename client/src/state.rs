@@ -142,6 +142,8 @@ pub struct HudState {
     /// Fields and categories the pilot switched off. No server profile can switch them back on.
     pub local_disabled_fields: Vec<String>,
     pub local_disabled_categories: Vec<String>,
+    /// Global hotkeys that failed OS registration (e.g. Win32 error 1409 — already in use).
+    pub failed_hotkeys: Vec<crate::hotkeys::HotkeyRegFailure>,
 }
 
 impl Default for HudState {
@@ -164,6 +166,7 @@ impl Default for HudState {
             server_profile: TelemetryProfile::client_default(),
             local_disabled_fields: Vec::new(),
             local_disabled_categories: Vec::new(),
+            failed_hotkeys: Vec::new(),
         }
     }
 }

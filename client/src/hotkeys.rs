@@ -1,14 +1,40 @@
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::config::HotkeyConfig;
+use crate::state::SharedHudState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Win32 `ERROR_HOTKEY_ALREADY_REGISTERED` (1409).
+pub const WIN32_ERR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HotkeyAction {
     ToggleInteract = 1,
     CallForHelp = 2,
     AckAlert = 3,
     ToggleHud = 4,
     ToggleSettings = 5,
+}
+
+/// A global hotkey that the OS refused to register (e.g. claimed by another app).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyRegFailure {
+    pub action: HotkeyAction,
+    pub key: String,
+    pub code: u32,
+}
+
+impl HotkeyRegFailure {
+    pub fn describe(&self) -> String {
+        if self.code == WIN32_ERR_HOTKEY_ALREADY_REGISTERED {
+            crate::i18n::t_fmt("hotkey.reg_in_use", &[self.action.label(), &self.key])
+        } else {
+            crate::i18n::t_fmt(
+                "hotkey.reg_failed",
+                &[self.action.label(), &self.key, &self.code.to_string()],
+            )
+        }
+    }
 }
 
 impl HotkeyAction {
@@ -203,10 +229,12 @@ impl HotkeyHandle {
 }
 
 /// Spawn the Win32 hotkey thread. Returns a handle the UI uses to push new
-/// bindings; the thread re-registers all hotkeys on every update.
+/// bindings; the thread re-registers all hotkeys on every update and records
+/// any OS registration failures into `hud_state.failed_hotkeys`.
 pub fn spawn_hotkey_listener(
     cfg: HotkeyConfig,
     tx: mpsc::UnboundedSender<HotkeyAction>,
+    hud_state: SharedHudState,
 ) -> HotkeyHandle {
     let (cfg_tx, cfg_rx) = mpsc::unbounded_channel::<HotkeyMsg>();
 
@@ -214,12 +242,12 @@ pub fn spawn_hotkey_listener(
     {
         std::thread::Builder::new()
             .name("orb-hotkeys".to_string())
-            .spawn(move || run_win32_hotkeys(cfg, tx, cfg_rx))
+            .spawn(move || run_win32_hotkeys(cfg, tx, cfg_rx, hud_state))
             .expect("failed to spawn hotkey thread");
     }
     #[cfg(not(windows))]
     {
-        let _ = (cfg, tx, cfg_rx);
+        let _ = (cfg, tx, cfg_rx, hud_state);
     }
 
     HotkeyHandle { tx: cfg_tx }
@@ -230,6 +258,7 @@ fn run_win32_hotkeys(
     cfg: HotkeyConfig,
     tx: mpsc::UnboundedSender<HotkeyAction>,
     mut cfg_rx: mpsc::UnboundedReceiver<HotkeyMsg>,
+    hud_state: SharedHudState,
 ) {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -245,6 +274,7 @@ fn run_win32_hotkeys(
 
     let register = |current: &HotkeyConfig,
                     registered: &mut Vec<(HotkeyAction, u32, u32)>| {
+        let mut failed: Vec<HotkeyRegFailure> = Vec::new();
         for (action, key_str) in bindings_of(current) {
             if let Some((mods, vk)) = to_win32(key_str) {
                 // SAFETY: RegisterHotKey with NULL HWND registers thread-level hotkeys.
@@ -254,6 +284,11 @@ fn run_win32_hotkeys(
                     tracing::warn!(
                         "Failed to register global hotkey '{key_str}' (vk=0x{vk:02X}, mods=0x{mods:X}) for {action:?} (Win32 error {err})"
                     );
+                    failed.push(HotkeyRegFailure {
+                        action,
+                        key: key_str.to_string(),
+                        code: err,
+                    });
                 } else {
                     tracing::info!("Registered global hotkey '{key_str}' for {action:?}");
                     registered.push((action, mods | MOD_NOREPEAT, vk));
@@ -262,6 +297,7 @@ fn run_win32_hotkeys(
                 tracing::warn!("Invalid hotkey syntax '{key_str}'");
             }
         }
+        hud_state.lock().unwrap().failed_hotkeys = failed;
     };
 
     let unregister_all = |registered: &mut Vec<(HotkeyAction, u32, u32)>| {
@@ -525,5 +561,22 @@ mod tests {
             toggle_settings: "CTRL+SHIFT+F12".into(),
         };
         assert!(!has_sc_f_key_overlap(&safe));
+    }
+
+    #[test]
+    fn reg_failure_describes_in_use_vs_generic_error() {
+        let in_use = HotkeyRegFailure {
+            action: HotkeyAction::ToggleInteract,
+            key: "F9".into(),
+            code: WIN32_ERR_HOTKEY_ALREADY_REGISTERED,
+        };
+        assert!(in_use.describe().contains("F9"));
+
+        let other = HotkeyRegFailure {
+            action: HotkeyAction::ToggleInteract,
+            key: "F9".into(),
+            code: 5,
+        };
+        assert!(other.describe().contains("5"));
     }
 }

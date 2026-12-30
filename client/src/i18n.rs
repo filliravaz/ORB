@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 195] = [
+static EN: [(&str, &str); 200] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -52,6 +52,11 @@ static EN: [(&str, &str); 195] = [
     ("hotkey.settings", "Settings"),
     ("hotkey.invalid_binding", "'{0}' is not a valid binding for {1}"),
     ("hotkey.conflict", "'{0}' is already used by {1} — pick a different key for {2}"),
+    ("hotkey.reg_title", "Some global hotkeys could not be registered"),
+    ("hotkey.reg_hint", "Another application (e.g. OBS, NVIDIA/AMD overlay, Discord) may already own these keys. Rebind them in Hotkeys."),
+    ("hotkey.reg_in_use", "{0} ({1}) — already in use by another app"),
+    ("hotkey.reg_failed", "{0} ({1}) — registration failed (error {2})"),
+    ("hotkey.pill_in_use", "in use"),
     // window.*
     ("window.title_hud", "ORB HUD"),
     ("window.title_settings", "ORB — Control Center"),
@@ -240,7 +245,7 @@ static EN: [(&str, &str); 195] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 195] = [
+static IT: [(&str, &str); 200] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -261,6 +266,11 @@ static IT: [(&str, &str); 195] = [
     ("hotkey.settings", "Impostazioni"),
     ("hotkey.invalid_binding", "'{0}' non è un binding valido per {1}"),
     ("hotkey.conflict", "'{0}' è già usato da {1} — scegli un tasto diverso per {2}"),
+    ("hotkey.reg_title", "Alcuni tasti rapidi globali non sono stati registrati"),
+    ("hotkey.reg_hint", "Un'altra applicazione (es. OBS, overlay NVIDIA/AMD, Discord) potrebbe già usare questi tasti. Cambiali in Tasti rapidi."),
+    ("hotkey.reg_in_use", "{0} ({1}) — già in uso da un'altra app"),
+    ("hotkey.reg_failed", "{0} ({1}) — registrazione fallita (errore {2})"),
+    ("hotkey.pill_in_use", "in uso"),
     // window.*
     ("window.title_hud", "ORB HUD"),
     ("window.title_settings", "ORB — Centro di Controllo"),
