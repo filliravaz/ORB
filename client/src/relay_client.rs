@@ -944,6 +944,7 @@ mod tests {
         let (passphrase_tx, _pass_rx) = mpsc::unbounded_channel::<String>();
         let (ctx_tx, _ctx_rx) = watch::channel(None::<egui::Context>);
         let (token_tx, _token_rx) = watch::channel(String::new());
+        let (addr_tx, _addr_rx) = watch::channel(String::new());
         let (action_tx, _action_rx) = mpsc::unbounded_channel::<HotkeyAction>();
         let app = OrbHudApp::new(
             ClientConfig::default(),
@@ -953,6 +954,7 @@ mod tests {
             passphrase_tx,
             ctx_tx,
             token_tx,
+            addr_tx,
             store,
             hotkeys::spawn_hotkey_listener(HotkeyConfig::default(), action_tx),
             Arc::new(crate::tray::TrayCommands::default()),

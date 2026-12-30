@@ -422,18 +422,7 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     crate::uri_link::approve_pending_connect(&guard)
                 };
                 match res {
-                    Ok(Some(link)) => {
-                        app.config.server_grpc_addr = link.server.clone();
-                        app.ui.server_grpc_addr = link.server.clone();
-                        app.ui.connection_snapshot.server_grpc_addr = link.server;
-                        app.ui.last_db_mtime = crate::store::db::db_mtime();
-                        app.config.auth_token = link.token.clone();
-                        app.ui.token.clear();
-                        let _ = app.relay_token_tx.send(link.token);
-                        app.ui.pending_uri = None;
-                        app.ui.connection_notice =
-                            Some((t("client.uri_confirm_applied").into(), true));
-                    }
+                    Ok(Some(link)) => apply_approved_connect(app, link),
                     Ok(None) => {
                         app.ui.pending_uri = None;
                     }
@@ -1427,6 +1416,18 @@ fn mode_segment(ui: &mut egui::Ui, app: &mut OrbHudApp, label: &str, compact: bo
 // Actions / persistence
 // ---------------------------------------------------------------------------
 
+fn apply_approved_connect(app: &mut OrbHudApp, link: crate::uri_link::ConnectLink) {
+    app.apply_relay_addr(link.server.clone());
+    app.ui.server_grpc_addr = link.server.clone();
+    app.ui.connection_snapshot.server_grpc_addr = link.server;
+    app.ui.last_db_mtime = crate::store::db::db_mtime();
+    app.config.auth_token = link.token.clone();
+    app.ui.token.clear();
+    let _ = app.relay_token_tx.send(link.token);
+    app.ui.pending_uri = None;
+    app.ui.connection_notice = Some((t("client.uri_confirm_applied").into(), true));
+}
+
 fn save_connection(app: &mut OrbHudApp) {
     let token = app.ui.token.trim().to_string();
     if token.is_empty() {
@@ -1442,7 +1443,7 @@ fn save_connection(app: &mut OrbHudApp) {
         general.server_grpc_addr
     };
     app.config.auth_token = token.clone();
-    app.config.server_grpc_addr = server_addr;
+    app.apply_relay_addr(server_addr);
     app.ui.token.clear();
     let _ = app.relay_token_tx.send(token);
     app.ui.connection_notice = Some((t("client.notice_saved").into(), true));
@@ -1458,7 +1459,7 @@ fn save_endpoints(app: &mut OrbHudApp) {
         general
     };
     app.config.sc_grpc_addr = general.sc_grpc_addr;
-    app.config.server_grpc_addr = general.server_grpc_addr;
+    app.apply_relay_addr(general.server_grpc_addr);
     app.config.mock_sc = general.mock_sc;
     app.ui.connection_notice = Some((t("client.notice_endpoints_saved").into(), true));
 }
@@ -1770,6 +1771,8 @@ fn persist_overlay(app: &mut OrbHudApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex, RwLock};
+    use tokio::sync::{mpsc, watch};
 
     fn temp_store(name: &str) -> (crate::store::db::Store, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!(
@@ -1788,6 +1791,105 @@ mod tests {
             &OverlayGroup::defaults(),
             &TelemetryGroup::defaults(),
         )
+    }
+
+    fn test_app_with_watches() -> (
+        OrbHudApp,
+        watch::Receiver<String>,
+        watch::Receiver<String>,
+        std::path::PathBuf,
+    ) {
+        let (store, path) = temp_store("watches");
+        let config = crate::config::ClientConfig::default();
+        let (relay_tx, _relay_rx) = mpsc::channel(8);
+        let (passphrase_tx, _pass_rx) = mpsc::unbounded_channel();
+        let (ctx_tx, _ctx_rx) = watch::channel(None::<egui::Context>);
+        let (token_tx, token_rx) = watch::channel(config.auth_token.clone());
+        let (addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
+        let (action_tx, _action_rx) = mpsc::unbounded_channel();
+        let app = OrbHudApp::new(
+            config,
+            Arc::new(Mutex::new(crate::state::HudState::default())),
+            Arc::new(RwLock::new(
+                crate::proto::orb::relay::v1::TelemetryProfile::client_default(),
+            )),
+            relay_tx,
+            passphrase_tx,
+            ctx_tx,
+            token_tx,
+            addr_tx,
+            Arc::new(Mutex::new(store)),
+            crate::hotkeys::spawn_hotkey_listener(
+                crate::config::HotkeyConfig::default(),
+                action_tx,
+            ),
+            Arc::new(crate::tray::TrayCommands::default()),
+            false,
+        );
+        (app, token_rx, addr_rx, path)
+    }
+
+    #[test]
+    fn save_connection_sends_new_relay_address() {
+        let (mut app, token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.token = "orb_live_token".into();
+        app.ui.server_grpc_addr = "https://new.example.org/grpc".into();
+
+        save_connection(&mut app);
+
+        assert_eq!(app.config.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(*addr_rx.borrow(), "https://new.example.org/grpc");
+        assert_eq!(*token_rx.borrow(), "orb_live_token");
+        let saved = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        assert_eq!(saved.server_grpc_addr, "https://new.example.org/grpc");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_endpoints_sends_new_relay_address() {
+        let (mut app, _token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+        app.ui.server_grpc_addr = "https://endpoints.example.org/grpc".into();
+        app.ui.sc_grpc_addr = "127.0.0.1:3942".into();
+
+        save_endpoints(&mut app);
+
+        assert_eq!(app.config.server_grpc_addr, "https://endpoints.example.org/grpc");
+        assert_eq!(*addr_rx.borrow(), "https://endpoints.example.org/grpc");
+        assert_eq!(app.config.sc_grpc_addr, "127.0.0.1:3942");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn approved_connect_link_sends_new_server_address_and_token() {
+        let (mut app, token_rx, addr_rx, path) = test_app_with_watches();
+        let general = settings::get_general(&app.store.lock().unwrap()).unwrap();
+        app.ui = ui_from_general(&general);
+
+        apply_approved_connect(
+            &mut app,
+            crate::uri_link::ConnectLink {
+                server: "https://approved.example.org/grpc".into(),
+                token: "orb_live_approved".into(),
+            },
+        );
+
+        assert_eq!(app.config.server_grpc_addr, "https://approved.example.org/grpc");
+        assert_eq!(app.ui.server_grpc_addr, "https://approved.example.org/grpc");
+        assert_eq!(
+            app.ui.connection_snapshot.server_grpc_addr,
+            "https://approved.example.org/grpc"
+        );
+        assert_eq!(app.config.auth_token, "orb_live_approved");
+        assert_eq!(*addr_rx.borrow(), "https://approved.example.org/grpc");
+        assert_eq!(*token_rx.borrow(), "orb_live_approved");
+        drop(app);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

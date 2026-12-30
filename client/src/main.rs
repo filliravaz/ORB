@@ -207,13 +207,13 @@ fn main() -> eframe::Result<()> {
     // relay stream, and global hotkeys.
     #[cfg(windows)]
     let hotkey_handle = {
-        let _ = (passphrase_rx, relay_token_rx, relay_addr_rx, sc_target_rx, relay_addr_tx, sc_target_tx, hotkey_tx, hotkey_rx);
+        let _ = (passphrase_rx, relay_token_rx, relay_addr_rx, sc_target_rx, sc_target_tx, hotkey_tx, hotkey_rx);
         hotkeys::HotkeyHandle::noop()
     };
 
     #[cfg(not(windows))]
     let hotkey_handle = {
-        let _keep_tx = (relay_addr_tx, sc_target_tx);
+        let _keep_tx = sc_target_tx;
         // 1. Local Star Citizen gRPC reader + throttler
         let throttler = TelemetryThrottler::new(
             Arc::clone(&profile),
@@ -302,6 +302,7 @@ fn main() -> eframe::Result<()> {
                 passphrase_tx,
                 egui_ctx_tx,
                 relay_token_tx,
+                relay_addr_tx,
                 store,
                 hotkey_handle,
                 tray_commands,

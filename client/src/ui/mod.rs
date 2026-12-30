@@ -57,6 +57,7 @@ pub struct OrbHudApp {
     passphrase_tx: mpsc::UnboundedSender<String>,
     egui_ctx_tx: watch::Sender<Option<egui::Context>>,
     relay_token_tx: watch::Sender<String>,
+    relay_addr_tx: watch::Sender<String>,
     #[cfg_attr(windows, allow(dead_code))]
     root_hwnd: Option<isize>,
     #[cfg_attr(windows, allow(dead_code))]
@@ -88,6 +89,7 @@ impl OrbHudApp {
         passphrase_tx: mpsc::UnboundedSender<String>,
         egui_ctx_tx: watch::Sender<Option<egui::Context>>,
         relay_token_tx: watch::Sender<String>,
+        relay_addr_tx: watch::Sender<String>,
         store: Arc<Mutex<Store>>,
         hotkeys: HotkeyHandle,
         tray_commands: Arc<TrayCommands>,
@@ -135,6 +137,7 @@ impl OrbHudApp {
             passphrase_tx,
             egui_ctx_tx,
             relay_token_tx,
+            relay_addr_tx,
             root_hwnd: None,
             client_hwnd: None,
             overlay_hwnd: None,
@@ -179,6 +182,18 @@ impl OrbHudApp {
             })),
         };
         let _ = self.relay_tx.try_send(pkt);
+    }
+
+    /// Adopt a new effective relay address and notify the relay loop so it
+    /// reconnects to it. On Windows the settings window has no relay loop of
+    /// its own (the daemon reloads the store and updates its own watch channel),
+    /// so the send is a harmless no-op there.
+    pub fn apply_relay_addr(&mut self, addr: String) {
+        let changed = self.config.server_grpc_addr != addr;
+        self.config.server_grpc_addr = addr;
+        if changed {
+            let _ = self.relay_addr_tx.send(self.config.server_grpc_addr.clone());
+        }
     }
 
     pub fn send_profile_decision(&mut self, approved: bool) {
