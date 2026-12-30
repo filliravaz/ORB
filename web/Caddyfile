@@ -1,0 +1,83 @@
+{
+    auto_https off
+    admin off
+    servers {
+        protocols h1 h2c
+    }
+}
+
+:80 {
+    root * /srv
+
+    @hashedMapAssets path_regexp ^/map-assets/(modules|terrain)/.*\.(glb|webp|bin)$
+    @glb path *.glb
+    @bin path *.bin
+    @webp path *.webp
+
+    # Runtime config generated from environment without a shell entrypoint
+    handle /config.json {
+        header Content-Type "application/json; charset=utf-8"
+        header Cache-Control "no-cache, no-store, must-revalidate"
+        respond `{"mapAssetsUrl":"{$MAP_ASSETS_URL:/map-assets}"}` 200
+    }
+
+    handle /third-party-licenses.txt {
+        header Content-Type "text/plain; charset=utf-8"
+        file_server
+    }
+
+    # Map assets: catalog.json must always revalidate
+    handle /map-assets/catalog.json {
+        header Cache-Control "no-cache, must-revalidate"
+        file_server
+    }
+
+    # Content-hashed map assets are immutable
+    handle @hashedMapAssets {
+        header Cache-Control "public, max-age=31536000, immutable"
+        header @glb Content-Type "model/gltf-binary"
+        header @bin Content-Type "application/octet-stream"
+        header @webp Content-Type "image/webp"
+        file_server
+    }
+
+    handle /map-assets/* {
+        header Cache-Control "no-cache, must-revalidate"
+        header @glb Content-Type "model/gltf-binary"
+        header @bin Content-Type "application/octet-stream"
+        header @webp Content-Type "image/webp"
+        file_server
+    }
+
+    # Backend HTTP API proxy
+    handle /api/* {
+        reverse_proxy http://orb-server:{$ORB_HTTP_PORT:8080}
+    }
+
+    # Backend WebSocket proxy (/ws/fleet, /ws/recordings/*/replay)
+    handle /ws/* {
+        reverse_proxy http://orb-server:{$ORB_HTTP_PORT:8080} {
+            flush_interval -1
+        }
+    }
+
+    # gRPC relay proxy (receives plaintext h2c from upstream TLS-terminating proxy).
+    # In Production, set Server__AllowPlaintextGrpcBehindProxy=true on orb-server.
+    handle_path /grpc/* {
+        reverse_proxy h2c://orb-server:{$ORB_GRPC_PORT:5001} {
+            flush_interval -1
+        }
+    }
+
+    handle /orb.relay.v1.RelayService/* {
+        reverse_proxy h2c://orb-server:{$ORB_GRPC_PORT:5001} {
+            flush_interval -1
+        }
+    }
+
+    # SPA fallback for all frontend routes
+    handle {
+        try_files {path} {path}/ /index.html
+        file_server
+    }
+}
