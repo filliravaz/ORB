@@ -38,6 +38,14 @@ const MAX_ALERTS = 50;
 const MAX_EVENTS = 150;
 const SQUAD_ROLES_STORAGE_KEY = 'orb.squadRoles';
 
+/** Silence duration before a connected pilot is flagged as DATALINK OFFLINE. */
+export const DATALINK_OFFLINE_AFTER_MS = 30_000;
+/** How long a DATALINK OFFLINE pilot (crash or clean disconnect) stays at the end of the list before disappearing. */
+export const DATALINK_OFFLINE_GRACE_MS = 60_000;
+/** Total silence duration after which a silent connected pilot disappears completely. */
+export const DATALINK_EXPIRE_AFTER_MS =
+  DATALINK_OFFLINE_AFTER_MS + DATALINK_OFFLINE_GRACE_MS;
+
 function loadSquadRoles(): Record<string, string> {
   try {
     const raw = window.localStorage.getItem(SQUAD_ROLES_STORAGE_KEY);
@@ -336,6 +344,16 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       if (!pilotId || !(pilotId in state.pilots)) return state;
       const existing = state.pilots[pilotId];
       const nowLocal = Date.now();
+      // If telemetry had already expired before the client closed, drop immediately instead of resurrecting.
+      if (nowLocal - existing.lastTelemetryAtMs > DATALINK_EXPIRE_AFTER_MS) {
+        const nextPilots = { ...state.pilots };
+        delete nextPilots[pilotId];
+        return {
+          pilots: nextPilots,
+          selectedPilotId:
+            state.selectedPilotId === pilotId ? null : state.selectedPilotId,
+        };
+      }
       return {
         pilots: {
           ...state.pilots,
