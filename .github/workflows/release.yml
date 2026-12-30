@@ -99,11 +99,50 @@ jobs:
         run: npm ci && npm test
 
   # ---------------------------------------------------------------------------
-  # 2. Build & push Docker images to GHCR (server & web)
+  # 2. Build Docker images concurrently with tests and client builds (push gated below)
   # ---------------------------------------------------------------------------
   docker:
-    name: GHCR image (${{ matrix.component }})
-    needs: [meta, test, client]
+    name: Build Docker image (${{ matrix.component }})
+    needs: meta
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: server
+            image: orb-server
+            context: .
+            dockerfile: server/Dockerfile
+          - component: web
+            image: orb-web
+            context: ./web
+            dockerfile: web/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (cache for publish)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          build-args: |
+            ORB_VERSION=${{ needs.meta.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  # ---------------------------------------------------------------------------
+  # 2b. Push cached Docker images to GHCR once tests and all builds pass
+  # ---------------------------------------------------------------------------
+  docker-publish:
+    name: Publish GHCR image (${{ matrix.component }})
+    needs: [meta, test, client, docker]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -147,7 +186,7 @@ jobs:
             type=raw,value=prerelease,enable=${{ needs.meta.outputs.is_prerelease == 'true' }}
             type=sha,prefix=sha-
 
-      - name: Build and push image
+      - name: Push image
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -158,7 +197,6 @@ jobs:
           tags: ${{ steps.docker_meta.outputs.tags }}
           labels: ${{ steps.docker_meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
   # ---------------------------------------------------------------------------
   # 3. Build Rust desktop client for Windows and Linux
@@ -263,7 +301,7 @@ jobs:
   # ---------------------------------------------------------------------------
   release:
     name: Publish GitHub Release
-    needs: [meta, docker, client]
+    needs: [meta, test, client, docker-publish]
     runs-on: ubuntu-latest
     steps:
       - name: Download client artifacts
