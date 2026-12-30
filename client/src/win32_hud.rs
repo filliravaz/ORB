@@ -333,6 +333,9 @@ mod imp {
                         });
                     }
                 }
+                UiCommand::MuteHotkeys(muted) => {
+                    st.hotkeys.set_muted(muted);
+                }
             }
         }
         link.publish(&st.hud_state);
@@ -1179,6 +1182,9 @@ mod imp {
                     if let Ok(Some(status)) = child.try_wait() {
                         st.settings_child = None;
                         st.settings_link = None;
+                        // Ensure global hotkeys are never left muted if the
+                        // settings window was closed mid-capture.
+                        st.hotkeys.set_muted(false);
                         if status.code() == Some(EXIT_QUIT_ALL) {
                             unsafe {
                                 remove_tray_icon(hwnd);

@@ -331,6 +331,7 @@ impl eframe::App for OrbHudApp {
             }
             client::show(ctx, self);
             if let Some(link) = &mut self.overlay_link {
+                link.set_hotkeys_muted(self.ui.capture.is_some());
                 link.send_changes(&self.hud_state);
             }
         }
