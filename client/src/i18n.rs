@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 194] = [
+static EN: [(&str, &str); 195] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -99,6 +99,7 @@ static EN: [(&str, &str); 194] = [
     ("client.uri_confirm_server", "Server: {0} → {1}"),
     ("client.uri_confirm_token", "Token: {0}"),
     ("client.uri_confirm_applied", "Relay connection updated from orb:// link."),
+    ("client.uri_confirm_stale", "The pending orb:// link changed or expired — review the current request."),
     ("client.card_overlay", "Display & behavior"),
     ("client.sub_session", "Session"),
     ("client.sub_bindings", "Bindings"),
@@ -239,7 +240,7 @@ static EN: [(&str, &str); 194] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 194] = [
+static IT: [(&str, &str); 195] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -307,6 +308,7 @@ static IT: [(&str, &str); 194] = [
     ("client.uri_confirm_server", "Server: {0} → {1}"),
     ("client.uri_confirm_token", "Token: {0}"),
     ("client.uri_confirm_applied", "Connessione relay aggiornata dal link orb://."),
+    ("client.uri_confirm_stale", "Il link orb:// in attesa è cambiato o è scaduto — controlla la richiesta corrente."),
     ("client.card_overlay", "Aspetto e comportamento"),
     ("client.sub_session", "Sessione"),
     ("client.sub_bindings", "Binding"),

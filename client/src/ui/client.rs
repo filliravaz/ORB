@@ -351,9 +351,7 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         .pending_uri_checked_at
         .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500));
     if should_poll_uri {
-        let guard = app.store.lock().unwrap();
-        app.ui.pending_uri = crate::uri_link::load_pending_connect(&guard);
-        app.ui.pending_uri_checked_at = Some(std::time::Instant::now());
+        refresh_pending_uri(app);
     }
 
     // Main content pane.
@@ -382,6 +380,14 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 // ---------------------------------------------------------------------------
 // Sections
 // ---------------------------------------------------------------------------
+
+/// Reload the pending `orb://` confirmation entry from the store and reset the
+/// periodic poll timer.
+fn refresh_pending_uri(app: &mut OrbHudApp) {
+    let guard = app.store.lock().unwrap();
+    app.ui.pending_uri = crate::uri_link::load_pending_connect(&guard);
+    app.ui.pending_uri_checked_at = Some(std::time::Instant::now());
+}
 
 fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     let Some(pending) = app.ui.pending_uri.clone() else {
@@ -419,12 +425,16 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             if action_btn(ui, t("consent.approve"), true) {
                 let res = {
                     let guard = app.store.lock().unwrap();
-                    crate::uri_link::approve_pending_connect(&guard)
+                    crate::uri_link::approve_pending_connect(&guard, pending.created_at_ms)
                 };
                 match res {
                     Ok(Some(link)) => apply_approved_connect(app, link),
                     Ok(None) => {
-                        app.ui.pending_uri = None;
+                        // The displayed entry was replaced or expired: reload the
+                        // current state instead of applying an unseen link.
+                        refresh_pending_uri(app);
+                        app.ui.connection_notice =
+                            Some((t("client.uri_confirm_stale").into(), false));
                     }
                     Err(err) => {
                         app.ui.connection_notice = Some((err, false));
@@ -432,10 +442,11 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 }
             }
             if action_btn(ui, t("client.cancel"), false) {
-                let guard = app.store.lock().unwrap();
-                crate::uri_link::clear_pending_connect(&guard);
-                drop(guard);
-                app.ui.pending_uri = None;
+                {
+                    let guard = app.store.lock().unwrap();
+                    crate::uri_link::cancel_pending_connect(&guard, pending.created_at_ms);
+                }
+                refresh_pending_uri(app);
             }
         });
     });

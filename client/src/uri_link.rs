@@ -15,6 +15,11 @@ const GROUP_PENDING_URI: &str = "pending_uri_connect";
 /// Pending `orb://` confirmation entries expire after 15 minutes.
 const PENDING_URI_TTL_MS: u64 = 15 * 60 * 1000;
 
+/// Whether a pending entry created at `created_at_ms` has outlived the TTL.
+fn is_pending_expired(created_at_ms: u64) -> bool {
+    now_ms().saturating_sub(created_at_ms) > PENDING_URI_TTL_MS
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectLink {
     pub server: String,
@@ -189,14 +194,14 @@ pub fn load_pending_connect(store: &Store) -> Option<PendingConnect> {
         return None;
     }
     let meta: PendingUriMeta = serde_json::from_str(&raw).ok()?;
-    if now_ms().saturating_sub(meta.created_at_ms) > PENDING_URI_TTL_MS {
-        clear_pending_connect(store);
+    if is_pending_expired(meta.created_at_ms) {
+        cancel_pending_connect(store, meta.created_at_ms);
         return None;
     }
     let token_bytes = store.secret_get(SECRET_PENDING_RELAY_TOKEN).ok()??;
     let token = String::from_utf8(token_bytes).ok()?;
     if token.is_empty() {
-        clear_pending_connect(store);
+        cancel_pending_connect(store, meta.created_at_ms);
         return None;
     }
     Some(PendingConnect {
@@ -220,7 +225,15 @@ pub fn apply_connect_uri(store: &Store, link: &ConnectLink) -> Result<(), String
 
 /// Promote the pending `orb://` entry to the active relay address + token and
 /// clear the pending entry.
-pub fn approve_pending_connect(store: &Store) -> Result<Option<ConnectLink>, String> {
+///
+/// `expected_created_at_ms` identifies the pending entry shown in the
+/// confirmation card. Returns `Ok(None)` without touching active settings when
+/// no entry is pending, when a newer entry has replaced the displayed one, or
+/// when the entry has expired (an expired matching entry is discarded).
+pub fn approve_pending_connect(
+    store: &Store,
+    expected_created_at_ms: u64,
+) -> Result<Option<ConnectLink>, String> {
     let Some(raw) = store
         .settings_get(GROUP_PENDING_URI)
         .map_err(|e| format!("Failed to read pending URI: {e}"))?
@@ -232,22 +245,53 @@ pub fn approve_pending_connect(store: &Store) -> Result<Option<ConnectLink>, Str
     }
     let meta: PendingUriMeta = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid pending URI metadata: {e}"))?;
+    if meta.created_at_ms != expected_created_at_ms {
+        return Ok(None);
+    }
+    if is_pending_expired(meta.created_at_ms) {
+        cancel_pending_connect(store, expected_created_at_ms);
+        return Ok(None);
+    }
     let Some(token_bytes) = store
         .secret_get(SECRET_PENDING_RELAY_TOKEN)
         .map_err(|e| format!("Failed to read pending token: {e}"))?
     else {
-        clear_pending_connect(store);
+        cancel_pending_connect(store, expected_created_at_ms);
         return Ok(None);
     };
     let token = String::from_utf8(token_bytes)
         .map_err(|_| "Pending token is not valid UTF-8".to_string())?;
+    if token.is_empty() {
+        cancel_pending_connect(store, expected_created_at_ms);
+        return Ok(None);
+    }
     let link = ConnectLink {
         server: meta.server,
         token,
     };
     apply_connect_uri(store, &link)?;
-    clear_pending_connect(store);
+    cancel_pending_connect(store, expected_created_at_ms);
     Ok(Some(link))
+}
+
+/// Discard the pending `orb://` confirmation entry only if it matches the
+/// displayed `created_at_ms`, leaving any newer unseen entry staged. Returns
+/// `true` when the matching entry was cleared.
+pub fn cancel_pending_connect(store: &Store, expected_created_at_ms: u64) -> bool {
+    let Ok(Some(raw)) = store.settings_get(GROUP_PENDING_URI) else {
+        return false;
+    };
+    if raw.is_empty() {
+        return false;
+    }
+    let Ok(meta) = serde_json::from_str::<PendingUriMeta>(&raw) else {
+        return false;
+    };
+    if meta.created_at_ms != expected_created_at_ms {
+        return false;
+    }
+    clear_pending_connect(store);
+    true
 }
 
 /// Discard any pending `orb://` confirmation entry without modifying active settings.
@@ -357,14 +401,29 @@ mod tests {
         assert_eq!(find_uri_arg(["orb-client".into(), "aààà".into()]), None);
     }
 
-    #[test]
-    fn pending_connect_stage_replace_approve_and_cancel() {
+    fn temp_store(name: &str) -> (Store, std::path::PathBuf) {
         let db_path = std::env::temp_dir().join(format!(
-            "orb-uri-link-test-{}.db",
+            "orb-uri-link-test-{name}-{}.db",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&db_path);
         let store = Store::open_at(&db_path).unwrap();
+        (store, db_path)
+    }
+
+    fn set_pending_created_at_ms(store: &Store, created_at_ms: u64) {
+        let raw = store.settings_get(GROUP_PENDING_URI).unwrap().unwrap();
+        let mut meta: PendingUriMeta = serde_json::from_str(&raw).unwrap();
+        meta.created_at_ms = created_at_ms;
+        store
+            .settings_set(GROUP_PENDING_URI, &serde_json::to_string(&meta).unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn pending_connect_stage_replace_approve_and_cancel() {
+        let (store, db_path) = temp_store("lifecycle");
+        let base = now_ms();
 
         // Staging must NOT touch active settings.
         let first = ConnectLink {
@@ -372,10 +431,12 @@ mod tests {
             token: "orb_live_first_token_1111".into(),
         };
         stage_pending_connect(&store, &first).unwrap();
+        set_pending_created_at_ms(&store, base.saturating_sub(5_000));
         assert!(store.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
         let p1 = load_pending_connect(&store).unwrap();
         assert_eq!(p1.server, first.server);
         assert_eq!(p1.token_masked, "orb_live_…1111");
+        assert_eq!(p1.created_at_ms, base.saturating_sub(5_000));
 
         // A newer pending link replaces the previous one.
         let second = ConnectLink {
@@ -383,12 +444,31 @@ mod tests {
             token: "orb_live_secret_xyz9".into(),
         };
         stage_pending_connect(&store, &second).unwrap();
+        set_pending_created_at_ms(&store, base.saturating_sub(1_000));
         let p2 = load_pending_connect(&store).unwrap();
         assert_eq!(p2.server, second.server);
         assert_eq!(p2.token_masked, "orb_live_…xyz9");
 
-        // Approve promotes pending -> active and clears pending.
-        let approved = approve_pending_connect(&store).unwrap().unwrap();
+        // Approving with the stale identity is rejected and leaves the newer entry intact.
+        assert!(
+            approve_pending_connect(&store, p1.created_at_ms)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
+        assert_eq!(
+            settings::get_general(&store).unwrap().server_grpc_addr,
+            "https://127.0.0.1:5001"
+        );
+        assert_eq!(
+            load_pending_connect(&store).unwrap().created_at_ms,
+            p2.created_at_ms
+        );
+
+        // Approve promotes the matching pending entry -> active and clears pending.
+        let approved = approve_pending_connect(&store, p2.created_at_ms)
+            .unwrap()
+            .unwrap();
         assert_eq!(approved, second);
         assert!(load_pending_connect(&store).is_none());
         let general = settings::get_general(&store).unwrap();
@@ -396,14 +476,114 @@ mod tests {
         let saved_token = store.secret_get(SECRET_RELAY_TOKEN).unwrap().unwrap();
         assert_eq!(String::from_utf8(saved_token).unwrap(), "orb_live_secret_xyz9");
 
-        // Cancel discards pending without overwriting active settings.
+        // Cancel discards matching pending without overwriting active settings.
         stage_pending_connect(&store, &first).unwrap();
-        clear_pending_connect(&store);
+        set_pending_created_at_ms(&store, base.saturating_sub(500));
+        let p3 = load_pending_connect(&store).unwrap();
+        assert!(cancel_pending_connect(&store, p3.created_at_ms));
         assert!(load_pending_connect(&store).is_none());
         assert_eq!(
             settings::get_general(&store).unwrap().server_grpc_addr,
             "https://orb.example.org/grpc"
         );
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn approve_rejects_expired_pending() {
+        let (store, db_path) = temp_store("expired");
+        let link = ConnectLink {
+            server: "https://expired.example.org/grpc".into(),
+            token: "orb_live_expired_token".into(),
+        };
+        stage_pending_connect(&store, &link).unwrap();
+        let expired_at = now_ms().saturating_sub(PENDING_URI_TTL_MS + 1_000);
+        set_pending_created_at_ms(&store, expired_at);
+
+        // The identity matches, but the TTL re-check rejects and clears the entry.
+        assert!(
+            approve_pending_connect(&store, expired_at)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .settings_get(GROUP_PENDING_URI)
+                .unwrap()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        assert!(store.secret_get(SECRET_PENDING_RELAY_TOKEN).unwrap().is_none());
+        assert!(store.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
+        assert_eq!(
+            settings::get_general(&store).unwrap().server_grpc_addr,
+            "https://127.0.0.1:5001"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn approve_rejects_mismatched_created_at_ms() {
+        let (store, db_path) = temp_store("mismatch");
+        let link = ConnectLink {
+            server: "https://current.example.org/grpc".into(),
+            token: "orb_live_current_token".into(),
+        };
+        stage_pending_connect(&store, &link).unwrap();
+        let created_at = now_ms().saturating_sub(1_000);
+        set_pending_created_at_ms(&store, created_at);
+
+        let rejected = approve_pending_connect(&store, created_at + 1).unwrap();
+        assert!(rejected.is_none());
+        // The unseen pending entry is preserved and active settings are untouched.
+        let pending = load_pending_connect(&store).unwrap();
+        assert_eq!(pending.created_at_ms, created_at);
+        assert_eq!(pending.server, link.server);
+        assert!(store.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
+        assert_eq!(
+            settings::get_general(&store).unwrap().server_grpc_addr,
+            "https://127.0.0.1:5001"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn cancel_only_clears_matching_pending() {
+        let (store, db_path) = temp_store("cancel");
+        assert!(!cancel_pending_connect(&store, 1));
+
+        let first = ConnectLink {
+            server: "https://first.example.org/grpc".into(),
+            token: "orb_live_first_token_1111".into(),
+        };
+        let second = ConnectLink {
+            server: "https://second.example.org/grpc".into(),
+            token: "orb_live_second_token_2222".into(),
+        };
+        stage_pending_connect(&store, &first).unwrap();
+        let old_at = now_ms().saturating_sub(5_000);
+        set_pending_created_at_ms(&store, old_at);
+        stage_pending_connect(&store, &second).unwrap();
+        let new_at = now_ms().saturating_sub(1_000);
+        set_pending_created_at_ms(&store, new_at);
+        assert_ne!(old_at, new_at);
+
+        // Cancel scoped to the card the user saw must not discard the newer link.
+        assert!(!cancel_pending_connect(&store, old_at));
+        let pending = load_pending_connect(&store).unwrap();
+        assert_eq!(pending.created_at_ms, new_at);
+        assert_eq!(pending.server, second.server);
+
+        // Cancel matching the current pending clears it.
+        assert!(cancel_pending_connect(&store, new_at));
+        assert!(load_pending_connect(&store).is_none());
+        assert!(store.secret_get(SECRET_PENDING_RELAY_TOKEN).unwrap().is_none());
 
         drop(store);
         let _ = std::fs::remove_file(&db_path);
