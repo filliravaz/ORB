@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ExternalLink, FileText, Shield } from 'lucide-react';
+import { SOURCE_URL, THIRD_PARTY_LICENSES_URL } from '../../api/config';
 import { getLegalInfo, type LegalInfoDto } from '../../api/legal';
 
 export type LegalDoc = 'privacy' | 'terms';
@@ -635,6 +636,15 @@ function TermsContent({ legalInfo }: { legalInfo: LegalInfoDto | null }) {
           Games. Source code is distributed under the GNU AGPLv3 with a Section
           7 linking exception for the Star Citizen SDK crates; the ORB name and
           brand assets are reserved.
+        </p>
+        <p>
+          <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="text-sky-400 hover:text-sky-300">
+            ORB source code
+          </a>{' '}
+          ·{' '}
+          <a href={THIRD_PARTY_LICENSES_URL} className="text-sky-400 hover:text-sky-300">
+            Licenses of the libraries used by this dashboard
+          </a>
         </p>
       </Section>
 
