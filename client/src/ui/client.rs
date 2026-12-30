@@ -713,6 +713,12 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             if action_btn(ui, t("client.btn_configure_conn"), false) {
                 app.ui.section = NavSection::Connection;
             }
+            if matches!(relay_status, LinkStatus::Connected)
+                && let Some(web_url) = relay_web_url(&app.config.server_grpc_addr)
+                && action_btn(ui, t("client.btn_open_web"), false)
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(web_url));
+            }
         });
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -1413,16 +1419,127 @@ fn input_box(ui: &mut egui::Ui, val: &mut String, width: f32, hint: &str, masked
         .corner_radius(6.0)
         .inner_margin(egui::Margin::symmetric(9, 5))
         .show(ui, |ui| {
-            ui.add_sized(
-                egui::vec2(width, 18.0),
-                egui::TextEdit::singleline(val)
-                    .frame(false)
-                    .font(egui::FontId::monospace(12.0))
-                    .text_color(TXT)
-                    .password(masked)
-                    .hint_text(egui::RichText::new(hint).color(MUTED)),
-            );
+            let output = egui::TextEdit::singleline(val)
+                .frame(false)
+                .font(egui::FontId::monospace(12.0))
+                .text_color(TXT)
+                .password(masked)
+                .hint_text(egui::RichText::new(hint).color(MUTED))
+                .desired_width(width)
+                .show(ui);
+
+            let text_id = output.response.id;
+            let sel_range = output
+                .cursor_range
+                .map(|r| r.as_sorted_char_range());
+
+            output.response.context_menu(|ui| {
+                let can_copy = !masked && !val.is_empty();
+
+                if ui
+                    .add_enabled(can_copy, egui::Button::new(t("client.ctx_cut")))
+                    .clicked()
+                {
+                    let (copied, new_cursor) = cut_selection(val, sel_range.clone());
+                    ui.ctx().copy_text(copied);
+                    set_text_edit_cursor(ui.ctx(), text_id, new_cursor, new_cursor);
+                    ui.close_menu();
+                }
+
+                if ui
+                    .add_enabled(can_copy, egui::Button::new(t("client.ctx_copy")))
+                    .clicked()
+                {
+                    let copied = copy_selection(val, sel_range.clone());
+                    ui.ctx().copy_text(copied);
+                    ui.close_menu();
+                }
+
+                if ui.button(t("client.ctx_paste")).clicked() {
+                    if let Some(clip) = read_os_clipboard_text() {
+                        let new_cursor = paste_into(val, sel_range.clone(), &clip);
+                        set_text_edit_cursor(ui.ctx(), text_id, new_cursor, new_cursor);
+                    }
+                    ui.close_menu();
+                }
+
+                ui.separator();
+
+                if ui
+                    .add_enabled(!val.is_empty(), egui::Button::new(t("client.ctx_select_all")))
+                    .clicked()
+                {
+                    let len = val.chars().count();
+                    set_text_edit_cursor(ui.ctx(), text_id, 0, len);
+                    ui.ctx().memory_mut(|m| m.request_focus(text_id));
+                    ui.close_menu();
+                }
+            });
         });
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(b, _)| b)
+}
+
+fn copy_selection(val: &str, sel: Option<std::ops::Range<usize>>) -> String {
+    match sel {
+        Some(r) if r.start < r.end => {
+            let a = char_to_byte_idx(val, r.start);
+            let b = char_to_byte_idx(val, r.end);
+            val[a..b].to_string()
+        }
+        _ => val.to_string(),
+    }
+}
+
+fn cut_selection(val: &mut String, sel: Option<std::ops::Range<usize>>) -> (String, usize) {
+    match sel {
+        Some(r) if r.start < r.end => {
+            let a = char_to_byte_idx(val, r.start);
+            let b = char_to_byte_idx(val, r.end);
+            let cut = val[a..b].to_string();
+            val.replace_range(a..b, "");
+            (cut, r.start)
+        }
+        _ => {
+            let cut = std::mem::take(val);
+            (cut, 0)
+        }
+    }
+}
+
+fn paste_into(val: &mut String, sel: Option<std::ops::Range<usize>>, clip: &str) -> usize {
+    let clean: String = clip.chars().filter(|&c| c != '\r' && c != '\n').collect();
+    let inserted_chars = clean.chars().count();
+    match sel {
+        Some(r) => {
+            let a = char_to_byte_idx(val, r.start);
+            let b = char_to_byte_idx(val, r.end);
+            val.replace_range(a..b, &clean);
+            r.start + inserted_chars
+        }
+        None => {
+            val.push_str(&clean);
+            val.chars().count()
+        }
+    }
+}
+
+fn set_text_edit_cursor(ctx: &egui::Context, id: egui::Id, primary: usize, secondary: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(secondary),
+            egui::text::CCursor::new(primary),
+        )));
+        state.store(ctx, id);
+    }
+}
+
+fn read_os_clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
 fn toggle_switch(ui: &mut egui::Ui, _id: impl std::hash::Hash, on: bool) -> bool {
@@ -1825,6 +1942,68 @@ fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
     });
 }
 
+/// Derive the web dashboard URL from the configured relay endpoint.
+/// Converts `wss://`/`ws://` to `https://`/`http://`, strips relay-specific
+/// path suffixes (`/grpc`, `/ws/relay`, `/orb.relay.v1.RelayService`) and the
+/// default direct gRPC port (`:5001`), and rejects non-HTTP(S) schemes.
+fn relay_web_url(relay_addr: &str) -> Option<String> {
+    let trimmed = relay_addr.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+
+    let (scheme, rest) = [
+        ("https://", "https://"),
+        ("http://", "http://"),
+        ("wss://", "https://"),
+        ("ws://", "http://"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, mapped)| strip_prefix_ascii_ci(trimmed, prefix).map(|r| (mapped, r)))?;
+
+    let without_query = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, raw_path) = match without_query.find('/') {
+        Some(idx) => (&without_query[..idx], &without_query[idx..]),
+        None => (without_query, ""),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+
+    let mut path = raw_path.trim_end_matches('/');
+    let lower_path = path.to_ascii_lowercase();
+    if let Some(idx) = lower_path.find("/orb.relay.v1.relayservice") {
+        path = path[..idx].trim_end_matches('/');
+    } else if lower_path.ends_with("/ws/relay") {
+        path = path[..path.len() - "/ws/relay".len()].trim_end_matches('/');
+    } else if lower_path.ends_with("/grpc") {
+        path = path[..path.len() - "/grpc".len()].trim_end_matches('/');
+    }
+
+    // Direct gRPC deployments expose `:5001` for gRPC only; the web dashboard
+    // sits on the standard port of the same host.
+    let authority = if path.is_empty() && authority.ends_with(":5001") {
+        &authority[..authority.len() - ":5001".len()]
+    } else {
+        authority
+    };
+    if authority.is_empty() {
+        return None;
+    }
+
+    Some(format!("{scheme}{authority}{path}"))
+}
+
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    let pbytes = prefix.as_bytes();
+    if bytes.len() >= pbytes.len() && bytes[..pbytes.len()].eq_ignore_ascii_case(pbytes) {
+        Some(&s[pbytes.len()..])
+    } else {
+        None
+    }
+}
+
 fn set_flag(list: &mut Vec<String>, item: &str, present: bool) {
     if present {
         if !list.iter().any(|s| s == item) {
@@ -2151,5 +2330,53 @@ mod tests {
         assert_eq!(win32_vk_to_binding(VK_NUMPAD9).as_deref(), Some("NUMPAD9"));
         assert_eq!(win32_vk_to_binding(b'H' as u16).as_deref(), Some("H"));
         assert_eq!(win32_vk_to_binding(b'5' as u16).as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn relay_web_url_derives_dashboard_origin_from_relay_endpoints() {
+        assert_eq!(
+            relay_web_url("https://orb.example.org/grpc").as_deref(),
+            Some("https://orb.example.org")
+        );
+        assert_eq!(
+            relay_web_url("https://orb.example.org:8443/grpc/").as_deref(),
+            Some("https://orb.example.org:8443")
+        );
+        assert_eq!(
+            relay_web_url("https://orb.example.org/orb/grpc").as_deref(),
+            Some("https://orb.example.org/orb")
+        );
+        assert_eq!(
+            relay_web_url("wss://orb.example.org/ws/relay").as_deref(),
+            Some("https://orb.example.org")
+        );
+        assert_eq!(
+            relay_web_url("ws://127.0.0.1:8080/ws/relay").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            relay_web_url("https://orb.example.org:5001").as_deref(),
+            Some("https://orb.example.org")
+        );
+        assert_eq!(relay_web_url(""), None);
+        assert_eq!(relay_web_url("file:///etc/passwd"), None);
+        assert_eq!(relay_web_url("javascript:alert(1)"), None);
+        assert_eq!(relay_web_url("https://"), None);
+    }
+
+    #[test]
+    fn context_menu_copy_cut_paste_helpers_handle_selection_and_newlines() {
+        let mut s = "https://orb.example.org/grpc".to_string();
+        assert_eq!(copy_selection(&s, None), "https://orb.example.org/grpc");
+        assert_eq!(copy_selection(&s, Some(8..11)), "orb");
+
+        let (cut, cursor) = cut_selection(&mut s, Some(23..28));
+        assert_eq!(cut, "/grpc");
+        assert_eq!(cursor, 23);
+        assert_eq!(s, "https://orb.example.org");
+
+        let next = paste_into(&mut s, Some(23..23), "/ws/relay\r\n");
+        assert_eq!(s, "https://orb.example.org/ws/relay");
+        assert_eq!(next, 32);
     }
 }

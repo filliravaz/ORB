@@ -141,6 +141,11 @@ static EN: [(&str, &str); 200] = [
     // client.* — hints / notices / buttons / pills / templates
     ("client.pilots_online", "{0} online"),
     ("client.btn_configure_conn", "Configure connection"),
+    ("client.btn_open_web", "Open web view"),
+    ("client.ctx_cut", "Cut"),
+    ("client.ctx_copy", "Copy"),
+    ("client.ctx_paste", "Paste"),
+    ("client.ctx_select_all", "Select all"),
     ("client.show", "Show"),
     ("client.hide", "Hide"),
     ("client.cancel", "Cancel"),
@@ -355,6 +360,11 @@ static IT: [(&str, &str); 200] = [
     // client.* — hints / notices / buttons / pills / templates
     ("client.pilots_online", "{0} online"),
     ("client.btn_configure_conn", "Configura connessione"),
+    ("client.btn_open_web", "Apri vista web"),
+    ("client.ctx_cut", "Taglia"),
+    ("client.ctx_copy", "Copia"),
+    ("client.ctx_paste", "Incolla"),
+    ("client.ctx_select_all", "Seleziona tutto"),
     ("client.show", "Mostra"),
     ("client.hide", "Nascondi"),
     ("client.cancel", "Annulla"),
