@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -37,6 +37,7 @@ import { PilotCard } from './PilotCard';
 import {
   computeFleetSummary,
   deriveCriticalAlerts,
+  getPilotDatalinkState,
   isCriticalPilot,
   isPilotOnFoot,
   parseVehicleInstance,
@@ -85,9 +86,16 @@ export function FlatView() {
   const [sortBy, setSortBy] = useState<FleetSort>('severity');
   const [rightTab, setRightTab] = useState<TacticalTab>('inspector');
   const [showExcludedDrawer, setShowExcludedDrawer] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const tabRefs = useRef<Partial<Record<TacticalTab, HTMLButtonElement | null>>>(
     {},
   );
+
+  useEffect(() => {
+    if (replayMode !== 'live') return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 5_000);
+    return () => window.clearInterval(id);
+  }, [replayMode]);
 
   const handleExcludePilot = async (pilotId: string) => {
     try {
@@ -137,11 +145,17 @@ export function FlatView() {
   const allPilots = useMemo(
     () =>
       Object.values(pilotsMap)
-        .filter((p) =>
-          isPilotVisible(p.pilotId, shards, excludedPilotIds, hiddenShardKeys),
-        )
+        .filter((p) => {
+          if (!isPilotVisible(p.pilotId, shards, excludedPilotIds, hiddenShardKeys)) {
+            return false;
+          }
+          if (replayMode === 'live' && getPilotDatalinkState(p, nowMs) === 'expired') {
+            return false;
+          }
+          return true;
+        })
         .sort((a, b) => a.callsign.localeCompare(b.callsign)),
-    [pilotsMap, shards, excludedPilotIds, hiddenShardKeys],
+    [pilotsMap, shards, excludedPilotIds, hiddenShardKeys, replayMode, nowMs],
   );
 
   const activeShards = useMemo(
@@ -156,8 +170,19 @@ export function FlatView() {
     [shards, excludedPilotIds],
   );
 
+  const onlinePilots = useMemo(
+    () =>
+      replayMode === 'live'
+        ? allPilots.filter((p) => getPilotDatalinkState(p, nowMs) === 'online')
+        : allPilots,
+    [allPilots, replayMode, nowMs],
+  );
+
   const summary = useMemo(() => computeFleetSummary(allPilots), [allPilots]);
-  const autoAlerts = useMemo(() => deriveCriticalAlerts(allPilots), [allPilots]);
+  const autoAlerts = useMemo(
+    () => deriveCriticalAlerts(onlinePilots),
+    [onlinePilots],
+  );
   const hasCriticalAuto = autoAlerts.some((a) => a.severity === 'critical');
   const totalCommsCount = alerts.length + autoAlerts.length;
 
@@ -206,8 +231,16 @@ export function FlatView() {
       return haystack.includes(q);
     });
 
-    if (sortBy === 'callsign') return matches;
     return [...matches].sort((a, b) => {
+      // Datalink-offline pilots always sink to the end of the list.
+      const aOff =
+        replayMode === 'live' && getPilotDatalinkState(a, nowMs) === 'offline' ? 1 : 0;
+      const bOff =
+        replayMode === 'live' && getPilotDatalinkState(b, nowMs) === 'offline' ? 1 : 0;
+      if (aOff !== bOff) return aOff - bOff;
+      if (aOff === 1 || sortBy === 'callsign') {
+        return a.callsign.localeCompare(b.callsign);
+      }
       if (sortBy === 'severity') {
         const diff = pilotSeverityScore(b) - pilotSeverityScore(a);
         return diff !== 0 ? diff : a.callsign.localeCompare(b.callsign);
@@ -222,10 +255,19 @@ export function FlatView() {
       }
       return 0;
     });
-  }, [allPilots, filter, search, sortBy]);
+  }, [allPilots, filter, search, sortBy, replayMode, nowMs]);
 
-  const selectedPilot =
+  const rawSelectedPilot =
     (selectedPilotId ? pilotsMap[selectedPilotId] : null) ?? null;
+  const selectedPilot =
+    rawSelectedPilot &&
+    !(replayMode === 'live' && getPilotDatalinkState(rawSelectedPilot, nowMs) === 'expired')
+      ? rawSelectedPilot
+      : null;
+  const selectedPilotOffline =
+    Boolean(selectedPilot) &&
+    replayMode === 'live' &&
+    getPilotDatalinkState(selectedPilot!, nowMs) === 'offline';
 
   // Group seated crew/gunners sharing the same trailing numeric vehicle instance ID
   // (e.g. "AEGIS_REDEEMER_448912"). Pilots without an instance ID stay standalone cards.
@@ -234,7 +276,10 @@ export function FlatView() {
     const standalone: typeof filteredPilots = [];
 
     for (const p of filteredPilots) {
-      if (isPilotOnFoot(p)) {
+      if (
+        isPilotOnFoot(p) ||
+        (replayMode === 'live' && getPilotDatalinkState(p, nowMs) === 'offline')
+      ) {
         standalone.push(p);
         continue;
       }
@@ -268,7 +313,7 @@ export function FlatView() {
       (a, b) => (order.get(a.primary.pilotId) ?? 0) - (order.get(b.primary.pilotId) ?? 0),
     );
     return cards;
-  }, [filteredPilots]);
+  }, [filteredPilots, replayMode, nowMs]);
 
   return (
     <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 tactical-grid-bg overflow-hidden">
@@ -672,6 +717,10 @@ export function FlatView() {
                   key={primary.pilotId}
                   pilot={primary}
                   crew={crew}
+                  datalinkOffline={
+                    replayMode === 'live' &&
+                    getPilotDatalinkState(primary, nowMs) === 'offline'
+                  }
                   selected={selectedPilotId === primary.pilotId}
                   selectedPilotId={selectedPilotId}
                   onSelect={() => {
@@ -770,7 +819,12 @@ export function FlatView() {
         </div>
 
         <div className="flex-1 min-h-0 overflow-hidden">
-          {rightTab === 'inspector' && <InspectorTab pilot={selectedPilot} />}
+          {rightTab === 'inspector' && (
+            <InspectorTab
+              pilot={selectedPilot}
+              datalinkOffline={selectedPilotOffline}
+            />
+          )}
           {rightTab === 'comms' && (
             <CommsAlertsTab
               onSelectPilot={(id) => {

@@ -22,6 +22,8 @@ export interface PilotState {
   callsign: string;
   connectedAtMs: number;
   lastSeenMs: number;
+  /** Local wall-clock ms of the last telemetry sample (clock-skew-adjusted on snapshot). */
+  lastTelemetryAtMs: number;
   position: PositionDto | null;
   positionHistory: PilotPositionSample[];
   status: StatusDto | null;
@@ -171,13 +173,16 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       const snap = env.data as FleetSnapshotDto | null | undefined;
       if (!snap) return state;
 
+      const nowLocal = Date.now();
       const pilots: Record<string, PilotState> = {};
       for (const p of snap.pilots ?? []) {
+        const ageMs = Math.max(0, env.ts - p.lastSeenMs);
         pilots[p.pilotId] = {
           pilotId: p.pilotId,
           callsign: p.callsign,
           connectedAtMs: p.connectedAtMs,
           lastSeenMs: p.lastSeenMs,
+          lastTelemetryAtMs: nowLocal - ageMs,
           position: p.position,
           positionHistory: p.position
             ? [{ ts: p.lastSeenMs || env.ts, position: p.position }]
@@ -214,6 +219,7 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign,
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: Date.now(),
         position: pos,
         positionHistory: pushPositionSample(
           existing?.positionHistory ?? [],
@@ -239,6 +245,7 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign,
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: Date.now(),
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: st,
@@ -306,6 +313,7 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         callsign: presence?.callsign || existing?.callsign || 'Unknown',
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
+        lastTelemetryAtMs: existing?.lastTelemetryAtMs ?? Date.now(),
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: existing?.status ?? null,

@@ -6,6 +6,7 @@ import {
   MapPin,
   Navigation,
   ShieldAlert,
+  WifiOff,
   Zap,
 } from 'lucide-react';
 import { getPilotShard, useFleetStore, type PilotState } from '../../store/fleetStore';
@@ -14,6 +15,7 @@ import {
   clampPercent,
   classifyLimbSeverity,
   formatAltitude,
+  formatRelativeTime,
   formatSpeed,
   integrityBarClass,
   isAnnunciatorActive,
@@ -34,6 +36,8 @@ interface PilotCardProps {
   onSelectPilot?: (pilotId: string) => void;
   /** Admin-only action in live mode to exclude this pilot from the operation. */
   onExcludePilot?: (pilotId: string) => void;
+  /** True when the pilot has not sent telemetry for >30s (shown at bottom for 5m). */
+  datalinkOffline?: boolean;
 }
 
 function getInjuredLimbsList(pilot: PilotState) {
@@ -93,6 +97,7 @@ export const PilotCard = memo(function PilotCard({
   selectedPilotId,
   onSelectPilot,
   onExcludePilot,
+  datalinkOffline = false,
 }: PilotCardProps) {
   const pos = pilot.position;
   const st = pilot.status;
@@ -151,23 +156,27 @@ export const PilotCard = memo(function PilotCard({
   }
 
   const hasMajorThreat =
-    !onFoot && Boolean(ann?.missileIncoming || ann?.missileLock || hitState === 'major');
+    !datalinkOffline &&
+    !onFoot &&
+    Boolean(ann?.missileIncoming || ann?.missileLock || hitState === 'major');
 
-  const accentStrip = hasMajorThreat
-    ? 'bg-red-500'
-    : isCritical
-      ? 'bg-amber-400'
-      : hasCrimestat
-        ? 'bg-red-400/80'
-        : isLowO2
-          ? 'bg-amber-400'
-          : onFoot
-            ? isEva
-              ? 'bg-sky-400/75'
-              : 'bg-teal-400/75'
-            : pos?.isLanded
-              ? 'bg-emerald-400/70'
-              : 'bg-sky-400/50';
+  const accentStrip = datalinkOffline
+    ? 'datalink-offline-bar'
+    : hasMajorThreat
+      ? 'bg-red-500'
+      : isCritical
+        ? 'bg-amber-400'
+        : hasCrimestat
+          ? 'bg-red-400/80'
+          : isLowO2
+            ? 'bg-amber-400'
+            : onFoot
+              ? isEva
+                ? 'bg-sky-400/75'
+                : 'bg-teal-400/75'
+              : pos?.isLanded
+                ? 'bg-emerald-400/70'
+                : 'bg-sky-400/50';
 
   const headingDeg =
     typeof pos?.aimDirection?.headingDeg === 'number'
@@ -198,20 +207,24 @@ export const PilotCard = memo(function PilotCard({
 
   return (
     <div
-      className={`w-full rounded-lg overflow-hidden transition-colors glass-panel flex flex-col ${
-        selected
-          ? 'border-sky-400/70 ring-1 ring-sky-400/30 bg-[#151821]'
-          : hasMajorThreat
-            ? 'border-red-500/60 hover:border-red-400/80'
-            : hasCrimestat
-              ? 'border-red-500/35 hover:border-red-400/60'
-              : isLowO2
-                ? 'border-amber-500/45 hover:border-amber-400/70'
-                : 'hover:border-white/[0.15] hover:bg-[#14171f]'
+      className={`w-full rounded-lg overflow-hidden transition-all glass-panel flex flex-col ${
+        datalinkOffline
+          ? selected
+            ? 'border-amber-400/90 ring-1 ring-amber-400/45 bg-[#13151c]'
+            : 'border-amber-400/55 border-dashed bg-[#101218] hover:border-amber-300/80'
+          : selected
+            ? 'border-sky-400/70 ring-1 ring-sky-400/30 bg-[#151821]'
+            : hasMajorThreat
+              ? 'border-red-500/60 hover:border-red-400/80'
+              : hasCrimestat
+                ? 'border-red-500/35 hover:border-red-400/60'
+                : isLowO2
+                  ? 'border-amber-500/45 hover:border-amber-400/70'
+                  : 'hover:border-white/[0.15] hover:bg-[#14171f]'
       }`}
     >
-      {/* Top 2px Status Accent */}
-      <div className={`h-0.5 w-full ${accentStrip}`} />
+      {/* Top Status Accent (6px animated caution ribbon when datalink offline) */}
+      <div className={`${datalinkOffline ? 'h-1.5' : 'h-0.5'} w-full ${accentStrip}`} />
 
       <button
         type="button"
@@ -250,7 +263,16 @@ export const PilotCard = memo(function PilotCard({
                 CS{crimeStat}
               </span>
             )}
-            {onFoot ? (
+            {datalinkOffline ? (
+              <span
+                title="No telemetry received for over 30s — pilot will drop off after 5 minutes"
+                className="inline-flex items-center gap-1 px-1.5 py-px rounded bg-amber-400/20 border border-amber-400/75 text-amber-200 text-[9.5px] font-bold mono-telemetry leading-tight shadow-[0_0_8px_rgba(251,191,36,0.22)]"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse" />
+                <WifiOff className="w-2.5 h-2.5 text-amber-300" />
+                DATALINK OFFLINE
+              </span>
+            ) : onFoot ? (
               <span
                 className={`inline-flex items-center gap-0.5 px-1.5 py-px rounded border text-[10px] font-medium leading-tight ${
                   isEva
@@ -308,6 +330,17 @@ export const PilotCard = memo(function PilotCard({
         </div>
 
         {/* Row 2: Location + Kinematics (vehicle) OR Environment (on-foot/EVA) */}
+        {datalinkOffline && (
+          <div className="datalink-offline-sweep flex items-center justify-between gap-2 rounded bg-amber-400/18 border border-amber-400/60 px-2 py-1 text-[10px] mono-telemetry text-amber-100">
+            <span className="inline-flex items-center gap-1.5 font-semibold tracking-wide text-amber-200">
+              <WifiOff className="w-3 h-3 text-amber-300 animate-pulse shrink-0" />
+              <span>SIGNAL LOST</span>
+            </span>
+            <span className="text-amber-200 font-medium">
+              last seen {formatRelativeTime(pilot.lastTelemetryAtMs)}
+            </span>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 rounded bg-[#0e1015] border border-white/[0.06] px-2 py-1 text-[10.5px]">
           <span className="inline-flex items-center gap-1 text-[#cbd5e1] truncate min-w-0">
             <MapPin className="w-2.5 h-2.5 text-[#64748b] shrink-0" />
