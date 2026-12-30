@@ -5,13 +5,44 @@
 //! `HKCU\Software\Classes\orb` (no administrator privileges required) so clicking
 //! an `orb://` link in the browser launches `orb-client.exe "%1"`.
 
-use crate::store::db::{SECRET_RELAY_TOKEN, Store};
+use serde::{Deserialize, Serialize};
+
+use crate::state::now_ms;
+use crate::store::db::{SECRET_PENDING_RELAY_TOKEN, SECRET_RELAY_TOKEN, Store};
 use crate::store::settings;
+
+const GROUP_PENDING_URI: &str = "pending_uri_connect";
+/// Pending `orb://` confirmation entries expire after 15 minutes.
+const PENDING_URI_TTL_MS: u64 = 15 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectLink {
     pub server: String,
     pub token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingConnect {
+    pub server: String,
+    pub token_masked: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingUriMeta {
+    server: String,
+    created_at_ms: u64,
+}
+
+/// Mask a relay token for safe display in the confirmation card.
+pub fn mask_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= 10 {
+        return "••••••••".to_string();
+    }
+    let prefix: String = chars.iter().take(9).collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}…{suffix}")
 }
 
 /// Extract the first `orb://...` argument from CLI args, if any.
@@ -132,8 +163,50 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Persist a validated [`ConnectLink`] into SQLite so both a fresh start and
-/// an already-running daemon immediately pick up the new relay address + token.
+/// Stage a validated [`ConnectLink`] as a pending confirmation entry in SQLite.
+/// Does NOT modify the active relay address or token; any previous pending link
+/// is replaced.
+pub fn stage_pending_connect(store: &Store, link: &ConnectLink) -> Result<(), String> {
+    store
+        .secret_set(SECRET_PENDING_RELAY_TOKEN, link.token.as_bytes())
+        .map_err(|e| format!("Failed to store pending relay token: {e}"))?;
+    let meta = PendingUriMeta {
+        server: link.server.clone(),
+        created_at_ms: now_ms(),
+    };
+    let json = serde_json::to_string(&meta)
+        .map_err(|e| format!("Failed to serialize pending URI: {e}"))?;
+    store
+        .settings_set(GROUP_PENDING_URI, &json)
+        .map_err(|e| format!("Failed to store pending URI: {e}"))?;
+    Ok(())
+}
+
+/// Load the currently pending `orb://` confirmation entry, if present and not expired.
+pub fn load_pending_connect(store: &Store) -> Option<PendingConnect> {
+    let raw = store.settings_get(GROUP_PENDING_URI).ok()??;
+    if raw.is_empty() {
+        return None;
+    }
+    let meta: PendingUriMeta = serde_json::from_str(&raw).ok()?;
+    if now_ms().saturating_sub(meta.created_at_ms) > PENDING_URI_TTL_MS {
+        clear_pending_connect(store);
+        return None;
+    }
+    let token_bytes = store.secret_get(SECRET_PENDING_RELAY_TOKEN).ok()??;
+    let token = String::from_utf8(token_bytes).ok()?;
+    if token.is_empty() {
+        clear_pending_connect(store);
+        return None;
+    }
+    Some(PendingConnect {
+        server: meta.server,
+        token_masked: mask_token(&token),
+        created_at_ms: meta.created_at_ms,
+    })
+}
+
+/// Persist a validated [`ConnectLink`] as the active relay address and token.
 pub fn apply_connect_uri(store: &Store, link: &ConnectLink) -> Result<(), String> {
     store
         .secret_set(SECRET_RELAY_TOKEN, link.token.as_bytes())
@@ -143,6 +216,44 @@ pub fn apply_connect_uri(store: &Store, link: &ConnectLink) -> Result<(), String
     settings::set_general(store, &general)
         .map_err(|e| format!("Failed to store relay address: {e}"))?;
     Ok(())
+}
+
+/// Promote the pending `orb://` entry to the active relay address + token and
+/// clear the pending entry.
+pub fn approve_pending_connect(store: &Store) -> Result<Option<ConnectLink>, String> {
+    let Some(raw) = store
+        .settings_get(GROUP_PENDING_URI)
+        .map_err(|e| format!("Failed to read pending URI: {e}"))?
+    else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let meta: PendingUriMeta = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid pending URI metadata: {e}"))?;
+    let Some(token_bytes) = store
+        .secret_get(SECRET_PENDING_RELAY_TOKEN)
+        .map_err(|e| format!("Failed to read pending token: {e}"))?
+    else {
+        clear_pending_connect(store);
+        return Ok(None);
+    };
+    let token = String::from_utf8(token_bytes)
+        .map_err(|_| "Pending token is not valid UTF-8".to_string())?;
+    let link = ConnectLink {
+        server: meta.server,
+        token,
+    };
+    apply_connect_uri(store, &link)?;
+    clear_pending_connect(store);
+    Ok(Some(link))
+}
+
+/// Discard any pending `orb://` confirmation entry without modifying active settings.
+pub fn clear_pending_connect(store: &Store) {
+    let _ = store.secret_delete(SECRET_PENDING_RELAY_TOKEN);
+    let _ = store.settings_set(GROUP_PENDING_URI, "");
 }
 
 /// Register the `orb://` protocol handler under `HKCU\Software\Classes\orb`
@@ -247,23 +358,53 @@ mod tests {
     }
 
     #[test]
-    fn apply_connect_uri_persists_server_and_encrypted_token() {
+    fn pending_connect_stage_replace_approve_and_cancel() {
         let db_path = std::env::temp_dir().join(format!(
             "orb-uri-link-test-{}.db",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&db_path);
         let store = Store::open_at(&db_path).unwrap();
-        let link = ConnectLink {
-            server: "https://orb.example.org/grpc".into(),
-            token: "orb_live_secret_xyz".into(),
-        };
-        apply_connect_uri(&store, &link).unwrap();
 
+        // Staging must NOT touch active settings.
+        let first = ConnectLink {
+            server: "https://first.example.org/grpc".into(),
+            token: "orb_live_first_token_1111".into(),
+        };
+        stage_pending_connect(&store, &first).unwrap();
+        assert!(store.secret_get(SECRET_RELAY_TOKEN).unwrap().is_none());
+        let p1 = load_pending_connect(&store).unwrap();
+        assert_eq!(p1.server, first.server);
+        assert_eq!(p1.token_masked, "orb_live_…1111");
+
+        // A newer pending link replaces the previous one.
+        let second = ConnectLink {
+            server: "https://orb.example.org/grpc".into(),
+            token: "orb_live_secret_xyz9".into(),
+        };
+        stage_pending_connect(&store, &second).unwrap();
+        let p2 = load_pending_connect(&store).unwrap();
+        assert_eq!(p2.server, second.server);
+        assert_eq!(p2.token_masked, "orb_live_…xyz9");
+
+        // Approve promotes pending -> active and clears pending.
+        let approved = approve_pending_connect(&store).unwrap().unwrap();
+        assert_eq!(approved, second);
+        assert!(load_pending_connect(&store).is_none());
         let general = settings::get_general(&store).unwrap();
         assert_eq!(general.server_grpc_addr, "https://orb.example.org/grpc");
         let saved_token = store.secret_get(SECRET_RELAY_TOKEN).unwrap().unwrap();
-        assert_eq!(String::from_utf8(saved_token).unwrap(), "orb_live_secret_xyz");
+        assert_eq!(String::from_utf8(saved_token).unwrap(), "orb_live_secret_xyz9");
+
+        // Cancel discards pending without overwriting active settings.
+        stage_pending_connect(&store, &first).unwrap();
+        clear_pending_connect(&store);
+        assert!(load_pending_connect(&store).is_none());
+        assert_eq!(
+            settings::get_general(&store).unwrap().server_grpc_addr,
+            "https://orb.example.org/grpc"
+        );
+
         drop(store);
         let _ = std::fs::remove_file(&db_path);
     }

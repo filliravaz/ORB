@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 189] = [
+static EN: [(&str, &str); 194] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -94,6 +94,11 @@ static EN: [(&str, &str); 189] = [
     ("client.card_hotkeys", "Hotkeys & input"),
     ("client.card_telemetry", "Telemetry & profile"),
     ("client.card_consent", "Profile consent required"),
+    ("client.card_uri_confirm", "Confirm relay connection"),
+    ("client.uri_confirm_body", "An orb:// link requested switching your relay configuration. Approve to apply?"),
+    ("client.uri_confirm_server", "Server: {0} → {1}"),
+    ("client.uri_confirm_token", "Token: {0}"),
+    ("client.uri_confirm_applied", "Relay connection updated from orb:// link."),
     ("client.card_overlay", "Display & behavior"),
     ("client.sub_session", "Session"),
     ("client.sub_bindings", "Bindings"),
@@ -234,7 +239,7 @@ static EN: [(&str, &str); 189] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 189] = [
+static IT: [(&str, &str); 194] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -297,6 +302,11 @@ static IT: [(&str, &str); 189] = [
     ("client.card_hotkeys", "Tasti di scelta e input"),
     ("client.card_telemetry", "Telemetria e profilo"),
     ("client.card_consent", "Consenso profilo richiesto"),
+    ("client.card_uri_confirm", "Conferma connessione relay"),
+    ("client.uri_confirm_body", "Un link orb:// ha richiesto di cambiare la configurazione relay. Approvare?"),
+    ("client.uri_confirm_server", "Server: {0} → {1}"),
+    ("client.uri_confirm_token", "Token: {0}"),
+    ("client.uri_confirm_applied", "Connessione relay aggiornata dal link orb://."),
     ("client.card_overlay", "Aspetto e comportamento"),
     ("client.sub_session", "Sessione"),
     ("client.sub_bindings", "Binding"),

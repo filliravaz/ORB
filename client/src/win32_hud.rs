@@ -121,6 +121,7 @@ mod imp {
         prev_foreground: HWND,
         last_render_hash: Option<u64>,
         last_db_mtime: Option<SystemTime>,
+        last_pending_uri_ms: Option<u64>,
         last_render: Instant,
         buttons: Vec<ButtonHit>,
         dragging: bool,
@@ -231,9 +232,15 @@ mod imp {
         {
             let _ = st.passphrase_tx.send(p);
         }
+        let pending_uri_ms = crate::uri_link::load_pending_connect(&g).map(|p| p.created_at_ms);
+        let open_for_uri = pending_uri_ms.is_some() && pending_uri_ms != st.last_pending_uri_ms;
+        st.last_pending_uri_ms = pending_uri_ms;
         drop(g);
         st.last_render_hash = None;
         unsafe { refresh_tray_tooltip(st.hwnd) };
+        if open_for_uri {
+            spawn_settings_window(st);
+        }
     }
 
     unsafe fn refresh_tray_tooltip(hwnd: HWND) {
@@ -1528,6 +1535,11 @@ mod imp {
             add_tray_icon(hwnd, hicon);
             let tc_msg = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
 
+            let initial_pending_uri_ms = {
+                let g = store.lock().unwrap();
+                crate::uri_link::load_pending_connect(&g).map(|p| p.created_at_ms)
+            };
+
             let state = Box::new(DaemonState {
                 hud_state,
                 profile,
@@ -1551,6 +1563,7 @@ mod imp {
                 prev_foreground: std::ptr::null_mut(),
                 last_render_hash: None,
                 last_db_mtime: crate::store::db::db_mtime(),
+                last_pending_uri_ms: initial_pending_uri_ms,
                 last_render: Instant::now(),
                 buttons: Vec::new(),
                 dragging: false,

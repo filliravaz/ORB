@@ -64,18 +64,18 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    // If invoked via an `orb://connect?...` URI, persist the relay endpoint and
-    // token immediately so either an already-running daemon hot-reloads them or
-    // this fresh instance boots already connected.
-    let uri_applied = if let Some(raw_uri) = incoming_uri {
+    // If invoked via an `orb://connect?...` URI, stage it as a pending entry
+    // in SQLite so the Control Center prompts the pilot for confirmation
+    // before replacing the active relay address and token.
+    let uri_staged = if let Some(raw_uri) = incoming_uri {
         match uri_link::parse_connect_uri(&raw_uri) {
-            Ok(link) => match uri_link::apply_connect_uri(&store.lock().unwrap(), &link) {
+            Ok(link) => match uri_link::stage_pending_connect(&store.lock().unwrap(), &link) {
                 Ok(()) => {
-                    tracing::info!("Applied orb://connect relay configuration");
+                    tracing::info!("Staged pending orb://connect confirmation");
                     true
                 }
                 Err(err) => {
-                    tracing::error!("Failed to apply orb:// URI: {err}");
+                    tracing::error!("Failed to stage orb:// URI: {err}");
                     false
                 }
             },
@@ -90,7 +90,7 @@ fn main() -> eframe::Result<()> {
 
     // The `--settings` window is a child of the running instance, so it always starts.
     // When invoked via `orb://` while a daemon is already running, the store write
-    // above triggers the daemon's DB mtime hot-reload, so we can exit cleanly.
+    // above triggers the daemon to open/focus the Control Center with the prompt.
     #[cfg(windows)]
     if !settings_only && !win32_hud::claim_single_instance() {
         return Ok(());
@@ -183,7 +183,7 @@ fn main() -> eframe::Result<()> {
         );
 
         let open_settings_on_start =
-            open_settings_on_start || uri_applied || config.auth_token.is_empty();
+            open_settings_on_start || uri_staged || config.auth_token.is_empty();
 
         win32_hud::run(
             config,
@@ -201,7 +201,7 @@ fn main() -> eframe::Result<()> {
         );
         return Ok(());
     }
-    let _ = (settings_only, open_settings_on_start, uri_applied);
+    let _ = (settings_only, open_settings_on_start, uri_staged);
 
     // On Windows `--settings`, the background daemon already owns the SC reader,
     // relay stream, and global hotkeys.

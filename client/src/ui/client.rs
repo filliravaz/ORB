@@ -91,6 +91,8 @@ pub struct ClientUiState {
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
     pub update_status: std::sync::Arc<std::sync::Mutex<crate::updater::UpdateStatus>>,
+    pub pending_uri: Option<crate::uri_link::PendingConnect>,
+    pub pending_uri_checked_at: Option<std::time::Instant>,
     pub initialized: bool,
 }
 
@@ -138,6 +140,8 @@ impl ClientUiState {
             update_status: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::updater::UpdateStatus::Idle,
             )),
+            pending_uri: None,
+            pending_uri_checked_at: None,
             initialized: true,
         }
     }
@@ -340,6 +344,18 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
             });
         });
 
+    // Refresh pending orb:// confirmation entry periodically so an already-open
+    // Control Center window picks up a newly clicked orb:// link promptly.
+    let should_poll_uri = app
+        .ui
+        .pending_uri_checked_at
+        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500));
+    if should_poll_uri {
+        let guard = app.store.lock().unwrap();
+        app.ui.pending_uri = crate::uri_link::load_pending_connect(&guard);
+        app.ui.pending_uri_checked_at = Some(std::time::Instant::now());
+    }
+
     // Main content pane.
     if app.ui.section != NavSection::Hotkeys && app.ui.capture.is_some() {
         set_capture(app, None);
@@ -367,6 +383,76 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
 // Sections
 // ---------------------------------------------------------------------------
 
+fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let Some(pending) = app.ui.pending_uri.clone() else {
+        return;
+    };
+    let current_server = if app.config.server_grpc_addr.trim().is_empty() {
+        "—".to_string()
+    } else {
+        app.config.server_grpc_addr.clone()
+    };
+    section_card_tinted(ui, WARN_SOFT, WARN, t("client.card_uri_confirm"), |ui| {
+        ui.label(
+            egui::RichText::new(t("client.uri_confirm_body"))
+                .size(12.5)
+                .color(TXT),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(t_fmt(
+                "client.uri_confirm_server",
+                &[&current_server, &pending.server],
+            ))
+            .monospace()
+            .size(11.5)
+            .color(TXT_SECONDARY),
+        );
+        ui.label(
+            egui::RichText::new(t_fmt("client.uri_confirm_token", &[&pending.token_masked]))
+                .monospace()
+                .size(11.5)
+                .color(TXT_SECONDARY),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if action_btn(ui, t("consent.approve"), true) {
+                let res = {
+                    let guard = app.store.lock().unwrap();
+                    crate::uri_link::approve_pending_connect(&guard)
+                };
+                match res {
+                    Ok(Some(link)) => {
+                        app.config.server_grpc_addr = link.server.clone();
+                        app.ui.server_grpc_addr = link.server.clone();
+                        app.ui.connection_snapshot.server_grpc_addr = link.server;
+                        app.ui.last_db_mtime = crate::store::db::db_mtime();
+                        app.config.auth_token = link.token.clone();
+                        app.ui.token.clear();
+                        let _ = app.relay_token_tx.send(link.token);
+                        app.ui.pending_uri = None;
+                        app.ui.connection_notice =
+                            Some((t("client.uri_confirm_applied").into(), true));
+                    }
+                    Ok(None) => {
+                        app.ui.pending_uri = None;
+                    }
+                    Err(err) => {
+                        app.ui.connection_notice = Some((err, false));
+                    }
+                }
+            }
+            if action_btn(ui, t("client.cancel"), false) {
+                let guard = app.store.lock().unwrap();
+                crate::uri_link::clear_pending_connect(&guard);
+                drop(guard);
+                app.ui.pending_uri = None;
+            }
+        });
+    });
+    ui.add_space(12.0);
+}
+
 fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     let (sc_status, relay_status, server_version, online_pilots, visible, interactive, pending) = {
         let g = app.hud_state.lock().unwrap();
@@ -386,6 +472,8 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     };
 
     page_header(ui, t("client.nav_overview"), t("client.overview_desc"));
+
+    pending_uri_confirm_card(ui, app);
 
     if hotkeys::has_sc_f_key_overlap(&app.config.hotkeys) {
         section_card_tinted(ui, DANGER_SOFT, DANGER, t("client.warn_hotkeys_title"), |ui| {
@@ -615,6 +703,8 @@ fn connection_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     let has_sc_pass = app.store.lock().unwrap().has_secret(SECRET_SC_PASSPHRASE);
 
     page_header(ui, t("client.nav_connection"), t("client.connection_desc"));
+
+    pending_uri_confirm_card(ui, app);
 
     // Relay account & token card.
     section_card(ui, t("client.card_account"), |ui| {

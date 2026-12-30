@@ -21,6 +21,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_MIGRATED_FROM_TOML: &str = "migrated_from_toml";
 
 pub const SECRET_RELAY_TOKEN: &str = "relay_token";
+pub const SECRET_PENDING_RELAY_TOKEN: &str = "pending_relay_token";
 pub const SECRET_SC_PASSPHRASE: &str = "sc_passphrase";
 
 #[derive(Debug)]

@@ -403,40 +403,36 @@ fn schedule_apply_and_restart(
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script_path = std::env::temp_dir().join(format!("orb-update-{}.cmd", std::process::id()));
 
-    let exe_dir_str = exe_dir.to_string_lossy();
-    let staging_str = staging_dir.to_string_lossy();
-    let target_exe_str = current_exe.to_string_lossy();
-
     // Wait for both `--settings` and the parent daemon to release `orb-client.exe`
     // using `ping` (console-safe; unlike `timeout`, it never fails when stdin is
-    // piped/null). On failure, clean staging and relaunch the existing binary so
-    // the pilot is never left with a closed client.
-    let script = format!(
-        "@echo off\r\n\
+    // piped/null). Paths are passed via CreateProcessW Unicode environment
+    // variables so non-ASCII user paths work regardless of the OEM code page.
+    // On failure, clean staging and relaunch the existing binary so the pilot
+    // is never left with a closed client.
+    let script = "@echo off\r\n\
          setlocal\r\n\
-         set \"SRC={staging_str}\"\r\n\
-         set \"DST={exe_dir_str}\"\r\n\
-         set \"EXE={target_exe_str}\"\r\n\
          for /L %%i in (1,1,30) do (\r\n\
-           copy /Y \"%SRC%\\orb-client.exe\" \"%EXE%\" >nul 2>&1 && goto copied\r\n\
+           copy /Y \"%ORB_UPD_SRC%\\orb-client.exe\" \"%ORB_UPD_EXE%\" >nul 2>&1 && goto copied\r\n\
            ping -n 2 127.0.0.1 >nul\r\n\
          )\r\n\
-         rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n\
-         start \"\" \"%EXE%\" --open-settings\r\n\
+         rmdir /S /Q \"%ORB_UPD_SRC%\" >nul 2>&1\r\n\
+         start \"\" \"%ORB_UPD_EXE%\" --open-settings\r\n\
          del /F /Q \"%~f0\" >nul 2>&1\r\n\
          exit /B 1\r\n\
          :copied\r\n\
-         xcopy /E /I /Y /Q \"%SRC%\\*\" \"%DST%\\\" >nul 2>&1\r\n\
-         rmdir /S /Q \"%SRC%\" >nul 2>&1\r\n\
-         start \"\" \"%EXE%\" --open-settings\r\n\
-         del /F /Q \"%~f0\" >nul 2>&1\r\n"
-    );
+         xcopy /E /I /Y /Q \"%ORB_UPD_SRC%\\*\" \"%ORB_UPD_DST%\\\" >nul 2>&1\r\n\
+         rmdir /S /Q \"%ORB_UPD_SRC%\" >nul 2>&1\r\n\
+         start \"\" \"%ORB_UPD_EXE%\" --open-settings\r\n\
+         del /F /Q \"%~f0\" >nul 2>&1\r\n";
 
     std::fs::write(&script_path, script)
         .map_err(|e| t_fmt("client.update_err_apply", &[&e.to_string()]))?;
 
     std::process::Command::new("cmd.exe")
         .args(["/C", &script_path.to_string_lossy()])
+        .env("ORB_UPD_SRC", staging_dir)
+        .env("ORB_UPD_DST", exe_dir)
+        .env("ORB_UPD_EXE", current_exe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
