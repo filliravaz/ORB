@@ -46,14 +46,31 @@ struct PendingUriMeta {
     created_at_ms: u64,
 }
 
+/// Maximum visible prefix length: fits the `orb_live_` token prefix.
+const MASK_PREFIX_MAX: usize = 9;
+/// Maximum visible suffix length.
+const MASK_SUFFIX_MAX: usize = 4;
+/// Minimum number of characters that must stay hidden behind the ellipsis.
+const MASK_HIDDEN_MIN: usize = 4;
+/// Placeholder used for tokens too short to show both ends safely.
+const MASK_FULL: &str = "••••••••";
+
 /// Mask a relay token for safe display in the confirmation card.
+///
+/// Long tokens show up to the first 9 characters (the `orb_live_` prefix) and
+/// the last 4 characters around an ellipsis. Shorter tokens shrink the visible
+/// prefix so at least four middle characters stay hidden; tokens of 10
+/// characters or fewer are fully masked.
 pub fn mask_token(token: &str) -> String {
     let chars: Vec<char> = token.chars().collect();
-    if chars.len() <= 10 {
-        return "••••••••".to_string();
+    let len = chars.len();
+    if len <= 10 {
+        return MASK_FULL.to_string();
     }
-    let prefix: String = chars.iter().take(9).collect();
-    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    let prefix_len = MASK_PREFIX_MAX.min(len - MASK_SUFFIX_MAX - MASK_HIDDEN_MIN);
+    let suffix_start = len - MASK_SUFFIX_MAX;
+    let prefix: String = chars[..prefix_len].iter().collect();
+    let suffix: String = chars[suffix_start..].iter().collect();
     format!("{prefix}…{suffix}")
 }
 
@@ -388,6 +405,82 @@ mod tests {
         assert!(!is_new_pending(Some(100), None));
         // Re-staging after a clear is a new prompt again.
         assert!(is_new_pending(None, Some(100)));
+    }
+
+    #[test]
+    fn mask_token_fully_masks_short_tokens() {
+        for token in [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "abcde",
+            "abcdef",
+            "abcdefgh",
+            "abcdefghi",
+            "abcdefghij",
+        ] {
+            let masked = mask_token(token);
+            assert_eq!(masked, MASK_FULL, "token {token:?}");
+            assert_ne!(masked, token, "token {token:?}");
+        }
+    }
+
+    #[test]
+    fn mask_token_hides_the_middle_around_lengths_11_to_13() {
+        let cases = [
+            ("abcdefghijk", "abc…hijk", "defg"),
+            ("abcdefghijkl", "abcd…ijkl", "efgh"),
+            ("abcdefghijklm", "abcde…jklm", "fghi"),
+            ("abcdefghijklmn", "abcdef…klmn", "ghij"),
+            ("abcdefghijklmno", "abcdefg…lmno", "hijk"),
+            ("abcdefghijklmnop", "abcdefgh…mnop", "ijkl"),
+            ("abcdefghijklmnopq", "abcdefghi…nopq", "jklm"),
+        ];
+        for (token, expected, hidden) in cases {
+            let masked = mask_token(token);
+            assert_eq!(masked, expected);
+            assert_ne!(masked, token);
+            assert!(!masked.contains(hidden), "{masked} leaked {hidden}");
+        }
+    }
+
+    #[test]
+    fn mask_token_keeps_real_token_prefix_and_suffix() {
+        let cases = [
+            ("orb_live_secret_xyz9", "orb_live_…xyz9", "secret_"),
+            (
+                "orb_live_first_token_1111",
+                "orb_live_…1111",
+                "first_token_",
+            ),
+        ];
+        for (token, expected, hidden) in cases {
+            let masked = mask_token(token);
+            assert_eq!(masked, expected);
+            assert_ne!(masked, token);
+            assert!(!masked.contains(hidden), "{masked} leaked {hidden}");
+        }
+    }
+
+    #[test]
+    fn mask_token_never_returns_the_original_token() {
+        let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        for len in 0..=alphabet.chars().count() {
+            let token: String = alphabet.chars().take(len).collect();
+            let masked = mask_token(&token);
+            assert_ne!(masked, token, "length {len}");
+            if len <= 10 {
+                assert_eq!(masked, MASK_FULL, "length {len}");
+            } else {
+                let chars: Vec<char> = token.chars().collect();
+                let prefix_len = MASK_PREFIX_MAX.min(len - MASK_SUFFIX_MAX - MASK_HIDDEN_MIN);
+                let hidden: String = chars[prefix_len..len - MASK_SUFFIX_MAX].iter().collect();
+                assert!(hidden.chars().count() >= MASK_HIDDEN_MIN, "length {len}");
+                assert!(!masked.contains(&hidden), "length {len} leaked {hidden:?}");
+            }
+        }
     }
 
     #[test]
