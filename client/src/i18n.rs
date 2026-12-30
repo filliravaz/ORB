@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 195] = [
+static EN: [(&str, &str); 200] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -136,6 +136,11 @@ static EN: [(&str, &str); 195] = [
     // client.* — hints / notices / buttons / pills / templates
     ("client.pilots_online", "{0} online"),
     ("client.btn_configure_conn", "Configure connection"),
+    ("client.btn_open_web", "Open web view"),
+    ("client.ctx_cut", "Cut"),
+    ("client.ctx_copy", "Copy"),
+    ("client.ctx_paste", "Paste"),
+    ("client.ctx_select_all", "Select all"),
     ("client.show", "Show"),
     ("client.hide", "Hide"),
     ("client.cancel", "Cancel"),
@@ -240,7 +245,7 @@ static EN: [(&str, &str); 195] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 195] = [
+static IT: [(&str, &str); 200] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -345,6 +350,11 @@ static IT: [(&str, &str); 195] = [
     // client.* — hints / notices / buttons / pills / templates
     ("client.pilots_online", "{0} online"),
     ("client.btn_configure_conn", "Configura connessione"),
+    ("client.btn_open_web", "Apri vista web"),
+    ("client.ctx_cut", "Taglia"),
+    ("client.ctx_copy", "Copia"),
+    ("client.ctx_paste", "Incolla"),
+    ("client.ctx_select_all", "Seleziona tutto"),
     ("client.show", "Mostra"),
     ("client.hide", "Nascondi"),
     ("client.cancel", "Annulla"),
