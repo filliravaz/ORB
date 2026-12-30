@@ -129,7 +129,7 @@ message FuelState {
   float boost_reserves = 3;   // 0..100
 }
 
-// Slower-changing ship, actor, combat, and resource telemetry sent at 1 Hz.
+// Ship, actor, combat, resource, and shard telemetry sent at 5 Hz by default.
 message StatusUpdate {
   string callsign = 1;
   string ship_name = 2;
@@ -148,7 +148,11 @@ message StatusUpdate {
   AmmoState ammo = 14;
   FuelState fuel = 15;
 
-  // Extensible key/value bag for contracts, QT ETA, and future SC telemetry fields.
+  // Game shard identifiers from debug telemetry (empty when unavailable).
+  string shard_id = 16;
+  string shard_name = 17;
+
+  // Extensible key/value bag for contracts, QT ETA, server FPS, and future SC telemetry fields.
   map<string, string> extra = 30;
 }
 
@@ -238,6 +242,17 @@ message ProfileDecision {
   bool approved = 2;
 }
 
+// Live shard status pushed to each connected pilot when shard assignments
+// or the admin-marked target ("op") shard changes.
+message ShardStatus {
+  string current_shard_label = 1;
+  string current_shard_region = 2;
+  string target_shard_label = 3;
+  string target_shard_region = 4;
+  bool on_target_shard = 5;
+  repeated string join_callsigns = 6;
+}
+
 message ServerPacket {
   uint64 timestamp_ms = 1;
   oneof payload {
@@ -246,6 +261,7 @@ message ServerPacket {
     FleetSummary summary = 4;
     ServerNotice notice = 5;
     TelemetryProfile profile = 6;
+    ShardStatus shard_status = 7;
   }
 }
 

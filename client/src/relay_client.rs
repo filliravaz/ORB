@@ -635,6 +635,16 @@ fn handle_server_packet(
             Some(server_packet::Payload::Notice(notice)) => {
                 guard.last_notice = Some(format!("[{}] {}", notice.level, notice.message));
             }
+            Some(server_packet::Payload::ShardStatus(s)) => {
+                guard.shard_status = crate::state::ShardStatusView {
+                    current_label: s.current_shard_label,
+                    current_region: s.current_shard_region,
+                    target_label: s.target_shard_label,
+                    target_region: s.target_shard_region,
+                    on_target: s.on_target_shard,
+                    join_callsigns: s.join_callsigns,
+                };
+            }
             // S9 consent flow: a pushed profile is NOT applied here — it is
             // stashed as the pending prompt (single slot; a strictly newer
             // revision replaces it, an older one is ignored). The active

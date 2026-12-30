@@ -107,12 +107,23 @@ pub fn is_version_mismatch(local: &str, remote: &str) -> bool {
     a != b
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShardStatusView {
+    pub current_label: String,
+    pub current_region: String,
+    pub target_label: String,
+    pub target_region: String,
+    pub on_target: bool,
+    pub join_callsigns: Vec<String>,
+}
+
 pub struct HudState {
     pub sc_status: LinkStatus,
     pub sc_auth_error: Option<String>,
     pub relay_status: LinkStatus,
     pub server_version: Option<String>,
     pub online_pilots: u32,
+    pub shard_status: ShardStatusView,
     pub interactive: bool,
     pub visible: bool,
     pub telemetry: TelemetryView,
@@ -141,6 +152,7 @@ impl Default for HudState {
             relay_status: LinkStatus::Disconnected,
             server_version: None,
             online_pilots: 0,
+            shard_status: ShardStatusView::default(),
             interactive: false,
             visible: true,
             telemetry: TelemetryView::default(),
@@ -163,14 +175,14 @@ pub type SharedHudState = Arc<Mutex<HudState>>;
 pub type SharedTelemetryProfile = Arc<RwLock<TelemetryProfile>>;
 
 impl TelemetryProfile {
-    /// Local fallback used before the server pushes its first profile: the
-    /// historical 5 Hz position / 1 Hz status cadence, nothing blacklisted and
+    /// Local fallback used before the server pushes its first profile:
+    /// 5 Hz position and 5 Hz status cadence, nothing blacklisted and
     /// no server callsign yet.
     pub fn client_default() -> Self {
         Self {
             revision: 0,
             position_hz: 5.0,
-            status_hz: 1.0,
+            status_hz: 5.0,
             disabled_fields: Vec::new(),
             disabled_categories: Vec::new(),
             callsign: String::new(),
@@ -392,7 +404,7 @@ mod tests {
         TelemetryProfile {
             revision: rev,
             position_hz: 5.0,
-            status_hz: 1.0,
+            status_hz: 5.0,
             disabled_fields: Vec::new(),
             disabled_categories: Vec::new(),
             callsign: String::new(),
