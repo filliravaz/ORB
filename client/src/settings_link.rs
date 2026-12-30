@@ -60,6 +60,9 @@ impl LiveState {
 pub enum UiCommand {
     Overlay { visible: bool, interactive: bool },
     DecideProfile { revision: u64, approved: bool },
+    /// Temporarily suspend/resume global hotkey registration while `--settings`
+    /// is recording a new keybind so currently-bound keys aren't swallowed.
+    MuteHotkeys(bool),
 }
 
 /// Reads JSON lines on a thread until the other process closes the pipe.
@@ -138,6 +141,8 @@ pub struct WindowEnd {
     outbound: tokio::sync::mpsc::Receiver<ClientPacket>,
     /// `(visible, interactive)` as the overlay process last knew it.
     overlay: Option<(bool, bool)>,
+    /// Last hotkey mute state sent to the overlay process.
+    hotkeys_muted: bool,
 }
 
 impl WindowEnd {
@@ -156,6 +161,16 @@ impl WindowEnd {
             command_tx: write_lines(to),
             outbound,
             overlay: None,
+            hotkeys_muted: false,
+        }
+    }
+
+    /// Ask the overlay process to suspend/resume global hotkeys (e.g. during
+    /// hotkey recording). Only emits a command when the state changes.
+    pub fn set_hotkeys_muted(&mut self, muted: bool) {
+        if self.hotkeys_muted != muted {
+            self.hotkeys_muted = muted;
+            let _ = self.command_tx.send(UiCommand::MuteHotkeys(muted));
         }
     }
 
@@ -254,6 +269,19 @@ mod tests {
         assert_eq!(
             wait_for(|| overlay.next_command()),
             UiCommand::DecideProfile { revision: 4, approved: true }
+        );
+
+        // Hotkey mute state transitions propagate once per change.
+        window.set_hotkeys_muted(true);
+        window.set_hotkeys_muted(true);
+        assert_eq!(
+            wait_for(|| overlay.next_command()),
+            UiCommand::MuteHotkeys(true)
+        );
+        window.set_hotkeys_muted(false);
+        assert_eq!(
+            wait_for(|| overlay.next_command()),
+            UiCommand::MuteHotkeys(false)
         );
     }
 }

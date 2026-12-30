@@ -53,6 +53,10 @@ pub struct ClientUiState {
     pub hotkey_error: Option<String>,
     pub hotkey_saved: bool,
     pub capture: Option<usize>,
+    /// Win32 VK codes that were already held when capture started (for edge
+    /// detection of virtual / Parsec / Stream Deck / F13–F24 / Numpad keys).
+    #[cfg(windows)]
+    pub capture_vk_down: std::collections::HashSet<u16>,
     pub overlay_x: i32,
     pub overlay_y: i32,
     pub overlay_w: u32,
@@ -93,6 +97,8 @@ impl ClientUiState {
             hotkey_error: None,
             hotkey_saved: false,
             capture: None,
+            #[cfg(windows)]
+            capture_vk_down: std::collections::HashSet::new(),
             overlay_x: overlay.x,
             overlay_y: overlay.y,
             overlay_w: overlay.w,
@@ -252,6 +258,9 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         });
 
     // Main content pane.
+    if app.ui.section != NavSection::Hotkeys && app.ui.capture.is_some() {
+        set_capture(app, None);
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 20)))
         .show(ctx, |ui| {
@@ -814,9 +823,11 @@ fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if action_btn(ui, t("client.save"), true) {
+                set_capture(app, None);
                 save_hotkeys(app);
             }
             if action_btn(ui, t("client.reset_defaults"), false) {
+                set_capture(app, None);
                 let d = HotkeyGroup::defaults();
                 app.ui.hotkeys = [
                     d.toggle_hud,
@@ -1282,7 +1293,7 @@ fn egui_key_to_binding(key: egui::Key) -> Option<String> {
     let fkey = name
         .strip_prefix('F')
         .and_then(|r| r.parse::<u8>().ok())
-        .is_some_and(|n| (1..=12).contains(&n));
+        .is_some_and(|n| (1..=24).contains(&n));
     if single_alnum || fkey {
         Some(name.to_string())
     } else {
@@ -1305,9 +1316,115 @@ fn format_combo(modifiers: &egui::Modifiers, key: &str) -> String {
     s
 }
 
+/// Bindable Win32 virtual-key ranges polled as a fallback during hotkey capture
+/// so virtual sources (Stream Deck, AutoHotkey, Parsec) and non-US keyboard
+/// layouts always capture the exact VK that `RegisterHotKey` listens for.
+#[cfg(windows)]
+fn tracked_capture_vks() -> impl Iterator<Item = u16> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_ESCAPE, VK_F1, VK_F24, VK_NUMPAD0, VK_NUMPAD9,
+    };
+    std::iter::once(VK_ESCAPE)
+        .chain(VK_F1..=VK_F24)
+        .chain(VK_NUMPAD0..=VK_NUMPAD9)
+        .chain(0x30u16..=0x39u16) // '0'..='9'
+        .chain(0x41u16..=0x5Au16) // 'A'..='Z'
+}
+
+#[cfg(windows)]
+fn win32_vk_to_binding(vk: u16) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_F1, VK_F24, VK_NUMPAD0, VK_NUMPAD9,
+    };
+    if (VK_F1..=VK_F24).contains(&vk) {
+        Some(format!("F{}", vk - VK_F1 + 1))
+    } else if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) {
+        Some(format!("NUMPAD{}", vk - VK_NUMPAD0))
+    } else if (0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk) {
+        Some((vk as u8 as char).to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn snapshot_capture_vks(down: &mut std::collections::HashSet<u16>) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    down.clear();
+    // Clear latched low-bit state on modifiers as well so prior taps don't bleed in.
+    for mod_vk in [VK_CONTROL, VK_MENU, VK_SHIFT] {
+        let _ = unsafe { GetAsyncKeyState(mod_vk as i32) };
+    }
+    for vk in tracked_capture_vks() {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        if (state & (0x8000u16 as i16)) != 0 {
+            down.insert(vk);
+        }
+    }
+}
+
+/// Poll Win32 VK state for a newly pressed key (including fast virtual taps
+/// from Stream Deck / Parsec that set the latched low bit `0x0001`).
+/// Returns `Some(None)` if Escape was pressed (cancel), or `Some(Some((key, mods)))`.
+#[cfg(windows)]
+fn poll_win32_vk_capture(
+    down: &mut std::collections::HashSet<u16>,
+) -> Option<Option<(String, egui::Modifiers)>> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+    };
+
+    let mut triggered: Option<(u16, bool)> = None;
+    for vk in tracked_capture_vks() {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        let is_down = (state & (0x8000u16 as i16)) != 0;
+        let latched = (state & 0x0001) != 0;
+        let was_down = down.contains(&vk);
+
+        if is_down {
+            down.insert(vk);
+        } else {
+            down.remove(&vk);
+        }
+
+        if triggered.is_none() && !was_down && (is_down || latched) {
+            triggered = Some((vk, is_down));
+        }
+    }
+
+    let (vk, still_down) = triggered?;
+    if vk == VK_ESCAPE {
+        return Some(None);
+    }
+    let key_str = win32_vk_to_binding(vk)?;
+
+    let mod_active = |mod_vk: u16| -> bool {
+        let state = unsafe { GetAsyncKeyState(mod_vk as i32) };
+        let is_down = (state & (0x8000u16 as i16)) != 0;
+        let latched = (state & 0x0001) != 0;
+        // If the key is already released (instant virtual tap), also accept latched modifiers.
+        is_down || (!still_down && latched)
+    };
+    let modifiers = egui::Modifiers {
+        ctrl: mod_active(VK_CONTROL),
+        alt: mod_active(VK_MENU),
+        shift: mod_active(VK_SHIFT),
+        ..Default::default()
+    };
+    Some(Some((key_str, modifiers)))
+}
+
 fn set_capture(app: &mut OrbHudApp, idx: Option<usize>) {
     app.ui.capture = idx;
     app.hotkeys.set_muted(idx.is_some());
+    #[cfg(windows)]
+    if idx.is_some() {
+        snapshot_capture_vks(&mut app.ui.capture_vk_down);
+    } else {
+        app.ui.capture_vk_down.clear();
+    }
 }
 
 fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
@@ -1316,48 +1433,89 @@ fn poll_hotkey_capture(ui: &egui::Ui, app: &mut OrbHudApp) {
     };
     ui.ctx().request_repaint();
 
-    let press = ui.input(|i| {
+    // 1. Check egui key events first (preserves exact WM_KEYDOWN modifier snapshot).
+    //    Falls back to `physical_key` when the logical `key` is non-alphanumeric
+    //    (e.g. non-US keyboard layouts or SHIFT+digit symbols over Parsec).
+    let egui_press = ui.input(|i| {
         i.events.iter().find_map(|e| match e {
             egui::Event::Key {
                 key,
+                physical_key,
                 pressed: true,
                 modifiers,
                 ..
-            } => Some((*key, *modifiers)),
+            } => {
+                if *key == egui::Key::Escape || *physical_key == Some(egui::Key::Escape) {
+                    return Some(None);
+                }
+                let bound = egui_key_to_binding(*key)
+                    .or_else(|| physical_key.and_then(egui_key_to_binding))?;
+                Some(Some((bound, *modifiers)))
+            }
             _ => None,
         })
     });
-    let Some((key, modifiers)) = press else {
+
+    // 2. On Windows, also poll Win32 VK state when focused. This distinguishes
+    //    NUMPAD0..9 from top-row digits and catches virtual key injections
+    //    (Stream Deck, Parsec, F13–F24) even when winit/egui drops them.
+    #[cfg(windows)]
+    let win32_press = if ui.input(|i| i.focused) {
+        poll_win32_vk_capture(&mut app.ui.capture_vk_down)
+    } else {
+        None
+    };
+
+    #[cfg(windows)]
+    let captured = match (win32_press, egui_press) {
+        // Cancel if either path observed Escape.
+        (Some(None), _) | (_, Some(None)) => {
+            set_capture(app, None);
+            return;
+        }
+        // Prefer Win32 VK name (matches RegisterHotKey on AZERTY/QWERTZ/Numpad/F13–F24)
+        // combined with egui's exact WM_KEYDOWN modifier snapshot when both fired.
+        (Some(Some((wk, _))), Some(Some((_, em)))) => Some((wk, em)),
+        (None, Some(Some(pair))) => Some(pair),
+        (Some(Some(pair)), None) => Some(pair),
+        (None, None) => None,
+    };
+
+    #[cfg(not(windows))]
+    let captured = match egui_press {
+        Some(None) => {
+            set_capture(app, None);
+            return;
+        }
+        Some(Some(pair)) => Some(pair),
+        None => None,
+    };
+
+    let Some((key_str, modifiers)) = captured else {
         return;
     };
 
-    if key == egui::Key::Escape {
-        set_capture(app, None);
-        return;
-    }
-    if let Some(key_str) = egui_key_to_binding(key) {
-        let combo = format_combo(&modifiers, &key_str);
-        app.ui.hotkeys[idx] = combo.clone();
-        set_capture(app, None);
-        app.ui.hotkey_saved = false;
-        let actions = [
-            HotkeyAction::ToggleHud,
-            HotkeyAction::ToggleInteract,
-            HotkeyAction::CallForHelp,
-            HotkeyAction::AckAlert,
-            HotkeyAction::ToggleSettings,
-        ];
-        let bindings = [
-            (actions[0], app.ui.hotkeys[0].as_str()),
-            (actions[1], app.ui.hotkeys[1].as_str()),
-            (actions[2], app.ui.hotkeys[2].as_str()),
-            (actions[3], app.ui.hotkeys[3].as_str()),
-            (actions[4], app.ui.hotkeys[4].as_str()),
-        ];
-        app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx).map(|other| {
-            t_fmt("hotkey.conflict", &[&combo, other.label(), actions[idx].label()])
-        });
-    }
+    let combo = format_combo(&modifiers, &key_str);
+    app.ui.hotkeys[idx] = combo.clone();
+    set_capture(app, None);
+    app.ui.hotkey_saved = false;
+    let actions = [
+        HotkeyAction::ToggleHud,
+        HotkeyAction::ToggleInteract,
+        HotkeyAction::CallForHelp,
+        HotkeyAction::AckAlert,
+        HotkeyAction::ToggleSettings,
+    ];
+    let bindings = [
+        (actions[0], app.ui.hotkeys[0].as_str()),
+        (actions[1], app.ui.hotkeys[1].as_str()),
+        (actions[2], app.ui.hotkeys[2].as_str()),
+        (actions[3], app.ui.hotkeys[3].as_str()),
+        (actions[4], app.ui.hotkeys[4].as_str()),
+    ];
+    app.ui.hotkey_error = hotkeys::find_conflict(&combo, &bindings, idx).map(|other| {
+        t_fmt("hotkey.conflict", &[&combo, other.label(), actions[idx].label()])
+    });
 }
 
 fn set_flag(list: &mut Vec<String>, item: &str, present: bool) {
@@ -1412,6 +1570,8 @@ mod tests {
     #[test]
     fn key_mapping_accepts_bindable_keys() {
         assert_eq!(egui_key_to_binding(egui::Key::F12).as_deref(), Some("F12"));
+        assert_eq!(egui_key_to_binding(egui::Key::F13).as_deref(), Some("F13"));
+        assert_eq!(egui_key_to_binding(egui::Key::F24).as_deref(), Some("F24"));
         assert_eq!(egui_key_to_binding(egui::Key::F1).as_deref(), Some("F1"));
         assert_eq!(egui_key_to_binding(egui::Key::J).as_deref(), Some("J"));
         assert_eq!(egui_key_to_binding(egui::Key::Num7).as_deref(), Some("7"));
@@ -1419,9 +1579,23 @@ mod tests {
 
     #[test]
     fn key_mapping_rejects_unbindable_keys() {
-        assert_eq!(egui_key_to_binding(egui::Key::F13), None);
+        assert_eq!(egui_key_to_binding(egui::Key::F25), None);
         assert_eq!(egui_key_to_binding(egui::Key::ArrowUp), None);
         assert_eq!(egui_key_to_binding(egui::Key::Space), None);
         assert_eq!(egui_key_to_binding(egui::Key::Enter), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_vk_to_binding_maps_extended_f_keys_and_numpad() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_F13, VK_F24, VK_NUMPAD0, VK_NUMPAD9,
+        };
+        assert_eq!(win32_vk_to_binding(VK_F13).as_deref(), Some("F13"));
+        assert_eq!(win32_vk_to_binding(VK_F24).as_deref(), Some("F24"));
+        assert_eq!(win32_vk_to_binding(VK_NUMPAD0).as_deref(), Some("NUMPAD0"));
+        assert_eq!(win32_vk_to_binding(VK_NUMPAD9).as_deref(), Some("NUMPAD9"));
+        assert_eq!(win32_vk_to_binding(b'H' as u16).as_deref(), Some("H"));
+        assert_eq!(win32_vk_to_binding(b'5' as u16).as_deref(), Some("5"));
     }
 }

@@ -34,14 +34,20 @@ pub struct HotkeySpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyKey {
+    /// Function keys F1–F24 (Win32 `VK_F1..=VK_F24`).
     F(u8),
+    /// Numpad digits NUMPAD0–NUMPAD9 (Win32 `VK_NUMPAD0..=VK_NUMPAD9`).
+    Numpad(u8),
+    /// ASCII alphanumeric key `'A'..='Z'` or `'0'..='9'`.
     Char(char),
 }
 
-/// Parse `CTRL+SHIFT+F12` / `F9` / `J` into a [`HotkeySpec`].
+/// Parse `CTRL+SHIFT+F12` / `F13` / `NUMPAD5` / `J` into a [`HotkeySpec`].
 ///
-/// Rejects unknown function keys (`F13`), empty key parts (`CTRL+`) and
-/// non-alphanumeric single characters.
+/// Supports `F1`–`F24`, `NUMPAD0`–`NUMPAD9` (or `NUM0`–`NUM9`), and ASCII
+/// alphanumeric keys with optional `CTRL`, `ALT`, `SHIFT` modifiers.
+/// Rejects out-of-range function keys (`F0`, `F25`), empty key parts (`CTRL+`),
+/// and non-alphanumeric single characters.
 pub fn parse_hotkey(spec: &str) -> Option<HotkeySpec> {
     let mut ctrl = false;
     let mut alt = false;
@@ -73,10 +79,20 @@ pub fn parse_hotkey(spec: &str) -> Option<HotkeySpec> {
     let upper = key_part.to_ascii_uppercase();
     let key = if let Some(rest) = upper.strip_prefix('F').filter(|r| !r.is_empty()) {
         let n: u8 = rest.parse().ok()?;
-        if !(1..=12).contains(&n) {
+        if !(1..=24).contains(&n) {
             return None;
         }
         HotkeyKey::F(n)
+    } else if let Some(rest) = upper
+        .strip_prefix("NUMPAD")
+        .or_else(|| upper.strip_prefix("NUM"))
+        .filter(|r| !r.is_empty())
+    {
+        let n: u8 = rest.parse().ok()?;
+        if n > 9 {
+            return None;
+        }
+        HotkeyKey::Numpad(n)
     } else if upper.chars().count() == 1 {
         let c = upper.chars().next()?;
         if !c.is_ascii_alphanumeric() {
@@ -116,8 +132,9 @@ pub fn validate(bindings: &[(HotkeyAction, &str)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns `true` if `spec` is an unmodified function key (F1..F12), which
-/// overlaps with Star Citizen's default F-key bindings.
+/// Returns `true` if `spec` is an unmodified function key (`F1`..`F12`), which
+/// overlaps with Star Citizen's default F-key bindings. Extended keys
+/// (`F13`..`F24`) do not overlap with Star Citizen defaults.
 pub fn is_bare_f_key(spec: &str) -> bool {
     matches!(
         parse_hotkey(spec),
@@ -125,7 +142,7 @@ pub fn is_bare_f_key(spec: &str) -> bool {
             ctrl: false,
             alt: false,
             shift: false,
-            key: HotkeyKey::F(_),
+            key: HotkeyKey::F(1..=12),
         })
     )
 }
@@ -214,6 +231,7 @@ fn run_win32_hotkeys(
     tx: mpsc::UnboundedSender<HotkeyAction>,
     mut cfg_rx: mpsc::UnboundedReceiver<HotkeyMsg>,
 ) {
+    use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
     };
@@ -232,7 +250,10 @@ fn run_win32_hotkeys(
                 // SAFETY: RegisterHotKey with NULL HWND registers thread-level hotkeys.
                 let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), action as i32, mods | MOD_NOREPEAT, vk) };
                 if ok == 0 {
-                    tracing::warn!("Failed to register global hotkey '{key_str}' for {action:?}");
+                    let err = unsafe { GetLastError() };
+                    tracing::warn!(
+                        "Failed to register global hotkey '{key_str}' (vk=0x{vk:02X}, mods=0x{mods:X}) for {action:?} (Win32 error {err})"
+                    );
                 } else {
                     tracing::info!("Registered global hotkey '{key_str}' for {action:?}");
                     registered.push((action, mods | MOD_NOREPEAT, vk));
@@ -324,8 +345,7 @@ fn bindings_of(cfg: &HotkeyConfig) -> [(HotkeyAction, &str); 5] {
 #[cfg(windows)]
 fn to_win32(spec: &str) -> Option<(u32, u32)> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4,
-        VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
+        MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F1, VK_NUMPAD0,
     };
 
     let s = parse_hotkey(spec)?;
@@ -340,20 +360,12 @@ fn to_win32(spec: &str) -> Option<(u32, u32)> {
         mods |= MOD_SHIFT;
     }
     let vk = match s.key {
-        HotkeyKey::F(1) => VK_F1 as u32,
-        HotkeyKey::F(2) => VK_F2 as u32,
-        HotkeyKey::F(3) => VK_F3 as u32,
-        HotkeyKey::F(4) => VK_F4 as u32,
-        HotkeyKey::F(5) => VK_F5 as u32,
-        HotkeyKey::F(6) => VK_F6 as u32,
-        HotkeyKey::F(7) => VK_F7 as u32,
-        HotkeyKey::F(8) => VK_F8 as u32,
-        HotkeyKey::F(9) => VK_F9 as u32,
-        HotkeyKey::F(10) => VK_F10 as u32,
-        HotkeyKey::F(11) => VK_F11 as u32,
-        HotkeyKey::F(12) => VK_F12 as u32,
+        // Win32 VK_F1 (0x70) through VK_F24 (0x87) are contiguous.
+        HotkeyKey::F(n @ 1..=24) => VK_F1 as u32 + (n as u32 - 1),
+        // Win32 VK_NUMPAD0 (0x60) through VK_NUMPAD9 (0x69) are contiguous.
+        HotkeyKey::Numpad(n @ 0..=9) => VK_NUMPAD0 as u32 + n as u32,
         HotkeyKey::Char(c) => c as u32,
-        HotkeyKey::F(_) => return None,
+        HotkeyKey::F(_) | HotkeyKey::Numpad(_) => return None,
     };
     Some((mods, vk))
 }
@@ -366,6 +378,15 @@ mod tests {
     fn parse_simple() {
         let s = parse_hotkey("F9").unwrap();
         assert_eq!(s, HotkeySpec { ctrl: false, alt: false, shift: false, key: HotkeyKey::F(9) });
+        // Bare 'F' must still parse as the letter F, not a malformed F-key.
+        assert_eq!(
+            parse_hotkey("F").unwrap(),
+            HotkeySpec { ctrl: false, alt: false, shift: false, key: HotkeyKey::Char('F') }
+        );
+        assert_eq!(
+            parse_hotkey("CTRL+F").unwrap(),
+            HotkeySpec { ctrl: true, alt: false, shift: false, key: HotkeyKey::Char('F') }
+        );
     }
 
     #[test]
@@ -376,8 +397,44 @@ mod tests {
     }
 
     #[test]
+    fn parse_extended_f_keys_and_numpad() {
+        assert_eq!(
+            parse_hotkey("F13").unwrap(),
+            HotkeySpec { ctrl: false, alt: false, shift: false, key: HotkeyKey::F(13) }
+        );
+        assert_eq!(
+            parse_hotkey("CTRL+SHIFT+F24").unwrap(),
+            HotkeySpec { ctrl: true, alt: false, shift: true, key: HotkeyKey::F(24) }
+        );
+        assert_eq!(
+            parse_hotkey("NUMPAD5").unwrap(),
+            HotkeySpec { ctrl: false, alt: false, shift: false, key: HotkeyKey::Numpad(5) }
+        );
+        assert_eq!(
+            parse_hotkey("ALT+NUM0").unwrap(),
+            HotkeySpec { ctrl: false, alt: true, shift: false, key: HotkeyKey::Numpad(0) }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn to_win32_maps_f13_to_f24_and_numpad() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            MOD_CONTROL, MOD_SHIFT, VK_F13, VK_F24, VK_NUMPAD0, VK_NUMPAD9,
+        };
+        assert_eq!(to_win32("F13"), Some((0, VK_F13 as u32)));
+        assert_eq!(
+            to_win32("CTRL+SHIFT+F24"),
+            Some((MOD_CONTROL | MOD_SHIFT, VK_F24 as u32))
+        );
+        assert_eq!(to_win32("NUMPAD0"), Some((0, VK_NUMPAD0 as u32)));
+        assert_eq!(to_win32("NUMPAD9"), Some((0, VK_NUMPAD9 as u32)));
+    }
+
+    #[test]
     fn parse_rejects_bad() {
-        assert!(parse_hotkey("F13").is_none());
+        assert!(parse_hotkey("F25").is_none());
+        assert!(parse_hotkey("NUMPAD10").is_none());
         assert!(parse_hotkey("CTRL+").is_none());
         assert!(parse_hotkey("").is_none());
         assert!(parse_hotkey("F0").is_none());
@@ -411,7 +468,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_invalid_syntax() {
-        let err = validate(&[(HotkeyAction::ToggleHud, "F13")]).unwrap_err();
+        let err = validate(&[(HotkeyAction::ToggleHud, "F25")]).unwrap_err();
         assert!(err.contains(crate::i18n::t("hotkey.toggle_hud")), "{err}");
         assert!(validate(&[(HotkeyAction::ToggleHud, "CTRL+")]).is_err());
     }
@@ -447,7 +504,7 @@ mod tests {
     #[test]
     fn find_conflict_invalid_captured_is_none() {
         let bindings = [(HotkeyAction::ToggleHud, "F8")];
-        assert_eq!(find_conflict("F13", &bindings, 0), None);
+        assert_eq!(find_conflict("F25", &bindings, 0), None);
     }
 
     #[test]
@@ -455,11 +512,16 @@ mod tests {
         let defaults = HotkeyConfig::default();
         assert!(has_sc_f_key_overlap(&defaults));
 
+        // Extended F13–F24 do not overlap with Star Citizen's F1–F12 defaults.
+        assert!(!is_bare_f_key("F13"));
+        assert!(!is_bare_f_key("F24"));
+        assert!(is_bare_f_key("F12"));
+
         let safe = HotkeyConfig {
-            toggle_hud: "CTRL+SHIFT+H".into(),
-            toggle_interact: "CTRL+SHIFT+I".into(),
-            call_for_help: "CTRL+SHIFT+K".into(),
-            ack_alert: "CTRL+SHIFT+A".into(),
+            toggle_hud: "F13".into(),
+            toggle_interact: "F14".into(),
+            call_for_help: "F15".into(),
+            ack_alert: "F16".into(),
             toggle_settings: "CTRL+SHIFT+F12".into(),
         };
         assert!(!has_sc_f_key_overlap(&safe));
