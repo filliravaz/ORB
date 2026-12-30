@@ -1,0 +1,267 @@
+//! Custom `orb://` URI protocol handler for one-click relay setup
+//! (`orb://connect?server=<url>&token=<token>`).
+//!
+//! On Windows, `register_protocol_handler()` writes per-user registry keys under
+//! `HKCU\Software\Classes\orb` (no administrator privileges required) so clicking
+//! an `orb://` link in the browser launches `orb-client.exe "%1"`.
+
+use crate::store::db::{SECRET_RELAY_TOKEN, Store};
+use crate::store::settings;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectLink {
+    pub server: String,
+    pub token: String,
+}
+
+/// Extract the first `orb://...` argument from CLI args, if any.
+pub fn find_uri_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .skip(1)
+        .find(|a| a.len() >= 6 && a[..6].eq_ignore_ascii_case("orb://"))
+}
+
+/// Parse and validate an `orb://connect?server=...&token=...` URI.
+pub fn parse_connect_uri(raw: &str) -> Result<ConnectLink, String> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("orb://")
+        .or_else(|| trimmed.strip_prefix("ORB://"))
+        .or_else(|| {
+            if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("orb://") {
+                Some(&trimmed[6..])
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "URI must start with orb://".to_string())?;
+
+    let (action, query) = rest
+        .split_once('?')
+        .ok_or_else(|| "Missing query parameters in orb:// URI".to_string())?;
+
+    let action = action.trim_end_matches('/');
+    if !action.eq_ignore_ascii_case("connect") {
+        return Err(format!("Unsupported orb:// action '{action}'"));
+    }
+
+    let mut server: Option<String> = None;
+    let mut token: Option<String> = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let val = percent_decode(v)?;
+        match k.to_ascii_lowercase().as_str() {
+            "server" | "relay" => server = Some(val),
+            "token" => token = Some(val),
+            _ => {}
+        }
+    }
+
+    let server = server
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing 'server' parameter".to_string())?;
+    let token = token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "Missing 'token' parameter".to_string())?;
+
+    validate_server_url(&server)?;
+    validate_token(&token)?;
+
+    Ok(ConnectLink { server, token })
+}
+
+fn validate_server_url(server: &str) -> Result<(), String> {
+    if server.len() > 512 || server.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid server URL".into());
+    }
+    let lower = server.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("wss://")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("ws://localhost")
+        || lower.starts_with("ws://127.0.0.1");
+    if !allowed {
+        return Err("Server URL must use https:// or wss://".into());
+    }
+    Ok(())
+}
+
+fn validate_token(token: &str) -> Result<(), String> {
+    if token.len() > 512 || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid relay token".into());
+    }
+    Ok(())
+}
+
+fn percent_decode(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("Truncated percent-encoding".into());
+            }
+            let hi = hex_val(bytes[i + 1]).ok_or_else(|| "Invalid percent-encoding".to_string())?;
+            let lo = hex_val(bytes[i + 2]).ok_or_else(|| "Invalid percent-encoding".to_string())?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "URI parameter is not valid UTF-8".to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Persist a validated [`ConnectLink`] into SQLite so both a fresh start and
+/// an already-running daemon immediately pick up the new relay address + token.
+pub fn apply_connect_uri(store: &Store, link: &ConnectLink) -> Result<(), String> {
+    store
+        .secret_set(SECRET_RELAY_TOKEN, link.token.as_bytes())
+        .map_err(|e| format!("Failed to store relay token: {e}"))?;
+    let mut general = settings::get_general(store).unwrap_or_default();
+    general.server_grpc_addr = link.server.clone();
+    settings::set_general(store, &general)
+        .map_err(|e| format!("Failed to store relay address: {e}"))?;
+    Ok(())
+}
+
+/// Register the `orb://` protocol handler under `HKCU\Software\Classes\orb`
+/// (per-user, no elevation needed). Safe to call on every startup so moving or
+/// updating `orb-client.exe` keeps the command path current.
+#[cfg(windows)]
+pub fn register_protocol_handler() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+    };
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let command = format!("\"{}\" \"%1\"", exe.display());
+
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn set_reg_sz(subkey: &str, name: Option<&str>, value: &str) -> bool {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let subkey_w = wide(subkey);
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            return false;
+        }
+        let name_w = name.map(wide);
+        let val_w = wide(value);
+        let ok = unsafe {
+            RegSetValueExW(
+                hkey,
+                name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                0,
+                REG_SZ,
+                val_w.as_ptr() as *const u8,
+                (val_w.len() * 2) as u32,
+            ) == 0
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        ok
+    }
+
+    let ok = set_reg_sz("Software\\Classes\\orb", None, "URL:ORB Protocol")
+        && set_reg_sz("Software\\Classes\\orb", Some("URL Protocol"), "")
+        && set_reg_sz("Software\\Classes\\orb\\shell\\open\\command", None, &command);
+    if !ok {
+        tracing::warn!("Failed to register orb:// URI protocol handler in HKCU");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn register_protocol_handler() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_valid_connect_uri() {
+        let uri = "orb://connect?server=https%3A%2F%2Forb.example.org%2Fgrpc&token=orb_live_abc123";
+        let link = parse_connect_uri(uri).unwrap();
+        assert_eq!(link.server, "https://orb.example.org/grpc");
+        assert_eq!(link.token, "orb_live_abc123");
+    }
+
+    #[test]
+    fn parse_accepts_trailing_slash_and_localhost() {
+        let uri = "ORB://connect/?server=http%3A%2F%2Flocalhost%3A5001&token=orb_live_dev";
+        let link = parse_connect_uri(uri).unwrap();
+        assert_eq!(link.server, "http://localhost:5001");
+        assert_eq!(link.token, "orb_live_dev");
+    }
+
+    #[test]
+    fn parse_rejects_unsafe_or_malformed_uris() {
+        assert!(parse_connect_uri("https://orb.example.org").is_err());
+        assert!(parse_connect_uri("orb://other?server=https://a&token=b").is_err());
+        assert!(parse_connect_uri("orb://connect?server=file:///etc/passwd&token=abc").is_err());
+        assert!(parse_connect_uri("orb://connect?server=http://evil.com&token=abc").is_err());
+        assert!(parse_connect_uri("orb://connect?server=https://orb.example.org").is_err());
+        assert!(parse_connect_uri("orb://connect?server=https://orb.example.org&token=").is_err());
+    }
+
+    #[test]
+    fn apply_connect_uri_persists_server_and_encrypted_token() {
+        let db_path = std::env::temp_dir().join(format!(
+            "orb-uri-link-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let store = Store::open_at(&db_path).unwrap();
+        let link = ConnectLink {
+            server: "https://orb.example.org/grpc".into(),
+            token: "orb_live_secret_xyz".into(),
+        };
+        apply_connect_uri(&store, &link).unwrap();
+
+        let general = settings::get_general(&store).unwrap();
+        assert_eq!(general.server_grpc_addr, "https://orb.example.org/grpc");
+        let saved_token = store.secret_get(SECRET_RELAY_TOKEN).unwrap().unwrap();
+        assert_eq!(String::from_utf8(saved_token).unwrap(), "orb_live_secret_xyz");
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+    }
+}

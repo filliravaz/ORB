@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  ExternalLink,
   Gamepad2,
   KeyRound,
   Monitor,
@@ -27,19 +28,19 @@ interface StepMeta {
 const STEPS: StepMeta[] = [
   {
     id: 0,
-    shortLabel: '1. Token & URL',
-    title: 'Copy your relay token & server URL',
+    shortLabel: '1. One-click link',
+    title: 'Create token & click "One-click setup"',
     caption:
-      'In this dashboard, create a personal relay token and copy the live gRPC relay address.',
+      'Generate your relay token here, then click "One-click setup in ORB Client" to send the relay URL and token via orb://.',
     durationMs: 4800,
   },
   {
     id: 1,
-    shortLabel: '2. Connect Relay',
-    title: 'Paste token & URL in ORB Control Center',
+    shortLabel: '2. Relay ONLINE',
+    title: 'ORB Client auto-fills & connects',
     caption:
-      'Open Connection → Relay account, paste both values, and click Save until ORB Relay turns ONLINE.',
-    durationMs: 5400,
+      'ORB Client applies the orb:// link automatically and turns ORB Relay ONLINE (manual copy/paste also works).',
+    durationMs: 5200,
   },
   {
     id: 2,
@@ -395,9 +396,8 @@ function SceneWebsiteToken({
   progress: number;
   relayAddress: string;
 }) {
-  const tokenCreated = progress >= 0.28;
-  const tokenCopied = progress >= 0.56;
-  const urlCopied = progress >= 0.82;
+  const tokenCreated = progress >= 0.26;
+  const oneClickLaunched = progress >= 0.64;
 
   return (
     <div className="rounded-lg border border-white/[0.1] bg-[#12141a] overflow-hidden shadow-lg">
@@ -434,9 +434,9 @@ function SceneWebsiteToken({
           </span>
         </div>
 
-        {/* Revealed Token Box */}
+        {/* Revealed Token + One-Click Button */}
         <div
-          className={`rounded-lg border p-2.5 transition-all duration-300 ${
+          className={`rounded-lg border p-2.5 space-y-2.5 transition-all duration-300 ${
             tokenCreated
               ? 'bg-emerald-500/[0.06] border-emerald-500/35 opacity-100 translate-y-0'
               : 'bg-[#0e1015] border-dashed border-white/[0.08] opacity-45'
@@ -448,59 +448,36 @@ function SceneWebsiteToken({
                 ? 'orb_live_7f3c9a2e4b8d1056f2a9c4e18b73'
                 : 'Click "Create relay token" to generate…'}
             </code>
+            <span className="shrink-0 inline-flex items-center gap-1 rounded px-2 py-1 text-[10.5px] font-medium bg-[#171a22] text-[#94a3b8] border border-white/[0.08]">
+              <Copy className="w-3 h-3" strokeWidth={1.75} />
+              Copy
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span
-              className={`shrink-0 inline-flex items-center gap-1 rounded px-2 py-1 text-[10.5px] font-medium transition-all duration-200 ${
-                tokenCopied
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[11px] font-semibold transition-all duration-200 ${
+                oneClickLaunched
                   ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
                   : tokenCreated
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 ring-2 ring-emerald-400/50'
+                    ? 'bg-sky-500 text-[#0c0d10] ring-2 ring-sky-400/60 scale-[1.03]'
                     : 'bg-[#171a22] text-[#64748b] border border-white/[0.08]'
               }`}
             >
-              {tokenCopied ? (
+              {oneClickLaunched ? (
                 <>
-                  <Check className="w-3 h-3" strokeWidth={2.2} />
-                  Copied
+                  <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
+                  Opening ORB Client…
                 </>
               ) : (
                 <>
-                  <Copy className="w-3 h-3" strokeWidth={1.75} />
-                  Copy
+                  <ExternalLink className="w-3.5 h-3.5" strokeWidth={2} />
+                  One-click setup in ORB Client
                 </>
               )}
             </span>
-          </div>
-        </div>
-
-        {/* Live Relay Endpoint Row */}
-        <div className="space-y-1">
-          <div className="text-[10.5px] text-[#94a3b8]">
-            gRPC Relay Endpoint
-          </div>
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#0e1015] border border-white/[0.1] px-2.5 py-2">
-            <code className="text-[11px] mono-telemetry text-sky-200 truncate">
-              {relayAddress}
-            </code>
-            <span
-              className={`shrink-0 inline-flex items-center gap-1 rounded px-2 py-1 text-[10.5px] font-medium transition-all duration-200 ${
-                urlCopied
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                  : tokenCopied
-                    ? 'bg-[#171a22] text-[#f1f5f9] border border-sky-400/50 ring-2 ring-sky-400/40'
-                    : 'bg-[#171a22] text-[#94a3b8] border border-white/[0.08]'
-              }`}
-            >
-              {urlCopied ? (
-                <>
-                  <Check className="w-3 h-3" strokeWidth={2.2} />
-                  Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3 h-3" strokeWidth={1.75} />
-                  Copy
-                </>
-              )}
+            <span className="text-[10px] mono-telemetry text-sky-300/90 truncate max-w-[240px]">
+              orb://connect?server={relayAddress}
             </span>
           </div>
         </div>
@@ -679,30 +656,28 @@ function SceneClientRelay({
           </div>
         </div>
 
-        {/* Save Button & Feedback */}
+        {/* Auto-applied orb:// status */}
         <div className="flex items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1 rounded px-3 py-1 text-[11px] font-medium transition-all duration-200 ${
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[10.5px] font-medium transition-all duration-200 ${
                 saved
                   ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                  : urlPasted
-                    ? 'bg-sky-500 text-[#0c0d10] ring-2 ring-sky-400/60 scale-[1.03]'
-                    : 'bg-sky-500/25 text-sky-300 border border-sky-400/30'
+                  : 'bg-sky-500/20 text-sky-300 border border-sky-400/35'
               }`}
             >
               {saved ? (
                 <>
                   <Check className="w-3 h-3" strokeWidth={2.2} />
-                  Saved
+                  Applied via orb://
                 </>
               ) : (
-                'Save'
+                'Connecting via orb://…'
               )}
             </span>
             {saved && (
               <span className="text-[10.5px] text-emerald-300">
-                Account saved — relay online
+                Relay ONLINE
               </span>
             )}
           </div>

@@ -13,6 +13,8 @@ mod store;
 mod throttler;
 mod tray;
 mod ui;
+mod updater;
+mod uri_link;
 mod win32_hud;
 mod win32_overlay;
 
@@ -38,6 +40,7 @@ fn main() -> eframe::Result<()> {
     let debug_mode = std::env::args().any(|a| a == "--debug");
     let settings_only = std::env::args().any(|a| a == "--settings");
     let open_settings_on_start = std::env::args().any(|a| a == "--open-settings");
+    let incoming_uri = uri_link::find_uri_arg(std::env::args());
     if debug_mode {
         win32_overlay::alloc_debug_console();
         tracing_subscriber::fmt()
@@ -49,11 +52,8 @@ fn main() -> eframe::Result<()> {
         tracing::info!("ORB debug console enabled (--debug)");
     }
 
-    // The `--settings` window is a child of the running instance, so it always starts.
-    #[cfg(windows)]
-    if !settings_only && !win32_hud::claim_single_instance() {
-        return Ok(());
-    }
+    // Keep the per-user `orb://` protocol handler registered for one-click setup.
+    uri_link::register_protocol_handler();
 
     // S2: the SQLite store is the source of truth; the TOML is migrated once.
     let store = match Store::open() {
@@ -63,6 +63,38 @@ fn main() -> eframe::Result<()> {
             Arc::new(Mutex::new(Store::open_at(&store::db::exe_dir().join("orb.db")).unwrap()))
         }
     };
+
+    // If invoked via an `orb://connect?...` URI, persist the relay endpoint and
+    // token immediately so either an already-running daemon hot-reloads them or
+    // this fresh instance boots already connected.
+    let uri_applied = if let Some(raw_uri) = incoming_uri {
+        match uri_link::parse_connect_uri(&raw_uri) {
+            Ok(link) => match uri_link::apply_connect_uri(&store.lock().unwrap(), &link) {
+                Ok(()) => {
+                    tracing::info!("Applied orb://connect relay configuration");
+                    true
+                }
+                Err(err) => {
+                    tracing::error!("Failed to apply orb:// URI: {err}");
+                    false
+                }
+            },
+            Err(err) => {
+                tracing::warn!("Ignored invalid orb:// URI: {err}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    // The `--settings` window is a child of the running instance, so it always starts.
+    // When invoked via `orb://` while a daemon is already running, the store write
+    // above triggers the daemon's DB mtime hot-reload, so we can exit cleanly.
+    #[cfg(windows)]
+    if !settings_only && !win32_hud::claim_single_instance() {
+        return Ok(());
+    }
     {
         let guard = store.lock().unwrap();
         match store::migrate_from_toml(&guard) {
@@ -150,7 +182,8 @@ fn main() -> eframe::Result<()> {
             None,
         );
 
-        let open_settings_on_start = open_settings_on_start || config.auth_token.is_empty();
+        let open_settings_on_start =
+            open_settings_on_start || uri_applied || config.auth_token.is_empty();
 
         win32_hud::run(
             config,
@@ -168,7 +201,7 @@ fn main() -> eframe::Result<()> {
         );
         return Ok(());
     }
-    let _ = (settings_only, open_settings_on_start);
+    let _ = (settings_only, open_settings_on_start, uri_applied);
 
     // On Windows `--settings`, the background daemon already owns the SC reader,
     // relay stream, and global hotkeys.

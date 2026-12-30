@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 167] = [
+static EN: [(&str, &str); 172] = [
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -171,10 +171,15 @@ static EN: [(&str, &str); 167] = [
     ("client.warn_hotkeys_btn", "Change hotkeys"),
     ("client.warn_relay_title", "Relay connection not set up"),
     ("client.warn_relay_body", "Paste your relay token and verify the server address in Connection to stream telemetry and receive fleet alerts."),
+    ("client.update_title", "Update available"),
+    ("client.update_body", "Client ({0}) does not match the connected server ({1}). Download and install the matching release from GitHub?"),
+    ("client.update_btn", "Update to {0}"),
+    ("client.update_retry", "Retry update"),
+    ("client.update_manual", "Open GitHub releases"),
     // overlay.*
     ("overlay.fleet", "FLEET: {0}"),
     ("overlay.warn_hotkeys_title", "REPLACE DEFAULT HOTKEYS"),
-    ("overlay.warn_hotkeys_body", "F-keys overlap Star Citizen — rebind in Settings ({0})"),
+    ("overlay.warn_hotkeys_body", "Check ORB client — settings need to be configured"),
     ("overlay.warn_relay_title", "RELAY NOT CONFIGURED"),
     ("overlay.warn_relay_body", "Set up relay connection in Settings ({0})"),
     ("overlay.btn_open_settings", "OPEN SETTINGS"),
@@ -212,7 +217,7 @@ static EN: [(&str, &str); 167] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 167] = [
+static IT: [(&str, &str); 172] = [
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -352,10 +357,15 @@ static IT: [(&str, &str); 167] = [
     ("client.warn_hotkeys_btn", "Cambia tasti rapidi"),
     ("client.warn_relay_title", "Connessione relay non configurata"),
     ("client.warn_relay_body", "Incolla il tuo token relay e verifica l'indirizzo server in Connessione per inviare telemetria e ricevere avvisi flotta."),
+    ("client.update_title", "Aggiornamento disponibile"),
+    ("client.update_body", "Il client ({0}) non corrisponde al server connesso ({1}). Scaricare e installare la release corrispondente da GitHub?"),
+    ("client.update_btn", "Aggiorna a {0}"),
+    ("client.update_retry", "Riprova aggiornamento"),
+    ("client.update_manual", "Apri release GitHub"),
     // overlay.*
     ("overlay.fleet", "FLOTTA: {0}"),
     ("overlay.warn_hotkeys_title", "SOSTITUISCI TASTI PREDEFINITI"),
-    ("overlay.warn_hotkeys_body", "I tasti F confliggono con Star Citizen — cambia in Impostazioni ({0})"),
+    ("overlay.warn_hotkeys_body", "Controlla il client ORB — impostazioni da configurare"),
     ("overlay.warn_relay_title", "RELAY NON CONFIGURATO"),
     ("overlay.warn_relay_body", "Configura la connessione relay in Impostazioni ({0})"),
     ("overlay.btn_open_settings", "APRI IMPOSTAZIONI"),

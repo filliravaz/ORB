@@ -126,6 +126,17 @@ export function resolvePublicGrpcAddress(
   return `${directScheme}//${trimmed}`;
 }
 
+export function buildOrbConnectUri(
+  serverAddress: string,
+  rawToken: string,
+): string {
+  const params = new URLSearchParams({
+    server: serverAddress.trim(),
+    token: rawToken.trim(),
+  });
+  return `orb://connect?${params.toString()}`;
+}
+
 export async function getRuntimeConfig(): Promise<RuntimeConfig> {
   if (cachedConfig) {
     return cachedConfig;

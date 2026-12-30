@@ -68,6 +68,7 @@ pub struct ClientUiState {
     pub overlay_auto_show: bool,
     pub disabled_fields: Vec<String>,
     pub disabled_categories: Vec<String>,
+    pub update_status: std::sync::Arc<std::sync::Mutex<crate::updater::UpdateStatus>>,
     pub initialized: bool,
 }
 
@@ -110,6 +111,9 @@ impl ClientUiState {
             overlay_auto_show: overlay.auto_show_on_alert,
             disabled_fields: telemetry.disabled_fields.clone(),
             disabled_categories: telemetry.disabled_categories.clone(),
+            update_status: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::updater::UpdateStatus::Idle,
+            )),
             initialized: true,
         }
     }
@@ -337,20 +341,73 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     if let Some(sv) = server_version.as_deref()
         && crate::state::is_version_mismatch(crate::state::CLIENT_VERSION, sv)
     {
-        section_card_tinted(ui, WARN_SOFT, WARN, "Version Mismatch", |ui| {
+        let update_state = app.ui.update_status.lock().unwrap().clone();
+        if matches!(update_state, crate::updater::UpdateStatus::ReadyToRestart) {
+            app.request_quit(ui.ctx());
+        }
+        section_card_tinted(ui, WARN_SOFT, WARN, t("client.update_title"), |ui| {
             ui.label(
-                egui::RichText::new(format!(
-                    "Client ({}) does not match server ({sv}). Please update ORB Client.",
-                    crate::state::CLIENT_VERSION
+                egui::RichText::new(t_fmt(
+                    "client.update_body",
+                    &[crate::state::CLIENT_VERSION, sv],
                 ))
                 .size(12.5)
                 .color(TXT),
             );
-            ui.add_space(4.0);
-            ui.hyperlink_to(
-                "Download latest release",
-                crate::state::CLIENT_RELEASES_URL,
-            );
+            ui.add_space(6.0);
+            match update_state {
+                crate::updater::UpdateStatus::Idle => {
+                    ui.horizontal(|ui| {
+                        let btn = t_fmt("client.update_btn", &[sv]);
+                        if action_btn(ui, &btn, true) {
+                            crate::updater::start_update(
+                                sv.to_string(),
+                                std::sync::Arc::clone(&app.ui.update_status),
+                                ui.ctx().clone(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.hyperlink_to(
+                            t("client.update_manual"),
+                            crate::state::CLIENT_RELEASES_URL,
+                        );
+                    });
+                }
+                crate::updater::UpdateStatus::Working(msg) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(msg).size(12.0).color(TXT_SECONDARY));
+                    });
+                }
+                crate::updater::UpdateStatus::ReadyToRestart => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Restarting ORB Client…")
+                                .size(12.0)
+                                .color(OK),
+                        );
+                    });
+                }
+                crate::updater::UpdateStatus::Failed(err) => {
+                    ui.label(egui::RichText::new(err).size(12.0).color(DANGER));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if action_btn(ui, t("client.update_retry"), true) {
+                            crate::updater::start_update(
+                                sv.to_string(),
+                                std::sync::Arc::clone(&app.ui.update_status),
+                                ui.ctx().clone(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.hyperlink_to(
+                            t("client.update_manual"),
+                            crate::state::CLIENT_RELEASES_URL,
+                        );
+                    });
+                }
+            }
         });
         ui.add_space(12.0);
     }

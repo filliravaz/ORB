@@ -536,7 +536,7 @@ mod imp {
         // Calculate exact content height dynamically in physical DPI pixels.
         let mut h: i32 = s(10 + 22 + 8); // top pad + header + divider
         if show_hotkey_warn {
-            h += s(40);
+            h += s(26);
         }
         if show_relay_warn {
             h += s(40);
@@ -699,9 +699,9 @@ mod imp {
             fill_rect_solid(pad, y, w - pad * 2, s(1).max(1), rgb(32, 37, 48));
             y += s(7);
 
-            // Strong setup reminders (visible even when locked; clickable when interactive).
+            // Compact single-line reminder when client settings need attention.
             if show_hotkey_warn {
-                let bh = s(34);
+                let bh = s(21);
                 stamp_round_box(
                     pixels,
                     w,
@@ -710,21 +710,19 @@ mod imp {
                     y,
                     w - pad * 2,
                     bh,
-                    6.0 * scale,
+                    5.0 * scale,
                     (58, 18, 22, 235),
-                    (239, 68, 68, 200),
+                    (239, 68, 68, 190),
                 );
-                let title = format!("! {}", t("overlay.warn_hotkeys_title"));
-                let body = t_fmt("overlay.warn_hotkeys_body", &[&st.config.hotkeys.toggle_settings]);
-                draw_text(&title, pad + s(8), y + s(2), w - pad * 2 - s(16), s(15), st.font_ui_bold, rgb(252, 165, 165));
-                draw_text(&body, pad + s(8), y + s(16), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(241, 245, 249));
+                let line = format!("! {}", t("overlay.warn_hotkeys_body"));
+                draw_text(&line, pad + s(8), y + s(3), w - pad * 2 - s(16), s(15), st.font_ui_sm, rgb(252, 165, 165));
                 if interactive {
                     st.buttons.push(ButtonHit {
                         rect: (pad, y, w - pad, y + bh),
                         action: BtnAction::Settings,
                     });
                 }
-                y += s(40);
+                y += s(26);
             }
 
             if show_relay_warn {

@@ -9,6 +9,7 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 futures-util = "0.3"
 prost = "0.14"
 raw-window-handle = "0.6"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots"] }
 ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
@@ -23,6 +24,7 @@ tonic = { version = "0.14", features = ["transport", "tls-ring", "tls-webpki-roo
 tonic-prost = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
