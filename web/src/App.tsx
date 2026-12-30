@@ -21,13 +21,13 @@ import {
 import { createToken, listTokens, revokeToken, rotateToken } from './api/tokens';
 import { FleetWsClient } from './api/wsClient';
 import { UsersPage } from './components/admin/UsersPage';
-import { GrpcEndpointDisplay } from './components/auth/GrpcEndpointDisplay';
 import { LoginGate } from './components/auth/LoginGate';
 import { TokenManagerModal } from './components/auth/TokenManagerModal';
 import { FlatView } from './components/flat/FlatView';
 import { LegalPage, type LegalDoc } from './components/legal/LegalPage';
 import { RecordingsDrawer } from './components/replay/RecordingsDrawer';
 import { ReplayScrubberBar } from './components/replay/ReplayScrubberBar';
+import { SetupGuideContent } from './components/setup/SetupGuideContent';
 import { TopBar } from './components/shell/TopBar';
 import { useAuthStore } from './store/authStore';
 import { useFleetStore } from './store/fleetStore';
@@ -170,7 +170,7 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
 
   return (
     <main className="flex-1 overflow-y-auto tactical-grid-bg px-4 py-8 sm:py-12">
-      <div className="w-full max-w-xl mx-auto space-y-4">
+      <div className="w-full max-w-2xl mx-auto space-y-4">
         {/* Hero Card: Quick Token Creation */}
         <section className="glass-panel-elevated rounded-xl p-6 space-y-5">
           <div className="flex items-start justify-between gap-3">
@@ -330,23 +330,32 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
           </div>
         </section>
 
-        {/* Compact Desktop App Setup Card */}
-        <section className="glass-panel rounded-xl px-5 py-4 flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-[#94a3b8] shrink-0">
-            <Terminal className="w-4 h-4" strokeWidth={1.6} />
+        {/* Full Animated Desktop Client & SC Telemetry Setup Guide */}
+        <section className="glass-panel rounded-xl p-5 sm:p-6 space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-[#0e1015] border border-white/[0.08] text-sky-400 shrink-0">
+              <Terminal className="w-4 h-4" strokeWidth={1.6} />
+            </div>
+            <div className="space-y-0.5 text-xs">
+              <h2 className="text-sm font-semibold text-[#f1f5f9]">
+                How to connect ORB Client &amp; Star Citizen
+              </h2>
+              <p className="text-[#94a3b8] leading-relaxed">
+                Follow the animated walkthrough and checklist below to connect
+                both your{' '}
+                <strong className="text-[#f1f5f9] font-medium">
+                  ORB Relay
+                </strong>{' '}
+                account and{' '}
+                <strong className="text-[#f1f5f9] font-medium">
+                  Star Citizen
+                </strong>{' '}
+                local telemetry.
+              </p>
+            </div>
           </div>
-          <div className="space-y-1 text-xs">
-            <h2 className="font-medium text-[#f1f5f9]">
-              Quick desktop client setup
-            </h2>
-            <p className="text-[#94a3b8] leading-relaxed">
-              Open the ORB Desktop Relay app, set the gRPC endpoint below, and
-              paste your{' '}
-              <code className="mono-telemetry text-[#f1f5f9]">orb_live_…</code>{' '}
-              token into the Relay Token field.
-            </p>
-            <GrpcEndpointDisplay />
-          </div>
+
+          <SetupGuideContent isSignedIn />
         </section>
 
         <div className="flex items-center justify-center gap-3 text-[11px] text-[#64748b] pt-2">
