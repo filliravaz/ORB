@@ -293,6 +293,14 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Last modification time of the default DB file, used to notice settings
+/// written by another process (e.g. an `orb://` link or the settings window).
+pub fn db_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(default_db_path())
+        .ok()
+        .and_then(|m| m.modified().ok())
+}
+
 pub fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);

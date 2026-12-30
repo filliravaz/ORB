@@ -38,6 +38,26 @@ pub enum NavSection {
     Telemetry,
 }
 
+/// Connection fields as last read from (or written to) the store.
+/// A draft field equal to its snapshot has not been edited by the user, so
+/// saves leave the DB value alone and refreshes may adopt external changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionSnapshot {
+    pub sc_grpc_addr: String,
+    pub server_grpc_addr: String,
+    pub mock_sc: bool,
+}
+
+impl ConnectionSnapshot {
+    fn from_general(general: &GeneralGroup) -> Self {
+        Self {
+            sc_grpc_addr: general.sc_grpc_addr.clone(),
+            server_grpc_addr: general.server_grpc_addr.clone(),
+            mock_sc: general.mock_sc,
+        }
+    }
+}
+
 /// Editable draft state persisted across frames.
 #[derive(Debug, Default)]
 pub struct ClientUiState {
@@ -48,6 +68,8 @@ pub struct ClientUiState {
     pub sc_grpc_addr: String,
     pub server_grpc_addr: String,
     pub mock_sc: bool,
+    pub connection_snapshot: ConnectionSnapshot,
+    pub last_db_mtime: Option<std::time::SystemTime>,
     pub connection_notice: Option<(String, bool)>,
     pub hotkeys: [String; 5],
     pub hotkey_error: Option<String>,
@@ -87,6 +109,8 @@ impl ClientUiState {
             sc_grpc_addr: general.sc_grpc_addr.clone(),
             server_grpc_addr: general.server_grpc_addr.clone(),
             mock_sc: general.mock_sc,
+            connection_snapshot: ConnectionSnapshot::from_general(general),
+            last_db_mtime: None,
             connection_notice: None,
             hotkeys: [
                 hotkeys.toggle_hud.clone(),
@@ -117,6 +141,47 @@ impl ClientUiState {
             initialized: true,
         }
     }
+
+    /// Adopt connection fields changed in the store by another process (e.g. an
+    /// `orb://connect` link), leaving any field the user edited untouched.
+    fn refresh_connection_from_db(&mut self, general: &GeneralGroup) {
+        if self.sc_grpc_addr == self.connection_snapshot.sc_grpc_addr {
+            self.sc_grpc_addr = general.sc_grpc_addr.clone();
+        }
+        if self.server_grpc_addr == self.connection_snapshot.server_grpc_addr {
+            self.server_grpc_addr = general.server_grpc_addr.clone();
+        }
+        if self.mock_sc == self.connection_snapshot.mock_sc {
+            self.mock_sc = general.mock_sc;
+        }
+        self.connection_snapshot = ConnectionSnapshot::from_general(general);
+    }
+
+    /// Write the server address only when the user changed it since the last
+    /// DB read; otherwise keep the fresh DB value (e.g. one set by an `orb://`
+    /// link while this window was open). Adopts the result back into the draft.
+    fn merge_server_addr(&mut self, general: &mut GeneralGroup) {
+        if self.server_grpc_addr != self.connection_snapshot.server_grpc_addr {
+            general.server_grpc_addr = self.server_grpc_addr.trim().to_string();
+        }
+        self.server_grpc_addr = general.server_grpc_addr.clone();
+        self.connection_snapshot.server_grpc_addr = general.server_grpc_addr.clone();
+    }
+
+    /// Same merge for the Star Citizen endpoint and mock toggle.
+    fn merge_sc_endpoints(&mut self, general: &mut GeneralGroup) {
+        if self.sc_grpc_addr != self.connection_snapshot.sc_grpc_addr {
+            general.sc_grpc_addr = self.sc_grpc_addr.trim().to_string();
+        }
+        self.sc_grpc_addr = general.sc_grpc_addr.clone();
+        self.connection_snapshot.sc_grpc_addr = general.sc_grpc_addr.clone();
+
+        if self.mock_sc != self.connection_snapshot.mock_sc {
+            general.mock_sc = self.mock_sc;
+        }
+        self.mock_sc = general.mock_sc;
+        self.connection_snapshot.mock_sc = general.mock_sc;
+    }
 }
 
 /// Main Control Center surface rendered in the opaque root window.
@@ -129,6 +194,20 @@ pub fn show(ctx: &egui::Context, app: &mut OrbHudApp) {
         let telemetry = settings::get_telemetry(&guard).unwrap_or_default();
         drop(guard);
         app.ui = ClientUiState::from_store(&general, &hotkeys, &overlay, &telemetry);
+        app.ui.last_db_mtime = crate::store::db::db_mtime();
+    } else {
+        // Pick up connection settings written by another process (the daemon
+        // hot-reloads the same DB via mtime; this window has its own store
+        // connection and must refresh its drafts too).
+        let mtime = crate::store::db::db_mtime();
+        if mtime != app.ui.last_db_mtime {
+            let general = settings::get_general(&app.store.lock().unwrap()).ok();
+            if let Some(general) = general {
+                app.ui.last_db_mtime = mtime;
+                app.ui.refresh_connection_from_db(&general);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 
     // Left sidebar navigation rail.
@@ -323,7 +402,9 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
         ui.add_space(12.0);
     }
 
-    if app.config.auth_token.trim().is_empty() || matches!(relay_status, LinkStatus::Unauthenticated) {
+    let has_token = !app.config.auth_token.trim().is_empty()
+        || app.store.lock().unwrap().has_secret(SECRET_RELAY_TOKEN);
+    if !has_token || matches!(relay_status, LinkStatus::Unauthenticated) {
         section_card_tinted(ui, WARN_SOFT, WARN, t("client.warn_relay_title"), |ui| {
             ui.label(
                 egui::RichText::new(t("client.warn_relay_body"))
@@ -1262,34 +1343,33 @@ fn save_connection(app: &mut OrbHudApp) {
         app.ui.connection_notice = Some((t("client.notice_token_empty").into(), false));
         return;
     }
-    {
+    let server_addr = {
         let g = app.store.lock().unwrap();
         let _ = g.secret_set(SECRET_RELAY_TOKEN, token.as_bytes());
         let mut general = settings::get_general(&g).unwrap_or_default();
-        general.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
+        app.ui.merge_server_addr(&mut general);
         let _ = settings::set_general(&g, &general);
-    }
+        general.server_grpc_addr
+    };
     app.config.auth_token = token.clone();
-    app.config.server_grpc_addr = app.ui.server_grpc_addr.trim().to_string();
+    app.config.server_grpc_addr = server_addr;
     app.ui.token.clear();
     let _ = app.relay_token_tx.send(token);
     app.ui.connection_notice = Some((t("client.notice_saved").into(), true));
 }
 
 fn save_endpoints(app: &mut OrbHudApp) {
-    let sc = app.ui.sc_grpc_addr.trim().to_string();
-    let srv = app.ui.server_grpc_addr.trim().to_string();
-    {
+    let general = {
         let g = app.store.lock().unwrap();
         let mut general = settings::get_general(&g).unwrap_or_default();
-        general.sc_grpc_addr = sc.clone();
-        general.server_grpc_addr = srv.clone();
-        general.mock_sc = app.ui.mock_sc;
+        app.ui.merge_server_addr(&mut general);
+        app.ui.merge_sc_endpoints(&mut general);
         let _ = settings::set_general(&g, &general);
-    }
-    app.config.sc_grpc_addr = sc;
-    app.config.server_grpc_addr = srv;
-    app.config.mock_sc = app.ui.mock_sc;
+        general
+    };
+    app.config.sc_grpc_addr = general.sc_grpc_addr;
+    app.config.server_grpc_addr = general.server_grpc_addr;
+    app.config.mock_sc = general.mock_sc;
     app.ui.connection_notice = Some((t("client.notice_endpoints_saved").into(), true));
 }
 
@@ -1600,6 +1680,106 @@ fn persist_overlay(app: &mut OrbHudApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_store(name: &str) -> (crate::store::db::Store, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "orb-client-ui-{}-{}.db",
+            name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        (crate::store::db::Store::open_at(&path).unwrap(), path)
+    }
+
+    fn ui_from_general(general: &GeneralGroup) -> ClientUiState {
+        ClientUiState::from_store(
+            general,
+            &HotkeyGroup::defaults(),
+            &OverlayGroup::defaults(),
+            &TelemetryGroup::defaults(),
+        )
+    }
+
+    #[test]
+    fn saving_endpoints_preserves_externally_applied_server_address() {
+        let (store, path) = temp_store("preserve-uri");
+        let initial = GeneralGroup {
+            server_grpc_addr: "https://old.example.org/grpc".into(),
+            ..GeneralGroup::defaults()
+        };
+        settings::set_general(&store, &initial).unwrap();
+        let mut ui = ui_from_general(&initial);
+
+        // An orb:// link updates the DB while the settings window stays open.
+        let link = crate::uri_link::ConnectLink {
+            server: "https://new.example.org/grpc".into(),
+            token: "orb_live_new".into(),
+        };
+        crate::uri_link::apply_connect_uri(&store, &link).unwrap();
+
+        // The user only changes the SC endpoint and clicks "Save endpoints".
+        ui.sc_grpc_addr = "127.0.0.1:3942".into();
+        ui.mock_sc = true;
+        let mut general = settings::get_general(&store).unwrap();
+        ui.merge_server_addr(&mut general);
+        ui.merge_sc_endpoints(&mut general);
+        settings::set_general(&store, &general).unwrap();
+
+        let saved = settings::get_general(&store).unwrap();
+        assert_eq!(saved.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(saved.sc_grpc_addr, "127.0.0.1:3942");
+        assert!(saved.mock_sc);
+        assert_eq!(ui.server_grpc_addr, "https://new.example.org/grpc");
+        assert_eq!(
+            ui.connection_snapshot.server_grpc_addr,
+            "https://new.example.org/grpc"
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn edited_server_address_wins_over_external_value() {
+        let general = GeneralGroup::defaults();
+        let mut ui = ui_from_general(&general);
+        ui.server_grpc_addr = "https://typed.example.org/grpc".into();
+
+        let mut fresh = general.clone();
+        fresh.server_grpc_addr = "https://uri.example.org/grpc".into();
+        ui.merge_server_addr(&mut fresh);
+
+        assert_eq!(fresh.server_grpc_addr, "https://typed.example.org/grpc");
+        assert_eq!(ui.server_grpc_addr, "https://typed.example.org/grpc");
+    }
+
+    #[test]
+    fn refresh_adopts_external_changes_without_clobbering_edited_fields() {
+        let general = GeneralGroup::defaults();
+        let mut ui = ui_from_general(&general);
+        ui.server_grpc_addr = "https://draft.example.org/grpc".into();
+
+        let fresh = GeneralGroup {
+            sc_grpc_addr: "127.0.0.1:3942".into(),
+            server_grpc_addr: "https://uri.example.org/grpc".into(),
+            mock_sc: true,
+            ..general
+        };
+        ui.refresh_connection_from_db(&fresh);
+
+        // Untouched fields follow the DB; the edited server draft is kept.
+        assert_eq!(ui.sc_grpc_addr, "127.0.0.1:3942");
+        assert!(ui.mock_sc);
+        assert_eq!(ui.server_grpc_addr, "https://draft.example.org/grpc");
+        assert_eq!(
+            ui.connection_snapshot.server_grpc_addr,
+            "https://uri.example.org/grpc"
+        );
+
+        // Saving the draft then persists the user's edit.
+        let mut saved = fresh;
+        ui.merge_server_addr(&mut saved);
+        assert_eq!(saved.server_grpc_addr, "https://draft.example.org/grpc");
+    }
 
     #[test]
     fn combo_format_round_trips_through_parser() {

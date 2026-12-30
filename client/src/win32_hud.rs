@@ -195,12 +195,6 @@ mod imp {
         !matches!(err, ERROR_ALREADY_EXISTS | ERROR_ACCESS_DENIED)
     }
 
-    fn db_mtime() -> Option<SystemTime> {
-        std::fs::metadata(crate::store::db::default_db_path())
-            .ok()
-            .and_then(|m| m.modified().ok())
-    }
-
     fn reload_settings(st: &mut DaemonState) {
         let g = st.store.lock().unwrap();
         if let Ok(ov) = settings::get_overlay(&g) {
@@ -1196,7 +1190,7 @@ mod imp {
                     }
                 }
                 // Reload SQLite settings automatically whenever --settings saves changes.
-                let cur_mtime = db_mtime();
+                let cur_mtime = crate::store::db::db_mtime();
                 if cur_mtime != st.last_db_mtime {
                     st.last_db_mtime = cur_mtime;
                     reload_settings(st);
@@ -1556,7 +1550,7 @@ mod imp {
                 last_visible: false,
                 prev_foreground: std::ptr::null_mut(),
                 last_render_hash: None,
-                last_db_mtime: db_mtime(),
+                last_db_mtime: crate::store::db::db_mtime(),
                 last_render: Instant::now(),
                 buttons: Vec::new(),
                 dragging: false,
