@@ -260,9 +260,9 @@ map-assets/
 
 ## 5. Hosting Options
 
-### Option A: Docker Read-Only Nginx Mount (Same Origin)
+### Option A: Docker Read-Only Mount (Same Origin)
 
-[`web/nginx.conf`](../../web/nginx.conf) is preconfigured with `.glb` / `.bin` / `.webp` MIME types, `no-cache` revalidation for `catalog.json`, and 1-year `immutable` caching for content-hashed binaries.
+[`web/Caddyfile`](../../web/Caddyfile) is preconfigured with `.glb` / `.bin` / `.webp` MIME types, `no-cache` revalidation for `catalog.json`, and 1-year `immutable` caching for content-hashed binaries.
 
 Mount your compiled `map-assets/` folder read-only into the web container:
 
@@ -276,35 +276,24 @@ services:
     ports:
       - "3000:80"
     volumes:
-      - ./map-assets:/usr/share/nginx/html/map-assets:ro
+      - ./map-assets:/srv/map-assets:ro
 ```
 
-**Optional Nginx `auth_request` gating** (for private/org-only packs):
+**Optional Caddy `forward_auth` gating** (for private/org-only packs):
 
-```nginx
-location /map-assets/ {
-    auth_request /_orb_auth;
-    add_header Cache-Control "private, max-age=31536000, immutable";
-    try_files $uri =404;
-}
-
-location = /map-assets/catalog.json {
-    auth_request /_orb_auth;
-    add_header Cache-Control "private, no-cache, must-revalidate";
-    try_files $uri =404;
-}
-
-location = /_orb_auth {
-    internal;
-    proxy_pass http://orb-server:8080/api/auth/me;
-    proxy_pass_request_body off;
-    proxy_set_header Content-Length "";
+```caddyfile
+handle /map-assets/* {
+    forward_auth http://orb-server:8080 {
+        uri /api/auth/me
+    }
+    header Cache-Control "private, max-age=31536000, immutable"
+    file_server
 }
 ```
 
 ### Option B: External S3 / Cloudflare R2 / MinIO Bucket
 
-Upload the contents of `map-assets/` to your bucket (with CORS allowing your ORB web origin and `Cache-Control: public, max-age=31536000, immutable` on `modules/*.glb` and `no-cache` on `catalog.json`), then point the web container at it via `MAP_ASSETS_URL` (injected into `/config.json` by [`web/docker-entrypoint.sh`](../../web/docker-entrypoint.sh)):
+Upload the contents of `map-assets/` to your bucket (with CORS allowing your ORB web origin and `Cache-Control: public, max-age=31536000, immutable` on `modules/*.glb` and `no-cache` on `catalog.json`), then point the web container at it via `MAP_ASSETS_URL` (served at `/config.json` by [`web/Caddyfile`](../../web/Caddyfile)):
 
 ```yaml
 services:

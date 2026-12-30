@@ -34,7 +34,7 @@ This starts three containers from the published GHCR images:
 
 - `postgres` (`postgres:17-alpine`) — database, internal only.
 - `server` (`ghcr.io/filliravaz/orb-server:${ORB_TAG}`) — .NET 10 HTTP/WebSocket (`:8080`) and gRPC (`:5001`) server, bound to `127.0.0.1` by default.
-- `web` (`ghcr.io/filliravaz/orb-web:${ORB_TAG}`) — Nginx serving the React dashboard, `/api/`, `/ws/`, `/grpc/`, `/orb.relay.v1.RelayService/`, and optional `/map-assets/` on port `80`.
+- `web` (`ghcr.io/filliravaz/orb-web:${ORB_TAG}`) — Caddy (distroless `scratch` image) serving the React dashboard, `/api/`, `/ws/`, `/grpc/`, `/orb.relay.v1.RelayService/`, and optional `/map-assets/` on port `80`.
 
 Verify health:
 
@@ -65,8 +65,8 @@ All variables live in `.env` next to [docker-compose.yml](docker-compose.yml).
 | `ASPNETCORE_ENVIRONMENT` | `Production` | No | Keep `Production` in production. Enables strict auth checks and disables `/api/dev/login`. |
 | `Server__HttpPort` | `8080` | No | Internal HTTP/WebSocket port on `orb-server`. Also passed to `orb-web` as `ORB_HTTP_PORT`. |
 | `Server__GrpcPort` | `5001` | No | Internal gRPC port on `orb-server`. Also passed to `orb-web` as `ORB_GRPC_PORT`. |
-| `Server__PublicGrpcAddress` | `/grpc` | No | Address shown in the web dashboard for pilots to copy into the desktop client. Accepts a full URL, a bare port (`:8443`), or a path (`/grpc` when proxied through Nginx). |
-| `Server__AllowPlaintextGrpcBehindProxy` | `true` | No | Allows plaintext h2c gRPC between `orb-web` (Nginx) and `orb-server:5001`. Set `false` only if you terminate TLS directly on `orb-server`. |
+| `Server__PublicGrpcAddress` | `/grpc` | No | Address shown in the web dashboard for pilots to copy into the desktop client. Accepts a full URL, a bare port (`:8443`), or a path (`/grpc` when proxied through `orb-web`). |
+| `Server__AllowPlaintextGrpcBehindProxy` | `true` | No | Allows plaintext h2c gRPC between `orb-web` (Caddy) and `orb-server:5001`. Set `false` only if you terminate TLS directly on `orb-server`. |
 | `Server__TlsCertificatePath` | *(empty)* | Only for direct gRPC TLS | Path inside the `server` container to a `.pfx` certificate mounted via `./certs` (e.g. `/app/certs/orb.pfx`). |
 | `Server__TlsCertificatePassword` | *(empty)* | Only for direct gRPC TLS | Password for the `.pfx` certificate above. |
 | `ORB_GRPC_BIND` | `127.0.0.1` | No | Host interface binding for port `5001`. Leave `127.0.0.1` when proxying through `web`. Set `0.0.0.0` only when exposing direct gRPC TLS. |
@@ -160,7 +160,7 @@ MAP_ASSETS_URL=/map-assets
 
 ### Option A: Proxy everything through port `80` (recommended)
 
-Put a TLS-terminating proxy with HTTP/2 enabled in front of `http://127.0.0.1:80`. The `web` container's Nginx ([web/nginx.conf](web/nginx.conf)) already handles HTTP, WebSockets (`/ws/`), gRPC (`/grpc/` and `/orb.relay.v1.RelayService/`), and map assets (`/map-assets/`).
+Put a TLS-terminating proxy with HTTP/2 enabled in front of `http://127.0.0.1:80`. The `web` container's Caddy ([web/Caddyfile](web/Caddyfile)) already handles HTTP, WebSockets (`/ws/`), gRPC (`/grpc/` and `/orb.relay.v1.RelayService/`), and map assets (`/map-assets/`).
 
 Forward **every path** to the `web` container.
 
@@ -348,8 +348,8 @@ node src/build-pack.mjs --validate ..\..\map-assets
 
 Choose one of three options:
 
-1. **Same-origin Docker mount (simplest):** Copy the compiled `map-assets/` folder into `./map-assets` next to `docker-compose.yml`. It is already mounted read-only into `orb-web` at `/usr/share/nginx/html/map-assets`. Keep `MAP_ASSETS_URL=/map-assets`. Nginx automatically sets `no-cache` on `catalog.json` and 1-year `immutable` caching on hashed files under `modules/` and `terrain/`.
-   - To restrict map assets to logged-in users, add Nginx `auth_request` rules pointing to `http://orb-server:8080/api/auth/me` (example in [tools/sc-map-builder/README.md](tools/sc-map-builder/README.md#option-a-docker-read-only-nginx-mount-same-origin)).
+1. **Same-origin Docker mount (simplest):** Copy the compiled `map-assets/` folder into `./map-assets` next to `docker-compose.yml`. It is already mounted read-only into `orb-web` at `/srv/map-assets`. Keep `MAP_ASSETS_URL=/map-assets`. Caddy automatically sets `no-cache` on `catalog.json` and 1-year `immutable` caching on hashed files under `modules/` and `terrain/`.
+   - To restrict map assets to logged-in users, add Caddy `forward_auth` rules pointing to `http://orb-server:8080/api/auth/me` (example in [tools/sc-map-builder/README.md](tools/sc-map-builder/README.md#option-a-docker-read-only-mount-same-origin)).
 2. **External S3 / Cloudflare R2 / MinIO bucket:** Upload `map-assets/` with CORS allowing your `Auth__FrontendBaseUrl` origin (`Cache-Control: public, max-age=31536000, immutable` on `modules/*.glb` and `no-cache` on `catalog.json`), then set in `.env`:
    ```dotenv
    MAP_ASSETS_URL=https://assets.example.org/orb-map-assets
