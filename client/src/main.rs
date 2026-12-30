@@ -181,7 +181,11 @@ fn main() -> eframe::Result<()> {
             relay_addr_rx,
         ));
 
-        let hotkey_handle = hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
+        let hotkey_handle = hotkeys::spawn_hotkey_listener(
+            config.hotkeys.clone(),
+            hotkey_tx,
+            Arc::clone(&hud_state),
+        );
         spawn_hotkey_handler(
             &rt,
             hotkey_rx,
@@ -251,7 +255,11 @@ fn main() -> eframe::Result<()> {
         ));
 
         // 3. Global hotkey listener + handler task
-        let handle = hotkeys::spawn_hotkey_listener(config.hotkeys.clone(), hotkey_tx);
+        let handle = hotkeys::spawn_hotkey_listener(
+            config.hotkeys.clone(),
+            hotkey_tx,
+            Arc::clone(&hud_state),
+        );
         spawn_hotkey_handler(
             &rt,
             hotkey_rx,

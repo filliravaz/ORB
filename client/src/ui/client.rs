@@ -470,7 +470,7 @@ fn pending_uri_confirm_card(ui: &mut egui::Ui, app: &mut OrbHudApp) {
 }
 
 fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
-    let (sc_status, relay_status, server_version, online_pilots, visible, interactive, pending) = {
+    let (sc_status, relay_status, server_version, online_pilots, visible, interactive, pending, failed_hotkeys) = {
         let g = app.hud_state.lock().unwrap();
         (
             g.sc_status.clone(),
@@ -480,6 +480,7 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
             g.visible,
             g.interactive,
             g.pending_profile.clone(),
+            g.failed_hotkeys.clone(),
         )
     };
     let (pos_hz, status_hz, callsign, rev) = {
@@ -496,6 +497,30 @@ fn overview_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     .size(12.5)
                     .color(TXT),
             );
+            ui.add_space(6.0);
+            if action_btn(ui, t("client.warn_hotkeys_btn"), true) {
+                app.ui.section = NavSection::Hotkeys;
+            }
+        });
+        ui.add_space(12.0);
+    }
+
+    if !failed_hotkeys.is_empty() {
+        section_card_tinted(ui, DANGER_SOFT, DANGER, t("hotkey.reg_title"), |ui| {
+            ui.label(
+                egui::RichText::new(t("hotkey.reg_hint"))
+                    .size(12.5)
+                    .color(TXT),
+            );
+            ui.add_space(4.0);
+            for fail in &failed_hotkeys {
+                ui.label(
+                    egui::RichText::new(format!("• {}", fail.describe()))
+                        .monospace()
+                        .size(11.5)
+                        .color(DANGER),
+                );
+            }
             ui.add_space(6.0);
             if action_btn(ui, t("client.warn_hotkeys_btn"), true) {
                 app.ui.section = NavSection::Hotkeys;
@@ -988,7 +1013,28 @@ fn overlay_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
 }
 
 fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
+    let failed_hotkeys = app.hud_state.lock().unwrap().failed_hotkeys.clone();
     page_header(ui, t("client.nav_hotkeys"), t("client.hotkeys_desc"));
+
+    if !failed_hotkeys.is_empty() {
+        section_card_tinted(ui, DANGER_SOFT, DANGER, t("hotkey.reg_title"), |ui| {
+            ui.label(
+                egui::RichText::new(t("hotkey.reg_hint"))
+                    .size(12.5)
+                    .color(TXT),
+            );
+            ui.add_space(4.0);
+            for fail in &failed_hotkeys {
+                ui.label(
+                    egui::RichText::new(format!("• {}", fail.describe()))
+                        .monospace()
+                        .size(11.5)
+                        .color(DANGER),
+                );
+            }
+        });
+        ui.add_space(12.0);
+    }
 
     if app.ui.hotkeys.iter().any(|k| hotkeys::is_bare_f_key(k)) {
         section_card_tinted(ui, DANGER_SOFT, DANGER, t("client.warn_hotkeys_title"), |ui| {
@@ -1004,18 +1050,19 @@ fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
     section_card(ui, t("client.sub_bindings"), |ui| {
         poll_hotkey_capture(ui, app);
         let labels = [
-            (t("hotkey.toggle_hud"), 0),
-            (t("hotkey.toggle_interact"), 1),
-            (t("hotkey.call_for_help"), 2),
-            (t("hotkey.ack_alert"), 3),
-            (t("hotkey.settings"), 4),
+            (HotkeyAction::ToggleHud, t("hotkey.toggle_hud"), 0),
+            (HotkeyAction::ToggleInteract, t("hotkey.toggle_interact"), 1),
+            (HotkeyAction::CallForHelp, t("hotkey.call_for_help"), 2),
+            (HotkeyAction::AckAlert, t("hotkey.ack_alert"), 3),
+            (HotkeyAction::ToggleSettings, t("hotkey.settings"), 4),
         ];
 
-        for (i, (label, idx)) in labels.iter().enumerate() {
+        for (i, (action, label, idx)) in labels.iter().enumerate() {
             if i > 0 {
                 row_divider(ui);
             }
             let capturing = app.ui.capture == Some(*idx);
+            let reg_failed = failed_hotkeys.iter().any(|f| f.action == *action);
             ui.horizontal(|ui| {
                 ui.add_sized(
                     egui::vec2(210.0, 28.0),
@@ -1030,7 +1077,13 @@ fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                     .fill(SURFACE_WELL)
                     .stroke(egui::Stroke::new(
                         1.0_f32,
-                        if capturing { PRIMARY } else { BORDER },
+                        if capturing {
+                            PRIMARY
+                        } else if reg_failed {
+                            DANGER
+                        } else {
+                            BORDER
+                        },
                     ))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(10, 5))
@@ -1051,6 +1104,10 @@ fn hotkeys_section(ui: &mut egui::Ui, app: &mut OrbHudApp) {
                 };
                 if action_btn(ui, btn_label, capturing) {
                     set_capture(app, if capturing { None } else { Some(*idx) });
+                }
+                if reg_failed && !capturing {
+                    ui.add_space(6.0);
+                    badge(ui, t("hotkey.pill_in_use"), DANGER, DANGER_SOFT);
                 }
             });
         }
@@ -2011,9 +2068,10 @@ mod tests {
         let (token_tx, token_rx) = watch::channel(config.auth_token.clone());
         let (addr_tx, addr_rx) = watch::channel(config.server_grpc_addr.clone());
         let (action_tx, _action_rx) = mpsc::unbounded_channel();
+        let hud_state = Arc::new(Mutex::new(crate::state::HudState::default()));
         let app = OrbHudApp::new(
             config,
-            Arc::new(Mutex::new(crate::state::HudState::default())),
+            Arc::clone(&hud_state),
             Arc::new(RwLock::new(
                 crate::proto::orb::relay::v1::TelemetryProfile::client_default(),
             )),
@@ -2026,6 +2084,7 @@ mod tests {
             crate::hotkeys::spawn_hotkey_listener(
                 crate::config::HotkeyConfig::default(),
                 action_tx,
+                hud_state,
             ),
             Arc::new(crate::tray::TrayCommands::default()),
             false,

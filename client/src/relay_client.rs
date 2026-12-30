@@ -956,7 +956,11 @@ mod tests {
             token_tx,
             addr_tx,
             store,
-            hotkeys::spawn_hotkey_listener(HotkeyConfig::default(), action_tx),
+            hotkeys::spawn_hotkey_listener(
+                HotkeyConfig::default(),
+                action_tx,
+                Arc::clone(&hud_state),
+            ),
             Arc::new(crate::tray::TrayCommands::default()),
             false,
         );

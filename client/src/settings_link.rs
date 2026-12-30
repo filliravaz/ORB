@@ -26,6 +26,8 @@ struct LiveState {
     interactive: bool,
     server_profile: TelemetryProfile,
     pending_profile: Option<TelemetryProfile>,
+    #[serde(default)]
+    failed_hotkeys: Vec<crate::hotkeys::HotkeyRegFailure>,
 }
 
 impl LiveState {
@@ -40,6 +42,7 @@ impl LiveState {
             interactive: g.interactive,
             server_profile: g.server_profile.clone(),
             pending_profile: g.pending_profile.clone(),
+            failed_hotkeys: g.failed_hotkeys.clone(),
         }
     }
 
@@ -53,6 +56,7 @@ impl LiveState {
         g.interactive = self.interactive;
         g.server_profile = self.server_profile;
         g.pending_profile = self.pending_profile;
+        g.failed_hotkeys = self.failed_hotkeys;
     }
 }
 
@@ -237,6 +241,11 @@ mod tests {
             g.relay_status = LinkStatus::Error("no route".into());
             g.online_pilots = 7;
             g.pending_profile = Some(TelemetryProfile { revision: 4, position_hz: 2.0, ..TelemetryProfile::client_default() });
+            g.failed_hotkeys = vec![crate::hotkeys::HotkeyRegFailure {
+                action: crate::hotkeys::HotkeyAction::ToggleInteract,
+                key: "F9".into(),
+                code: crate::hotkeys::WIN32_ERR_HOTKEY_ALREADY_REGISTERED,
+            }];
         }
         let mut overlay = OverlayEnd::over(a.try_clone().unwrap(), a);
         overlay.publish(&daemon_hud);
@@ -253,6 +262,8 @@ mod tests {
         });
         assert_eq!(hud.lock().unwrap().relay_status, LinkStatus::Error("no route".into()));
         assert_eq!(hud.lock().unwrap().pending_profile.as_ref().unwrap().revision, 4);
+        assert_eq!(hud.lock().unwrap().failed_hotkeys.len(), 1);
+        assert_eq!(hud.lock().unwrap().failed_hotkeys[0].key, "F9");
 
         hud.lock().unwrap().visible = false;
         relay_tx

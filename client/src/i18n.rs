@@ -31,7 +31,7 @@ pub fn locale() -> Locale {
 // Placeholders are {0}, {1}, ... and are substituted by [`t_fmt`].
 // ---------------------------------------------------------------------------
 
-static EN: [(&str, &str); 200] = [
+static EN: &[(&str, &str)] = &[
     // common.*
     ("common.comms_help", "Requesting immediate assistance!"),
     ("common.comms_ack", "Copy / En route"),
@@ -52,6 +52,11 @@ static EN: [(&str, &str); 200] = [
     ("hotkey.settings", "Settings"),
     ("hotkey.invalid_binding", "'{0}' is not a valid binding for {1}"),
     ("hotkey.conflict", "'{0}' is already used by {1} — pick a different key for {2}"),
+    ("hotkey.reg_title", "Some global hotkeys could not be registered"),
+    ("hotkey.reg_hint", "Another application (e.g. OBS, NVIDIA/AMD overlay, Discord) may already own these keys. Rebind them in Hotkeys."),
+    ("hotkey.reg_in_use", "{0} ({1}) — already in use by another app"),
+    ("hotkey.reg_failed", "{0} ({1}) — registration failed (error {2})"),
+    ("hotkey.pill_in_use", "in use"),
     // window.*
     ("window.title_hud", "ORB HUD"),
     ("window.title_settings", "ORB — Control Center"),
@@ -245,7 +250,7 @@ static EN: [(&str, &str); 200] = [
     ("consent.diff_callsign", "callsign {0} → {1}"),
 ];
 
-static IT: [(&str, &str); 200] = [
+static IT: &[(&str, &str)] = &[
     // common.*
     ("common.comms_help", "Richiesta di assistenza immediata!"),
     ("common.comms_ack", "Ricevuto / In arrivo"),
@@ -266,6 +271,11 @@ static IT: [(&str, &str); 200] = [
     ("hotkey.settings", "Impostazioni"),
     ("hotkey.invalid_binding", "'{0}' non è un binding valido per {1}"),
     ("hotkey.conflict", "'{0}' è già usato da {1} — scegli un tasto diverso per {2}"),
+    ("hotkey.reg_title", "Alcuni tasti rapidi globali non sono stati registrati"),
+    ("hotkey.reg_hint", "Un'altra applicazione (es. OBS, overlay NVIDIA/AMD, Discord) potrebbe già usare questi tasti. Cambiali in Tasti rapidi."),
+    ("hotkey.reg_in_use", "{0} ({1}) — già in uso da un'altra app"),
+    ("hotkey.reg_failed", "{0} ({1}) — registrazione fallita (errore {2})"),
+    ("hotkey.pill_in_use", "in uso"),
     // window.*
     ("window.title_hud", "ORB HUD"),
     ("window.title_settings", "ORB — Centro di Controllo"),
@@ -466,14 +476,14 @@ fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static 
 /// Translate through `table`, falling back to EN, then to the key itself.
 /// `key` is `'static` because the last fallback leg returns it verbatim.
 fn t_in(table: &[(&'static str, &'static str)], key: &'static str) -> &'static str {
-    lookup(table, key).or_else(|| lookup(&EN, key)).unwrap_or(key)
+    lookup(table, key).or_else(|| lookup(EN, key)).unwrap_or(key)
 }
 
 /// Current-locale translation of `key`.
 pub fn t(key: &'static str) -> &'static str {
     let table: &[(&'static str, &'static str)] = match locale() {
-        Locale::It => &IT,
-        Locale::En => &EN,
+        Locale::It => IT,
+        Locale::En => EN,
     };
     t_in(table, key)
 }
