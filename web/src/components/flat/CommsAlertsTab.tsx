@@ -83,7 +83,7 @@ export function CommsAlertsTab({
     }
   };
 
-  const handleDismissSos = async (alertId: string) => {
+  const handleDismissAlert = async (alertId: string) => {
     setDismissingId(alertId);
     setFeedback(null);
     try {
@@ -91,7 +91,7 @@ export function CommsAlertsTab({
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to dismiss SOS',
+        text: err instanceof Error ? err.message : 'Failed to dismiss alert',
       });
     } finally {
       setDismissingId(null);
@@ -395,14 +395,22 @@ export function CommsAlertsTab({
                       <span className="text-[11px] mono-telemetry text-[#64748b]">
                         {formatRelativeTime(alert.timestampMs)}
                       </span>
-                      {!isMuted && isSosAlert(alert) && (
+                      {!isMuted && (isSosAlert(alert) || isAdmin) && (
                         <button
                           type="button"
                           disabled={dismissingId === alert.alertId}
-                          onClick={() => void handleDismissSos(alert.alertId)}
-                          title="Dismiss stale SOS for all viewers"
-                          aria-label={`Dismiss SOS from ${alert.sender}`}
-                          className="inline-flex items-center gap-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 px-1.5 py-0.5 text-[10px] font-medium text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                          onClick={() => void handleDismissAlert(alert.alertId)}
+                          title={
+                            isSosAlert(alert)
+                              ? 'Dismiss stale SOS for all viewers'
+                              : 'Dismiss comms alert for all viewers'
+                          }
+                          aria-label={`Dismiss ${alert.kind} from ${alert.sender}`}
+                          className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                            isSosAlert(alert)
+                              ? 'bg-red-500/15 hover:bg-red-500/25 border-red-500/35 text-red-200'
+                              : 'bg-white/[0.04] hover:bg-red-500/15 border-white/[0.12] hover:border-red-500/35 text-[#94a3b8] hover:text-red-200'
+                          }`}
                         >
                           <X className="w-2.5 h-2.5" strokeWidth={2} />
                           Dismiss

@@ -462,6 +462,27 @@ public sealed class GrpcRelayTests
     }
 
     [Fact]
+    public void TryDismissAlert_NonAdminOnlyDismissesSosAndHelp_AdminDismissesAny()
+    {
+        var store = new FleetStateStore();
+        var comms = store.AddAlert("Pilot", "Comms", "hello", "Gladius", 100);
+        var sos = store.AddAlert("Pilot", "Sos", "mayday", "Gladius", 101);
+
+        // Non-admin cannot dismiss regular Comms alerts
+        Assert.False(store.TryDismissAlert(comms.AlertId, allowNonSos: false, out var forbidden));
+        Assert.True(forbidden);
+
+        // Non-admin can still dismiss SOS alerts
+        Assert.True(store.TryDismissAlert(sos.AlertId, allowNonSos: false, out forbidden));
+        Assert.False(forbidden);
+
+        // Admin can dismiss regular Comms alerts
+        Assert.True(store.TryDismissAlert(comms.AlertId, allowNonSos: true, out forbidden));
+        Assert.False(forbidden);
+        Assert.Empty(store.CreateSnapshot().Alerts);
+    }
+
+    [Fact]
     public void PushToUser_DeliversPacketOnlyToMatchingUser()
     {
         var broadcaster = new FleetBroadcaster();

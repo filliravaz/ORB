@@ -199,19 +199,26 @@ public static class AdminWebSocketHandler
                 return Results.Forbid();
             }
 
-            var isMuted = await db.Users
+            var userInfo = await db.Users
                 .Where(u => u.Id == userId)
-                .Select(u => u.IsMuted)
+                .Select(u => new { u.IsMuted, u.Role })
                 .FirstOrDefaultAsync(ct);
-            if (isMuted)
+            if (userInfo is null || userInfo.IsMuted)
             {
                 return Results.Json(
                     new { error = "You are muted and cannot dismiss alerts." },
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
-            if (!stateStore.TryDismissAlert(alertId))
+            var isAdmin = userInfo.Role == UserRole.Admin;
+            if (!stateStore.TryDismissAlert(alertId, allowNonSos: isAdmin, out var forbidden))
             {
+                if (forbidden)
+                {
+                    return Results.Json(
+                        new { error = "Only admins can dismiss non-SOS comms alerts." },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 return Results.NotFound();
             }
 
