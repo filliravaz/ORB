@@ -4,7 +4,7 @@ import {
   DATALINK_OFFLINE_GRACE_MS,
   type PilotState,
 } from '../../store/fleetStore.ts';
-import type { AlertDto } from '../../types/telemetry';
+import type { AlertDto, FeedProfileDto, ShipHealthDto } from '../../types/telemetry';
 
 export {
   DATALINK_EXPIRE_AFTER_MS,
@@ -14,10 +14,56 @@ export {
 
 export type PilotDatalinkState = 'online' | 'offline' | 'expired';
 
+export type TelemetryFeed = 'Position' | 'Status';
+
+/** True when the server profile tells the client not to send this feed. */
+export function isFeedOff(
+  profile: FeedProfileDto | null | undefined,
+  feed: TelemetryFeed,
+): boolean {
+  if (!profile) return false;
+  const hz = feed === 'Position' ? profile.positionHz : profile.statusHz;
+  return hz <= 0 || profile.disabledCategories.includes(feed);
+}
+
+/** A switched-off balance arrives as 0. */
+export function isUecOff(
+  profile: FeedProfileDto | null | undefined,
+  balance: number | null | undefined,
+): boolean {
+  return !balance && Boolean(profile?.disabledFields.includes('uec'));
+}
+
+/** What is wrong with a connected pilot's feeds, e.g. "Position stopped"; null when both arrive. */
+export function getFeedNotice(
+  pilot: Pick<PilotState, 'lastPositionAtMs' | 'lastStatusAtMs' | 'profile'>,
+  nowMs: number,
+): string | null {
+  const notices: string[] = [];
+  for (const feed of ['Position', 'Status'] as const) {
+    const lastAtMs =
+      feed === 'Position' ? pilot.lastPositionAtMs : pilot.lastStatusAtMs;
+    // Data that still arrives wins over the profile: the pilot may not have accepted it yet.
+    if (lastAtMs !== null && nowMs - lastAtMs <= DATALINK_OFFLINE_AFTER_MS) continue;
+    if (isFeedOff(pilot.profile, feed)) notices.push(`${feed} switched off`);
+    else if (lastAtMs !== null) notices.push(`${feed} stopped`);
+  }
+  return notices.length > 0 ? notices.join(' · ') : null;
+}
+
 export function getPilotDatalinkState(
-  pilot: Pick<PilotState, 'lastTelemetryAtMs' | 'disconnectedAtMs'>,
+  pilot: Pick<PilotState, 'lastTelemetryAtMs' | 'disconnectedAtMs'> &
+    Partial<Pick<PilotState, 'profile'>>,
   nowMs: number,
 ): PilotDatalinkState {
+  // Told to send nothing: silence is expected, and the server still reports a disconnect.
+  if (
+    pilot.disconnectedAtMs == null &&
+    isFeedOff(pilot.profile, 'Position') &&
+    isFeedOff(pilot.profile, 'Status')
+  ) {
+    return 'online';
+  }
   const ageMs = nowMs - pilot.lastTelemetryAtMs;
   if (ageMs > DATALINK_EXPIRE_AFTER_MS) return 'expired';
   if (pilot.disconnectedAtMs != null) {
@@ -58,6 +104,45 @@ export function clampPercent(value: number | undefined | null): number {
   return Math.max(0, Math.min(100, value));
 }
 
+export interface ShieldFace {
+  key: 'ALL' | 'FORE' | 'AFT' | 'PORT' | 'STBD' | 'TOP' | 'BOT';
+  pct: number;
+}
+
+/**
+ * The shield faces this ship really has. The game sends 1 (bubble), 2 (front/back) or 4 values,
+ * and none for a ship without shields.
+ */
+export function getShieldFaces(
+  ship: Pick<ShipHealthDto, 'shieldLevel' | 'shieldFaces'> | null | undefined,
+): ShieldFace[] {
+  const faces = ship?.shieldFaces ?? [];
+  if (faces.length === 0) {
+    const level = clampPercent(ship?.shieldLevel);
+    return level > 0 ? [{ key: 'ALL', pct: level }] : [];
+  }
+  if (faces.length === 1) return [{ key: 'ALL', pct: clampPercent(faces[0]) }];
+  const keys = ['FORE', 'AFT', 'PORT', 'STBD', 'TOP', 'BOT'] as const;
+  return faces
+    .slice(0, keys.length)
+    .map((pct, i) => ({ key: keys[i], pct: clampPercent(pct) }));
+}
+
+/** Overall shield level, or null for a ship without shields. */
+export function getShieldLevel(
+  ship: Pick<ShipHealthDto, 'shieldLevel' | 'shieldFaces'> | null | undefined,
+): number | null {
+  return ship && getShieldFaces(ship).length > 0
+    ? clampPercent(ship.shieldLevel)
+    : null;
+}
+
+/** "g_force" -> "G force" */
+export function formatExtraLabel(key: string): string {
+  const words = key.replace(/_/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export function isCriticalPilot(pilot: PilotState): boolean {
   const actorHp = pilot.status?.actorHealth?.health;
   const hull = pilot.status?.shipHealth?.hull;
@@ -71,7 +156,7 @@ export function isCriticalPilot(pilot: PilotState): boolean {
   return false;
 }
 
-export function isPilotOnFoot(pilot: PilotState): boolean {
+export function isPilotOnFoot(pilot: Pick<PilotState, 'status'>): boolean {
   const st = pilot.status;
   const ship = st?.shipHealth ?? null;
   const loco = (st?.locomotion ?? '').toLowerCase();

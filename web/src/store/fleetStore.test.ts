@@ -98,3 +98,56 @@ test('commsPolicy envelope and snapshot hydrate freeTextViewersOnly', async () =
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(useFleetStore.getState().freeTextViewersOnly, false);
 });
+
+const flushed = () => new Promise((resolve) => setTimeout(resolve, 80));
+const position = { callsign: 'p1', speed: 250 };
+
+test('a pilot who reconnects starts without the readings of the last session', async () => {
+  useFleetStore.getState().clearFleet();
+  const { applyEnvelope } = useFleetStore.getState();
+  applyEnvelope(online('p1'));
+  applyEnvelope({ type: 'position', ts: 2, pilotId: 'p1', data: position });
+  applyEnvelope(online('p1')); // a replaced connection sends no pilotOffline: same session
+  await flushed();
+  assert.equal(useFleetStore.getState().pilots.p1.position?.speed, 250);
+
+  applyEnvelope({ type: 'pilotOffline', ts: 3, pilotId: 'p1', data: null });
+  applyEnvelope({ ...online('p1'), ts: 4 });
+  await flushed();
+  const { p1 } = useFleetStore.getState().pilots;
+  assert.equal(p1.position, null);
+  assert.equal(p1.lastPositionAtMs, null);
+  assert.equal(p1.disconnectedAtMs, null);
+  assert.equal(p1.connectedAtMs, 4);
+});
+
+test('each feed keeps its own time, and the profile follows live', async () => {
+  useFleetStore.getState().clearFleet();
+  const { applyEnvelope } = useFleetStore.getState();
+  applyEnvelope(online('p1'));
+  applyEnvelope({ type: 'position', ts: 2, pilotId: 'p1', data: position });
+  applyEnvelope({
+    type: 'profile',
+    ts: 3,
+    pilotId: 'p1',
+    data: { positionHz: 5, statusHz: 5, disabledFields: [], disabledCategories: ['Status'] },
+  });
+  await flushed();
+  const { p1 } = useFleetStore.getState().pilots;
+  assert.ok(typeof p1.lastPositionAtMs === 'number');
+  assert.equal(p1.lastStatusAtMs, null);
+  assert.deepEqual(p1.profile?.disabledCategories, ['Status']);
+});
+
+test('the link counts as down until a snapshot arrives after the reconnect', async () => {
+  const { applyEnvelope, setWsStatus } = useFleetStore.getState();
+  setWsStatus('disconnected');
+  const downAt = useFleetStore.getState().linkDownAtMs;
+  assert.ok(typeof downAt === 'number');
+  setWsStatus('connecting');
+  setWsStatus('connected');
+  assert.equal(useFleetStore.getState().linkDownAtMs, downAt);
+  applyEnvelope({ type: 'snapshot', ts: 1, data: { pilots: [], alerts: [] } });
+  await flushed();
+  assert.equal(useFleetStore.getState().linkDownAtMs, null);
+});

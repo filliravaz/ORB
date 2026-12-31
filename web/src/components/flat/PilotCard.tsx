@@ -20,6 +20,7 @@ import {
   integrityBarClass,
   isAnnunciatorActive,
   isCriticalPilot,
+  getShieldLevel,
   isPilotOnFoot,
   limbBadgeStyle,
   parseVehicleInstance,
@@ -38,6 +39,7 @@ interface PilotCardProps {
   onExcludePilot?: (pilotId: string) => void;
   /** True when the pilot is disconnected or has not sent telemetry for >30s (shown at bottom for 1m). */
   datalinkOffline?: boolean;
+  feedNotice?: string | null;
 }
 
 function getInjuredLimbsList(pilot: PilotState) {
@@ -98,6 +100,7 @@ export const PilotCard = memo(function PilotCard({
   onSelectPilot,
   onExcludePilot,
   datalinkOffline = false,
+  feedNotice = null,
 }: PilotCardProps) {
   const pos = pilot.position;
   const st = pilot.status;
@@ -341,6 +344,11 @@ export const PilotCard = memo(function PilotCard({
             </span>
           </div>
         )}
+        {!datalinkOffline && feedNotice && (
+          <div className="rounded bg-amber-500/12 border border-amber-400/40 px-2 py-0.5 text-[10px] mono-telemetry text-amber-200 truncate">
+            {feedNotice}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 rounded bg-[#0e1015] border border-white/[0.06] px-2 py-1 text-[10.5px]">
           <span className="inline-flex items-center gap-1 text-[#cbd5e1] truncate min-w-0">
             <MapPin className="w-2.5 h-2.5 text-[#64748b] shrink-0" />
@@ -425,10 +433,7 @@ export const PilotCard = memo(function PilotCard({
           </div>
         ) : (
           <div className="flex items-center gap-2">
-            <MiniShieldIcon
-              faces={ship?.shieldFaces}
-              avgLevel={ship?.shieldLevel}
-            />
+            <MiniShieldIcon ship={ship} />
             <div className="flex-1 grid grid-cols-2 gap-x-2.5 gap-y-1 min-w-0">
               <MicroBar
                 label="HL"
@@ -440,7 +445,7 @@ export const PilotCard = memo(function PilotCard({
               />
               <MicroBar
                 label="SH"
-                value={ship?.shieldLevel}
+                value={getShieldLevel(ship)}
                 barClass={integrityBarClass(
                   clampPercent(ship?.shieldLevel),
                   'bg-sky-400',

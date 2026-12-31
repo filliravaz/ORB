@@ -110,11 +110,14 @@ public sealed class RelayGrpcService(
             client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
 
             // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
+            var feedProfile = FeedProfileDto.From(profile);
             stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
+            stateStore.SetPilotProfile(pilotId, feedProfile);
             broadcaster.DisconnectUser(auth.UserId, client.ConnectionId);
             logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to {Transport} relay", auth.Callsign, pilotId, transport);
 
             BroadcastPresence("pilotOnline", auth.UserId, pilotId, auth.Callsign, nowMs);
+            broadcaster.BroadcastToAdmins(new WsEnvelope("profile", nowMs, pilotId, feedProfile));
             client.OutboundChannel.Writer.TryWrite(new ServerPacket
             {
                 TimestampMs = (ulong)nowMs,
@@ -264,18 +267,18 @@ public sealed class RelayGrpcService(
             : new ActorHealthDto(
                 st.ActorHealth.Health,
                 st.ActorHealth.Oxygen,
-                st.ActorHealth.Head.ToString(),
-                st.ActorHealth.Torso.ToString(),
-                st.ActorHealth.LeftArm.ToString(),
-                st.ActorHealth.RightArm.ToString(),
-                st.ActorHealth.LeftLeg.ToString(),
-                st.ActorHealth.RightLeg.ToString());
+                st.ActorHealth.HasHead ? st.ActorHealth.Head.ToString() : null,
+                st.ActorHealth.HasTorso ? st.ActorHealth.Torso.ToString() : null,
+                st.ActorHealth.HasLeftArm ? st.ActorHealth.LeftArm.ToString() : null,
+                st.ActorHealth.HasRightArm ? st.ActorHealth.RightArm.ToString() : null,
+                st.ActorHealth.HasLeftLeg ? st.ActorHealth.LeftLeg.ToString() : null,
+                st.ActorHealth.HasRightLeg ? st.ActorHealth.RightLeg.ToString() : null);
 
         ShipHealthDto? shipHealth = st.ShipHealth is null
             ? null
             : new ShipHealthDto(
                 st.ShipHealth.Hull,
-                st.ShipHealth.Armor,
+                st.ShipHealth.HasArmor ? st.ShipHealth.Armor : null,
                 st.ShipHealth.ShieldLevel,
                 st.ShipHealth.ShieldFaces.ToArray());
 

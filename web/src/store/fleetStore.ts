@@ -4,6 +4,7 @@ import type {
   AlertAckDto,
   AlertDto,
   DiscreteEventDto,
+  FeedProfileDto,
   FleetSnapshotDto,
   PilotPresenceDto,
   PositionDto,
@@ -29,6 +30,11 @@ export interface PilotState {
   position: PositionDto | null;
   positionHistory: PilotPositionSample[];
   status: StatusDto | null;
+  /** Local wall-clock ms of the last packet of each feed; one can stop while the other goes on. */
+  lastPositionAtMs: number | null;
+  lastStatusAtMs: number | null;
+  /** What the server tells this pilot's client to send. */
+  profile: FeedProfileDto | null;
 }
 
 export type FleetEventEntry = DiscreteEventDto & { ts: number };
@@ -92,6 +98,8 @@ interface FleetState {
   hiddenShardKeys: string[];
   freeTextViewersOnly: boolean;
   wsStatus: WsConnectionStatus;
+  /** Since when the live link has been down; null once a snapshot has brought the fleet up to date. */
+  linkDownAtMs: number | null;
   selectedPilotId: string | null;
   squadRoles: Record<string, string>;
   applyEnvelope: (env: WsEnvelope) => void;
@@ -194,11 +202,15 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
           lastSeenMs: p.lastSeenMs,
           lastTelemetryAtMs: nowLocal - ageMs,
           disconnectedAtMs: null,
-          position: p.position,
+          position: p.position ?? null,
           positionHistory: p.position
             ? [{ ts: p.lastSeenMs || env.ts, position: p.position }]
             : [],
-          status: p.status,
+          status: p.status ?? null,
+          // The server keeps one time for both feeds, so these are upper bounds until the next packet.
+          lastPositionAtMs: p.position ? nowLocal - ageMs : null,
+          lastStatusAtMs: p.status ? nowLocal - ageMs : null,
+          profile: p.profile ?? null,
         };
       }
 
@@ -210,6 +222,7 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
 
       return {
         pilots,
+        linkDownAtMs: null,
         alerts: (snap.alerts ?? []).slice(0, MAX_ALERTS),
         shards: snap.shards ?? [],
         excludedPilotIds: nextExcluded,
@@ -238,6 +251,9 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
           { ts: env.ts, position: pos },
         ),
         status: existing?.status ?? null,
+        lastPositionAtMs: Date.now(),
+        lastStatusAtMs: existing?.lastStatusAtMs ?? null,
+        profile: existing?.profile ?? null,
       };
 
       return {
@@ -262,6 +278,9 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: st,
+        lastPositionAtMs: existing?.lastPositionAtMs ?? null,
+        lastStatusAtMs: Date.now(),
+        profile: existing?.profile ?? null,
       };
 
       return {
@@ -320,22 +339,34 @@ function reduceEnvelope(state: FleetState, env: WsEnvelope): Partial<FleetState>
       const presence = env.data as PilotPresenceDto | null | undefined;
       if (!pilotId) return state;
 
-      const existing = state.pilots[pilotId];
+      const previous = state.pilots[pilotId];
+      // After a disconnect this is a new session: old readings must not look current.
+      const existing = previous?.disconnectedAtMs == null ? previous : undefined;
       const nextPilot: PilotState = {
         pilotId,
-        callsign: presence?.callsign || existing?.callsign || 'Unknown',
+        callsign: presence?.callsign || previous?.callsign || 'Unknown',
         connectedAtMs: existing?.connectedAtMs ?? env.ts,
         lastSeenMs: env.ts,
-        lastTelemetryAtMs: existing?.disconnectedAtMs != null
-          ? Date.now()
-          : (existing?.lastTelemetryAtMs ?? Date.now()),
+        lastTelemetryAtMs: existing?.lastTelemetryAtMs ?? Date.now(),
         disconnectedAtMs: null,
         position: existing?.position ?? null,
         positionHistory: existing?.positionHistory ?? [],
         status: existing?.status ?? null,
+        lastPositionAtMs: existing?.lastPositionAtMs ?? null,
+        lastStatusAtMs: existing?.lastStatusAtMs ?? null,
+        profile: previous?.profile ?? null,
       };
       return {
         pilots: { ...state.pilots, [pilotId]: nextPilot },
+      };
+    }
+
+    case 'profile': {
+      const existing = env.pilotId ? state.pilots[env.pilotId] : undefined;
+      const profile = env.data as FeedProfileDto | null | undefined;
+      if (!existing || !profile) return state;
+      return {
+        pilots: { ...state.pilots, [existing.pilotId]: { ...existing, profile } },
       };
     }
 
@@ -415,10 +446,19 @@ export const useFleetStore = create<FleetState>((set) => ({
   hiddenShardKeys: [],
   freeTextViewersOnly: false,
   wsStatus: 'disconnected',
+  linkDownAtMs: null,
   selectedPilotId: null,
   squadRoles: typeof window === 'undefined' ? {} : loadSquadRoles(),
 
-  setWsStatus: (wsStatus) => set({ wsStatus }),
+  setWsStatus: (wsStatus) =>
+    set((state) => ({
+      wsStatus,
+      // Stays set after a reconnect until the snapshot arrives.
+      linkDownAtMs:
+        wsStatus === 'connected'
+          ? state.linkDownAtMs
+          : (state.linkDownAtMs ?? Date.now()),
+    })),
 
   setExcludedPilotIds: (excludedPilotIds) =>
     set((state) => ({

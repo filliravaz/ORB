@@ -453,6 +453,15 @@ public sealed class AccessControlTests : IDisposable
         Assert.DoesNotContain("Secret fleet alert", snapJson);
         Assert.DoesNotContain("shards", snapJson);
 
+        // The snapshot says what the pilot's client is told to send, and an admin's change follows live
+        Assert.Contains("\"disabledCategories\":[]", snapJson);
+        (await admin.PutAsJsonAsync($"/api/pilots/{memberBId}/profile", new { disabledCategories = new[] { "Status" } })).EnsureSuccessStatusCode();
+        (await admin.PutAsJsonAsync($"/api/pilots/{memberAId}/profile", new { disabledCategories = new[] { "Position" } })).EnsureSuccessStatusCode();
+        var profileJson = await RecvTextAsync();
+        Assert.Contains("\"type\":\"profile\"", profileJson);
+        Assert.Contains("\"disabledCategories\":[\"Position\"]", profileJson);
+        Assert.Equal(["Position"], stateStore.GetPilotSnapshot(memberAId.ToString())!.Profile!.DisabledCategories);
+
         // Broadcast PilotBravo's telemetry and fleet-wide messages -> MUST NOT be delivered to memberA
         broadcaster.SendToSelfSubscribers(memberBId, new WsEnvelope("position", nowMs + 1, memberBId.ToString(),
             new PositionDto("PilotBravo", new Vec3Dto(500, 500, 500), "Pyro", null, 500, 500, 500, false)));
@@ -470,6 +479,17 @@ public sealed class AccessControlTests : IDisposable
         Assert.Contains("456", nextJson);
         Assert.DoesNotContain("PilotBravo", nextJson);
         Assert.DoesNotContain("Other pilot alert", nextJson);
+
+        // A second tab gets the same data, and closing it leaves the first one streaming
+        using (var secondTab = await _factory.Server.CreateWebSocketClient()
+            .ConnectAsync(new Uri($"ws://localhost/ws/me/telemetry?ticket={await SelfTicketAsync()}"), CancellationToken.None))
+        {
+            await secondTab.ReceiveAsync(new byte[64 * 1024], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await secondTab.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        broadcaster.SendToSelfSubscribers(memberAId, new WsEnvelope("event", nowMs + 5, memberAId.ToString(),
+            new DiscreteEventDto("PilotAlpha", "EnterSeat", "Gladius")));
+        Assert.Contains("EnterSeat", await RecvTextAsync());
 
         // Revoking memberA's access closes their live self-telemetry WebSocket and invalidates pending self tickets
         var lateSelfTicket = await SelfTicketAsync();

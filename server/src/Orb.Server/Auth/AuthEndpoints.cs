@@ -10,6 +10,7 @@ using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Grpc;
 using Orb.Server.State;
+using Orb.Server.WebSockets;
 
 namespace Orb.Server.Auth;
 
@@ -585,6 +586,7 @@ public static class AuthEndpoints
             UpdatePilotProfileRequest req,
             OrbDbContext db,
             FleetBroadcaster broadcaster,
+            FleetStateStore stateStore,
             CancellationToken ct) =>
         {
             if (req.PositionHz is not (null or (>= 0.1f and <= 30f))
@@ -619,12 +621,13 @@ public static class AuthEndpoints
             await db.SaveChangesAsync(ct);
 
             // Live re-push to any connected stream for this pilot (revision bump)
-            broadcaster.PushToUser(
-                userId,
-                RelayGrpcService.BuildProfilePacket(
-                    profile,
-                    user.Callsign,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.PushToUser(userId, RelayGrpcService.BuildProfilePacket(profile, user.Callsign, ts));
+            var feedProfile = FeedProfileDto.From(profile);
+            stateStore.SetPilotProfile(userId.ToString(), feedProfile);
+            var envelope = new WsEnvelope("profile", ts, userId.ToString(), feedProfile);
+            broadcaster.BroadcastToAdmins(envelope);
+            broadcaster.SendToSelfSubscribers(userId, envelope);
 
             return Results.Ok(ToProfileDto(profile));
         });

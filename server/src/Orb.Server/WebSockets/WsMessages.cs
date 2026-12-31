@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Orb.Server.Data.Entities;
 
 namespace Orb.Server.WebSockets;
 
@@ -44,16 +45,16 @@ public sealed record PositionDto(
 public sealed record ActorHealthDto(
     float Health,
     float Oxygen,
-    string Head,
-    string Torso,
-    string LeftArm,
-    string RightArm,
-    string LeftLeg,
-    string RightLeg);
+    string? Head,
+    string? Torso,
+    string? LeftArm,
+    string? RightArm,
+    string? LeftLeg,
+    string? RightLeg);
 
 public sealed record ShipHealthDto(
     float Hull,
-    float Armor,
+    float? Armor,
     float ShieldLevel,
     IReadOnlyList<float> ShieldFaces);
 
@@ -136,7 +137,8 @@ public sealed record PilotSnapshotDto(
     long ConnectedAtMs,
     long LastSeenMs,
     PositionDto? Position,
-    StatusDto? Status);
+    StatusDto? Status,
+    FeedProfileDto? Profile = null);
 
 public sealed record ShardDto(
     string Key,
@@ -166,8 +168,20 @@ public sealed record PilotPresenceDto(
 public sealed record SelfPresenceDto(
     string Callsign);
 
+/// <summary>What the pilot's client is told to send, so a switched-off feed is not mistaken for a fault.</summary>
+public sealed record FeedProfileDto(
+    float PositionHz,
+    float StatusHz,
+    IReadOnlyList<string> DisabledFields,
+    IReadOnlyList<string> DisabledCategories)
+{
+    public static FeedProfileDto From(PilotProfile profile) =>
+        new(profile.PositionHz, profile.StatusHz, profile.DisabledFields, profile.DisabledCategories);
+}
+
 public sealed record SelfTelemetrySnapshotDto(
-    PilotSnapshotDto? Pilot);
+    PilotSnapshotDto? Pilot,
+    FeedProfileDto Profile);
 
 public sealed record ReplayTickDto(
     long OffsetMs,

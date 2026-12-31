@@ -1,21 +1,31 @@
-import type { FleetEventEntry, PilotState } from '../../store/fleetStore.ts';
+import {
+  DATALINK_OFFLINE_AFTER_MS,
+  type FleetEventEntry,
+  type PilotState,
+} from '../../store/fleetStore.ts';
+import { isFeedOff, type TelemetryFeed } from '../flat/telemetryHelpers.ts';
 import type {
   DiscreteEventDto,
   PositionDto,
   SelfPresenceDto,
+  FeedProfileDto,
   SelfTelemetrySnapshotDto,
   StatusDto,
   WsEnvelope,
 } from '../../types/telemetry.ts';
 
 export interface SelfTelemetryState {
-  pilot: PilotState | null;
+  pilot: Omit<
+    PilotState,
+    'lastPositionAtMs' | 'lastStatusAtMs' | 'profile'
+  > | null;
   online: boolean;
   positionPackets: number;
   statusPackets: number;
   lastPositionAtMs: number | null;
   lastStatusAtMs: number | null;
   events: FleetEventEntry[];
+  profile: FeedProfileDto | null;
 }
 
 const MAX_SELF_EVENTS = 20;
@@ -28,7 +38,38 @@ export const INITIAL_SELF_TELEMETRY_STATE: SelfTelemetryState = {
   lastPositionAtMs: null,
   lastStatusAtMs: null,
   events: [],
+  profile: null,
 };
+
+const NO_FEED_DATA = {
+  positionPackets: 0,
+  statusPackets: 0,
+  lastPositionAtMs: null,
+  lastStatusAtMs: null,
+};
+
+export type FeedState = 'unknown' | 'ok' | 'off' | 'stopped' | 'none';
+
+/** State of one feed. Data that still arrives wins over the profile: the pilot may not have accepted it yet. */
+export function getFeedState(
+  state: SelfTelemetryState,
+  feed: TelemetryFeed,
+  linkUp: boolean,
+  nowMs: number,
+): FeedState {
+  if (!linkUp) return 'unknown';
+  const lastAtMs =
+    feed === 'Position' ? state.lastPositionAtMs : state.lastStatusAtMs;
+  if (
+    state.online &&
+    lastAtMs !== null &&
+    nowMs - lastAtMs <= DATALINK_OFFLINE_AFTER_MS
+  ) {
+    return 'ok';
+  }
+  if (isFeedOff(state.profile, feed)) return 'off';
+  return lastAtMs !== null ? 'stopped' : 'none';
+}
 
 export function reduceSelfTelemetryEnvelope(
   state: SelfTelemetryState,
@@ -39,18 +80,27 @@ export function reduceSelfTelemetryEnvelope(
     case 'snapshot': {
       const snap = env.data as SelfTelemetrySnapshotDto | null | undefined;
       if (!snap) return state;
+      const profile = snap.profile ?? state.profile;
       const p = snap.pilot;
       if (!p) {
+        // Keep the last telemetry on screen, as after a pilotOffline.
         return {
           ...state,
-          pilot: null,
+          profile,
           online: false,
+          pilot: state.pilot && {
+            ...state.pilot,
+            disconnectedAtMs: state.pilot.disconnectedAtMs ?? nowLocal,
+          },
         };
       }
+      const sameSession = state.pilot?.connectedAtMs === p.connectedAtMs;
       const ageMs = Math.max(0, env.ts - p.lastSeenMs);
       const lastTelemetryAtMs = nowLocal - ageMs;
       return {
         ...state,
+        ...(sameSession ? {} : NO_FEED_DATA),
+        profile,
         online: true,
         pilot: {
           pilotId: p.pilotId,
@@ -59,14 +109,15 @@ export function reduceSelfTelemetryEnvelope(
           lastSeenMs: p.lastSeenMs,
           lastTelemetryAtMs,
           disconnectedAtMs: null,
-          position: p.position,
+          position: p.position ?? null,
           positionHistory: p.position
             ? [{ ts: p.lastSeenMs || env.ts, position: p.position }]
             : [],
-          status: p.status,
+          status: p.status ?? null,
         },
-        lastPositionAtMs: p.position ? lastTelemetryAtMs : state.lastPositionAtMs,
-        lastStatusAtMs: p.status ? lastTelemetryAtMs : state.lastStatusAtMs,
+        // The server keeps one time for both feeds, so these are upper bounds until the next packet.
+        lastPositionAtMs: p.position ? lastTelemetryAtMs : null,
+        lastStatusAtMs: p.status ? lastTelemetryAtMs : null,
       };
     }
 
@@ -74,13 +125,15 @@ export function reduceSelfTelemetryEnvelope(
       const pilotId = env.pilotId;
       if (!pilotId) return state;
       const presence = env.data as SelfPresenceDto | null | undefined;
-      const existing = state.pilot;
+      // After an offline spell this is a new session: old readings must not look current.
+      const existing = state.online ? state.pilot : null;
       return {
         ...state,
+        ...(existing ? {} : NO_FEED_DATA),
         online: true,
         pilot: {
           pilotId,
-          callsign: presence?.callsign || existing?.callsign || 'Unknown',
+          callsign: presence?.callsign || state.pilot?.callsign || 'Unknown',
           connectedAtMs: existing?.connectedAtMs ?? env.ts,
           lastSeenMs: env.ts,
           lastTelemetryAtMs: nowLocal,
@@ -154,6 +207,11 @@ export function reduceSelfTelemetryEnvelope(
           status: st,
         },
       };
+    }
+
+    case 'profile': {
+      const profile = env.data as FeedProfileDto | null | undefined;
+      return profile ? { ...state, profile } : state;
     }
 
     case 'event': {

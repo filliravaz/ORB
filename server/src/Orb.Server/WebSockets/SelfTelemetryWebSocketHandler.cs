@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using Orb.Server.Auth;
 using Orb.Server.Configuration;
 using Orb.Server.Data;
+using Orb.Server.Data.Entities;
 using Orb.Server.State;
 
 namespace Orb.Server.WebSockets;
@@ -78,13 +79,16 @@ public static class SelfTelemetryWebSocketHandler
                     return;
                 }
 
+                var profile = await db.PilotProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, ct)
+                    ?? new PilotProfile { UserId = userId };
+
                 // Send immediate snapshot containing ONLY this user's own pilot state (or null if offline).
                 var pilot = stateStore.GetPilotSnapshot(userId.ToString());
                 var snapshotJson = WsJson.Serialize(new WsEnvelope(
                     "snapshot",
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     userId.ToString(),
-                    new SelfTelemetrySnapshotDto(pilot)));
+                    new SelfTelemetrySnapshotDto(pilot, FeedProfileDto.From(profile))));
 
                 await AdminWebSocketHandler.SendTextAsync(socket, snapshotJson, ct);
 
@@ -114,7 +118,7 @@ public static class SelfTelemetryWebSocketHandler
             }
             finally
             {
-                broadcaster.UnsubscribeSelfWebSocket(subId);
+                broadcaster.UnsubscribeSelfWebSocket(userId, subId);
                 EndSoon();
                 if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {

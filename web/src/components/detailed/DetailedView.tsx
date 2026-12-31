@@ -45,6 +45,7 @@ import {
 } from '../../map/detailed/TacticalOverlayLayer';
 import { SYNTHETIC_POI_ID } from '../../map/detailed/syntheticPoi';
 import type { TacticalLook } from '../../map/detailed/TacticalMaterials';
+import { isZeroCoords } from '../../map/shared/playerMarkers';
 import { getVisiblePilots, useFleetStore } from '../../store/fleetStore';
 import { getActiveSosCallsigns } from '../flat/telemetryHelpers';
 import { useViewStore } from '../../store/viewStore';
@@ -545,7 +546,7 @@ export function DetailedView() {
                       pilot.status?.actorHealth ?? null,
                     );
                     const localElev =
-                      pilot.position?.coords != null
+                      pilot.position?.coords && !isZeroCoords(pilot.position.coords)
                         ? pilot.position.coords.z - originZ
                         : null;
                     const heading = pilot.position?.aimDirection?.headingDeg;

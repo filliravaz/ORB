@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::proto::orb::relay::v1::{
     ActorHealthState, AmmoLevel, AmmoState, AnnunciatorLevel, AnnunciatorStates, ClientPacket,
-    Direction3, DiscreteEvent, DiscreteEventKind, FuelState, InjurySeverity, PositionUpdate,
+    Direction3, DiscreteEvent, DiscreteEventKind, FuelState, PositionUpdate,
     ShipHealthState, StatusUpdate, TelemetryCategory, Vec3, client_packet,
 };
 use crate::state::{SharedHudState, SharedTelemetryProfile, TelemetryView, now_ms};
@@ -513,6 +513,8 @@ impl TelemetryThrottler {
                 extra.insert("server_fps".to_string(), format!("{sfps:.1}"));
             }
 
+            add_condition_extras(&mut extra, &frame, !field_off("ammo"));
+
             // Blacklisted CONTRACTS fields are dropped from the extra map.
             if field_off("contracts") {
                 extra.remove("contract_title");
@@ -550,17 +552,18 @@ impl TelemetryThrottler {
                 actor_health: self.cached_slow.actor_health.map(|health| ActorHealthState {
                     health,
                     oxygen: self.cached_slow.actor_oxygen,
-                    head: InjurySeverity::None as i32,
-                    torso: InjurySeverity::None as i32,
-                    left_arm: InjurySeverity::None as i32,
-                    right_arm: InjurySeverity::None as i32,
-                    left_leg: InjurySeverity::None as i32,
-                    right_leg: InjurySeverity::None as i32,
+                    // The game reports no injuries: unset, as "none" would read as healthy.
+                    head: None,
+                    torso: None,
+                    left_arm: None,
+                    right_arm: None,
+                    left_leg: None,
+                    right_leg: None,
                 }),
                 // Absent on foot, and when the game has no health for this ship.
                 ship_health: hull.map(|hull| ShipHealthState {
                     hull,
-                    armor: 0.0,
+                    armor: None, // not reported by the game
                     shield_level: percent(shield_level),
                     shield_faces: shield_faces.into_iter().map(percent).collect(),
                 }),
@@ -701,6 +704,42 @@ fn is_alert_level(level: AnnunciatorLevel) -> bool {
             | AnnunciatorLevel::MajorOn
             | AnnunciatorLevel::MajorFlashing
     )
+}
+
+/// Pilot condition, G-force and weapon readiness, as text for the status `extra` map.
+fn add_condition_extras(
+    extra: &mut HashMap<String, String>,
+    frame: &TelemetryStreamResponse,
+    weapons: bool,
+) {
+    let mut add = |key: &str, value: String| {
+        extra.insert(key.to_string(), value);
+    };
+    if let Some(v) = frame.actor.as_ref().and_then(|a| a.vitals.as_ref()) {
+        for (key, gauge) in [("hunger", &v.hunger), ("thirst", &v.thirst)] {
+            if let Some(g) = gauge.as_ref().filter(|g| g.max > 0.0 && g.current.is_finite()) {
+                add(key, format!("{:.0}%", percent(g.current / g.max)));
+            }
+        }
+        match v.intoxication_level {
+            1 => add("intoxication", "Mild".to_string()),
+            2 => add("intoxication", "Intoxicated".to_string()),
+            3 => add("intoxication", "Overdosed".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(g) = frame
+        .vehicle
+        .as_ref()
+        .and_then(|v| v.state.as_ref()?.flight.as_ref()?.instruments.as_ref()?.g_meter.as_ref())
+        .filter(|g| g.current.is_finite() && g.max.is_finite())
+    {
+        add("g_force", format!("{:.1} G (peak {:.1} G)", g.current, g.max));
+    }
+    if let Some(w) = frame.weapons.as_ref().filter(|w| weapons && !w.weapons.is_empty()) {
+        let ready = w.weapons.iter().filter(|w| w.ready_to_fire).count();
+        add("weapons_ready", format!("{ready} of {}", w.weapons.len()));
+    }
 }
 
 #[cfg(test)]
@@ -955,6 +994,45 @@ mod tests {
         on_foot.vehicle = None;
         let packets = packets_for(TelemetryProfile::client_default(), on_foot).await;
         assert!(status_of(&packets).ship_health.is_none(), "no ship must not read as 0 hull");
+    }
+
+    #[tokio::test]
+    async fn pilot_condition_g_force_and_weapons_are_sent_as_extras() {
+        use sc_telemetry_proto::v1::{ActorVitals, Gauge, WeaponState, WeaponsFrame};
+        let plain = packets_for(TelemetryProfile::client_default(), synth_frame()).await;
+        for key in ["hunger", "thirst", "intoxication", "g_force", "weapons_ready"] {
+            assert!(!status_of(&plain).extra.contains_key(key), "{key} without data");
+        }
+
+        let mut frame = synth_frame();
+        frame.actor.as_mut().unwrap().vitals = Some(ActorVitals {
+            hunger: Some(Gauge { current: 40.0, max: 50.0 }),
+            thirst: Some(Gauge { current: 0.0, max: 0.0 }),
+            intoxication_level: 1,
+            ..Default::default()
+        });
+        let vehicle = frame.vehicle.as_mut().unwrap().state.as_mut().unwrap();
+        vehicle.flight.as_mut().unwrap().instruments.as_mut().unwrap().g_meter =
+            Some(Gauge { current: 1.24, max: 6.0 });
+        frame.weapons = Some(WeaponsFrame {
+            weapons: vec![
+                WeaponState { ready_to_fire: true, ..Default::default() },
+                WeaponState::default(),
+            ],
+            ..Default::default()
+        });
+        let packets = packets_for(TelemetryProfile::client_default(), frame.clone()).await;
+        let extra = &status_of(&packets).extra;
+        assert_eq!(extra["hunger"], "80%");
+        assert!(!extra.contains_key("thirst"), "a gauge without a maximum is unknown");
+        assert_eq!(extra["intoxication"], "Mild");
+        assert_eq!(extra["g_force"], "1.2 G (peak 6.0 G)");
+        assert_eq!(extra["weapons_ready"], "1 of 2");
+
+        let mut prof = TelemetryProfile::client_default();
+        prof.disabled_fields = vec!["ammo".to_string()];
+        let packets = packets_for(prof, frame).await;
+        assert!(!status_of(&packets).extra.contains_key("weapons_ready"));
     }
 
     #[tokio::test]

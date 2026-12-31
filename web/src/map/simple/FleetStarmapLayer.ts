@@ -222,7 +222,8 @@ export class FleetStarmapLayer {
     }
 
     const isLive = useReplayStore.getState().mode === 'live';
-    const wallNowMs = Date.now();
+    // Frozen while our own link is down, so pilots do not vanish for our outage.
+    const wallNowMs = useFleetStore.getState().linkDownAtMs ?? Date.now();
 
     for (const pilotId in pilots) {
       const pilot = pilots[pilotId];

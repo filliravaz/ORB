@@ -1,17 +1,13 @@
 import { useEffect, useState } from 'react';
+import type { WsEnvelope } from '../../types/telemetry';
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
-  Coins,
-  Crosshair,
-  Fuel,
   Gauge,
   HeartPulse,
-  Info,
   MapPin,
   Radio,
   Shield,
@@ -23,25 +19,71 @@ import {
   type WsConnectionStatus,
 } from '../../api/wsClient';
 import {
-  ammoLevelMeta,
   clampPercent,
   DATALINK_OFFLINE_AFTER_MS,
   formatRelativeTime,
-  integrityBarClass,
-  isAnnunciatorActive,
+  getShieldLevel,
+  isFeedOff,
   isPilotOnFoot,
   parseVehicleInstance,
 } from '../flat/telemetryHelpers';
+import {
+  AmmoSection,
+  AnnunciatorsSection,
+  BalanceCoordsSection,
+  ExtraTelemetrySection,
+  FuelSection,
+} from '../flat/TelemetrySections';
 import {
   ActorBodyDiagram,
   AttitudeHeadingWidget,
   ShieldSchematic,
 } from '../flat/TelemetryVisuals';
 import {
+  getFeedState,
   INITIAL_SELF_TELEMETRY_STATE,
   reduceSelfTelemetryEnvelope,
+  type FeedState,
   type SelfTelemetryState,
 } from './selfTelemetryState';
+
+const FLUSH_MS = 50; // like the fleet store: one redraw for packets that arrive together
+
+const FEED_LABELS: Record<FeedState, string> = {
+  unknown: 'Unknown',
+  ok: 'OK',
+  off: 'Switched off',
+  stopped: 'Stopped',
+  none: 'No data yet',
+};
+
+function FeedTile({
+  label,
+  feed,
+  packets,
+}: {
+  label: string;
+  feed: FeedState;
+  packets: number;
+}) {
+  const tone =
+    feed === 'ok'
+      ? 'text-emerald-300'
+      : feed === 'stopped'
+        ? 'text-amber-300'
+        : 'text-[#64748b]';
+  return (
+    <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] px-3 py-2 space-y-0.5">
+      <div className="text-[10px] text-[#64748b] uppercase tracking-wider">
+        {label}
+      </div>
+      <div className={`font-medium truncate ${tone}`}>
+        {FEED_LABELS[feed]}
+        {feed === 'ok' && packets > 0 ? ` (${packets})` : ''}
+      </div>
+    </div>
+  );
+}
 
 export function SelfTelemetryPanel() {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
@@ -52,14 +94,28 @@ export function SelfTelemetryPanel() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    let queued: { env: WsEnvelope; atMs: number }[] = [];
+    let flushTimer: number | undefined;
     const client = new SelfTelemetryWsClient({
       onStatusChange: setWsStatus,
       onEnvelope: (env) => {
-        setState((prev) => reduceSelfTelemetryEnvelope(prev, env));
+        queued.push({ env, atMs: Date.now() });
+        flushTimer ??= window.setTimeout(() => {
+          const batch = queued;
+          queued = [];
+          flushTimer = undefined;
+          setState((prev) =>
+            batch.reduce(
+              (s, { env: e, atMs }) => reduceSelfTelemetryEnvelope(s, e, atMs),
+              prev,
+            ),
+          );
+        }, FLUSH_MS);
       },
     });
     client.start();
     return () => {
+      window.clearTimeout(flushTimer);
       client.stop();
     };
   }, []);
@@ -73,16 +129,20 @@ export function SelfTelemetryPanel() {
   const st = pilot?.status ?? null;
   const pos = pilot?.position ?? null;
   const ship = st?.shipHealth ?? null;
+  const shieldLevel = getShieldLevel(ship);
   const actor = st?.actorHealth ?? null;
   const fuel = st?.fuel ?? null;
   const ammo = st?.ammo ?? null;
   const ann = st?.annunciators ?? null;
-  const extraEntries = st?.extra
-    ? Object.entries(st.extra).sort(([a], [b]) => a.localeCompare(b))
-    : [];
 
+  // Without the web link nothing below is known to be current, whatever the client does.
+  const linkUp = wsStatus === 'connected';
+  const allFeedsOff =
+    isFeedOff(state.profile, 'Position') && isFeedOff(state.profile, 'Status');
   const isStale =
+    linkUp &&
     state.online &&
+    !allFeedsOff &&
     pilot !== null &&
     nowMs - pilot.lastTelemetryAtMs > DATALINK_OFFLINE_AFTER_MS;
 
@@ -90,33 +150,26 @@ export function SelfTelemetryPanel() {
   const showVehicleSections = Boolean(pilot) && !isOnFoot;
   const vehicleInfo = parseVehicleInstance(st?.shipName);
 
-  const hasPosition = Boolean(pos);
-  const hasStatus = Boolean(st);
+  const positionFeed = getFeedState(state, 'Position', linkUp, nowMs);
+  const statusFeed = getFeedState(state, 'Status', linkUp, nowMs);
+  const lastDataAtMs = Math.max(
+    state.lastPositionAtMs ?? 0,
+    state.lastStatusAtMs ?? 0,
+  );
 
-  const annunciatorItems = ann
-    ? [
-        { label: 'PWR', val: ann.pwr },
-        { label: 'WPN', val: ann.wpn },
-        { label: 'THR', val: ann.thr },
-        { label: 'SHLD', val: ann.shld },
-        { label: 'COOL', val: ann.cool },
-        { label: 'QDRV', val: ann.qdrv },
-        { label: 'RADR', val: ann.radr },
-        { label: 'PROX', val: ann.prox },
-        { label: 'HIT', val: ann.hit },
-        { label: 'MISL', val: ann.misl },
-      ]
-    : [];
-
-  const threatPills: { label: string; major: boolean }[] = [];
-  if (ann?.missileIncoming) {
-    threatPills.push({ label: 'MISSILE INCOMING', major: true });
-  }
-  if (ann?.missileLock) {
-    threatPills.push({ label: 'MISSILE LOCK', major: true });
-  }
-  if (ann?.radarLock) {
-    threatPills.push({ label: 'RADAR LOCK', major: false });
+  let notice: string | null = null;
+  if (!linkUp) {
+    notice =
+      'This page lost its link to the ORB server — your desktop client may still be working';
+  } else if (!state.online) {
+    notice = lastDataAtMs
+      ? 'Desktop client disconnected — showing last received telemetry'
+      : 'Desktop client disconnected';
+  } else if (allFeedsOff) {
+    notice = 'Position and status are switched off in your telemetry profile';
+  } else if (isStale) {
+    notice =
+      'No telemetry received in the last 30s — check that Star Citizen is running and that position and status are switched on in the desktop client';
   }
 
   const wsBadgeTone =
@@ -126,7 +179,7 @@ export function SelfTelemetryPanel() {
         ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
         : 'bg-red-500/12 text-red-300 border-red-500/25';
 
-  const relayBadgeTone = !state.online
+  const relayBadgeTone = !linkUp || !state.online
     ? 'bg-[#0e1015] text-[#94a3b8] border-white/[0.08]'
     : isStale
       ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
@@ -165,18 +218,20 @@ export function SelfTelemetryPanel() {
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                !state.online
+                !linkUp || !state.online
                   ? 'bg-[#64748b]'
                   : isStale
                     ? 'bg-amber-400 animate-pulse'
                     : 'bg-emerald-400'
               }`}
             />
-            {!state.online
-              ? 'Client offline'
-              : isStale
-                ? 'No recent data'
-                : 'Relay live'}
+            {!linkUp
+              ? 'Client status unknown'
+              : !state.online
+                ? 'Client offline'
+                : isStale
+                  ? 'No recent data'
+                  : 'Relay live'}
           </span>
         </div>
       </div>
@@ -189,58 +244,36 @@ export function SelfTelemetryPanel() {
           </div>
           <div
             className={`font-medium flex items-center gap-1.5 ${
-              state.online ? 'text-emerald-300' : 'text-[#94a3b8]'
+              linkUp && state.online ? 'text-emerald-300' : 'text-[#94a3b8]'
             }`}
           >
-            {state.online ? (
+            {linkUp && state.online ? (
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             ) : (
               <WifiOff className="w-3.5 h-3.5 shrink-0 text-[#64748b]" />
             )}
-            {state.online ? 'Connected' : 'Waiting'}
+            {!linkUp ? 'Unknown' : state.online ? 'Connected' : 'Waiting'}
           </div>
         </div>
 
-        <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] px-3 py-2 space-y-0.5">
-          <div className="text-[10px] text-[#64748b] uppercase tracking-wider">
-            Position Feed
-          </div>
-          <div
-            className={`font-medium truncate ${
-              hasPosition ? 'text-emerald-300' : 'text-[#64748b]'
-            }`}
-          >
-            {hasPosition
-              ? state.positionPackets > 0
-                ? `OK (${state.positionPackets})`
-                : 'OK'
-              : 'No data yet'}
-          </div>
-        </div>
+        <FeedTile
+          label="Position Feed"
+          feed={positionFeed}
+          packets={state.positionPackets}
+        />
 
-        <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] px-3 py-2 space-y-0.5">
-          <div className="text-[10px] text-[#64748b] uppercase tracking-wider">
-            Status Feed
-          </div>
-          <div
-            className={`font-medium truncate ${
-              hasStatus ? 'text-emerald-300' : 'text-[#64748b]'
-            }`}
-          >
-            {hasStatus
-              ? state.statusPackets > 0
-                ? `OK (${state.statusPackets})`
-                : 'OK'
-              : 'No data yet'}
-          </div>
-        </div>
+        <FeedTile
+          label="Status Feed"
+          feed={statusFeed}
+          packets={state.statusPackets}
+        />
 
         <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] px-3 py-2 space-y-0.5">
           <div className="text-[10px] text-[#64748b] uppercase tracking-wider">
             Last Update
           </div>
           <div className="font-medium text-[#f1f5f9] truncate">
-            {pilot ? formatRelativeTime(pilot.lastTelemetryAtMs) : '—'}
+            {formatRelativeTime(lastDataAtMs)}
           </div>
         </div>
       </div>
@@ -249,7 +282,9 @@ export function SelfTelemetryPanel() {
       {!pilot ? (
         <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#0e1015]/60 px-4 py-6 text-center space-y-1.5">
           <p className="text-xs font-medium text-[#f1f5f9]">
-            Waiting for telemetry from your desktop client
+            {linkUp
+              ? 'Waiting for telemetry from your desktop client'
+              : 'Connecting to the ORB server'}
           </p>
           <p className="text-[11px] text-[#94a3b8] max-w-md mx-auto leading-relaxed">
             Connect your ORB desktop client using a relay token above and load
@@ -259,16 +294,14 @@ export function SelfTelemetryPanel() {
         </div>
       ) : (
         <div className="space-y-4">
-          {(!state.online || isStale) && (
+          {notice && (
             <div className="rounded-lg bg-amber-500/12 border border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2 text-[11px] mono-telemetry text-amber-200">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                {!state.online
-                  ? 'Desktop client disconnected — showing last received telemetry'
-                  : 'No telemetry received in the last 30s — check that Star Citizen is running'}
+                {notice}
               </span>
               <span className="text-amber-200/80 shrink-0">
-                {formatRelativeTime(pilot.lastTelemetryAtMs)}
+                {formatRelativeTime(lastDataAtMs)}
               </span>
             </div>
           )}
@@ -401,8 +434,8 @@ export function SelfTelemetryPanel() {
                     Shields &amp; hull
                   </span>
                   <span className="mono-telemetry text-[11px] text-[#f1f5f9]">
-                    {ship
-                      ? `${Math.round(clampPercent(ship.shieldLevel))}% avg`
+                    {shieldLevel !== null
+                      ? `${Math.round(shieldLevel)}% avg`
                       : '—'}
                   </span>
                 </div>
@@ -439,199 +472,26 @@ export function SelfTelemetryPanel() {
 
               {/* Fuel & Ammo Column */}
               <div className="space-y-3">
-                {fuel && (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
-                      <Fuel className="w-3.5 h-3.5 text-[#64748b]" />
-                      Propellant reserves
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 text-[11px] mono-telemetry">
-                      {[
-                        { label: 'H2', val: fuel.hydrogen, nominal: 'bg-sky-400' },
-                        { label: 'QT', val: fuel.quantum, nominal: 'bg-amber-400' },
-                        {
-                          label: 'BST',
-                          val: fuel.boostReserves,
-                          nominal: 'bg-sky-400',
-                        },
-                      ].map((item) => (
-                        <div key={item.label} className="space-y-1">
-                          <div className="flex justify-between">
-                            <span className="text-[#64748b]">{item.label}</span>
-                            <span className="text-[#f1f5f9] font-medium">
-                              {item.val === null
-                                ? '—'
-                                : `${Math.round(clampPercent(item.val))}%`}
-                            </span>
-                          </div>
-                          <div className="h-2 rounded-full bg-[#171a22] overflow-hidden border border-white/[0.08]">
-                            <div
-                              className={`h-full transition-[width] duration-300 ${integrityBarClass(clampPercent(item.val), item.nominal)}`}
-                              style={{ width: `${clampPercent(item.val)}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {ammo && (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
-                      <Crosshair className="w-3.5 h-3.5 text-[#64748b]" />
-                      Ammo &amp; countermeasures
-                    </div>
-                    <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-2 text-[11px] mono-telemetry">
-                      <div className="grid grid-cols-5 gap-1 text-center">
-                        {[
-                          { label: 'ALL', val: ammo.overall },
-                          { label: 'GUN', val: ammo.guns },
-                          { label: 'MSL', val: ammo.missiles },
-                          { label: 'TRP', val: ammo.torpedoes },
-                          { label: 'BMB', val: ammo.bombs },
-                        ].map((item) => {
-                          const meta = ammoLevelMeta(item.val);
-                          return (
-                            <div
-                              key={item.label}
-                              className="rounded bg-[#171a22] border border-white/[0.08] py-1 px-1 space-y-1"
-                            >
-                              <div className="text-[10.5px] text-[#64748b]">
-                                {item.label}
-                              </div>
-                              <div
-                                className={`font-medium truncate ${meta.textClass}`}
-                              >
-                                {meta.label}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/[0.08]">
-                        <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
-                          <span className="text-[#64748b]">Decoys</span>
-                          <span className="text-[#f1f5f9] font-medium">
-                            {ammo.decoyCount}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
-                          <span className="text-[#64748b]">Noise</span>
-                          <span className="text-[#f1f5f9] font-medium">
-                            {ammo.noiseCount}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                {fuel && <FuelSection fuel={fuel} />}
+                <AmmoSection ammo={ammo} />
               </div>
             </div>
           )}
 
           {/* Annunciator Matrix (Vehicle only) */}
-          {showVehicleSections &&
-            (annunciatorItems.length > 0 || threatPills.length > 0) && (
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-[#94a3b8]">
-                  Annunciator matrix
-                </div>
-                {threatPills.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {threatPills.map((t) => (
-                      <span
-                        key={t.label}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium mono-telemetry ${
-                          t.major
-                            ? 'bg-red-500/20 text-red-200 border-red-500/60 animate-pulse'
-                            : 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                        }`}
-                      >
-                        <AlertTriangle className="w-3 h-3" />
-                        {t.label}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {annunciatorItems.length > 0 && (
-                  <div className="grid grid-cols-5 sm:grid-cols-10 gap-1">
-                    {annunciatorItems.map((item) => {
-                      const annState = isAnnunciatorActive(item.val);
-                      const statusTag =
-                        annState === 'major'
-                          ? 'MAJ'
-                          : annState === 'minor'
-                            ? 'MIN'
-                            : 'OK';
-                      return (
-                        <div
-                          key={item.label}
-                          title={`${item.label}: ${item.val || 'Nominal'}`}
-                          className={`rounded border px-1 py-1 text-center mono-telemetry flex flex-col items-center gap-0.5 ${
-                            annState === 'major'
-                              ? 'bg-red-500/20 text-red-200 border-red-500/60'
-                              : annState === 'minor'
-                                ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                                : 'bg-[#0e1015] text-[#64748b] border-white/[0.08]'
-                          }`}
-                        >
-                          <span className="text-[10.5px] font-medium">
-                            {item.label}
-                          </span>
-                          <span className="text-[10px] opacity-80">
-                            {statusTag}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+          {showVehicleSections && (
+            <AnnunciatorsSection annunciators={ann} wide />
+          )}
 
           {/* Coordinates, aUEC & Extra Metadata */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-1.5 text-[11px] mono-telemetry">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[#64748b]">
-                  <Coins className="w-3.5 h-3.5" />
-                  aUEC balance
-                </span>
-                <span className="font-medium text-[#f1f5f9]">
-                  {typeof st?.uecBalance === 'number'
-                    ? `${st.uecBalance.toLocaleString()} aUEC`
-                    : '—'}
-                </span>
-              </div>
-              <div className="text-[11px] text-[#64748b] pt-1 border-t border-white/[0.08] break-all">
-                {pos?.coords
-                  ? `XYZ: ${pos.coords.x.toFixed(1)}, ${pos.coords.y.toFixed(1)}, ${pos.coords.z.toFixed(1)}`
-                  : 'XYZ: —'}
-              </div>
-            </div>
-
-            {extraEntries.length > 0 && (
-              <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-1 text-[11px]">
-                <div className="flex items-center gap-1.5 text-[#94a3b8] font-medium pb-1 border-b border-white/[0.06]">
-                  <Info className="w-3.5 h-3.5 text-[#64748b]" />
-                  Extra telemetry
-                </div>
-                <div className="space-y-1 max-h-28 overflow-y-auto">
-                  {extraEntries.map(([k, v]) => (
-                    <div
-                      key={k}
-                      className="flex items-center justify-between gap-2"
-                    >
-                      <span className="text-[#64748b] truncate">{k}</span>
-                      <span className="mono-telemetry text-[#f1f5f9] text-right break-all">
-                        {v}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            <BalanceCoordsSection
+              uecBalance={st?.uecBalance}
+              coords={pos?.coords}
+              profile={state.profile}
+              showMissingCoords
+            />
+            <ExtraTelemetrySection extra={st?.extra} compact />
           </div>
 
           {/* Recent Own Events */}

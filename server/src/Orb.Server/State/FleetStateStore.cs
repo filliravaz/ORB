@@ -12,6 +12,7 @@ public sealed class PilotState
     public long LastSeenMs { get; set; }
     public PositionDto? Position { get; set; }
     public StatusDto? Status { get; set; }
+    public FeedProfileDto? Profile { get; set; }
 }
 
 public sealed class FleetStateStore
@@ -53,6 +54,14 @@ public sealed class FleetStateStore
                 existing.LastSeenMs = nowMs;
                 return existing;
             });
+    }
+
+    public void SetPilotProfile(string pilotId, FeedProfileDto profile)
+    {
+        if (_pilots.TryGetValue(pilotId, out var pilot))
+        {
+            pilot.Profile = profile;
+        }
     }
 
     public void UpdatePosition(string pilotId, PositionDto position, long tsMs)
@@ -175,7 +184,8 @@ public sealed class FleetStateStore
             p.ConnectedAtMs,
             p.LastSeenMs,
             p.Position,
-            p.Status);
+            p.Status,
+            p.Profile);
     }
 
     public AlertDto AddAlert(
@@ -285,7 +295,8 @@ public sealed class FleetStateStore
                 p.ConnectedAtMs,
                 p.LastSeenMs,
                 p.Position,
-                p.Status))
+                p.Status,
+                p.Profile))
             .ToArray();
 
         AlertDto[] alerts;

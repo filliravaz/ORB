@@ -82,17 +82,18 @@ message PositionUpdate {
 message ActorHealthState {
   float health = 1; // 0..100
   float oxygen = 2; // 0..100
-  InjurySeverity head = 3;
-  InjurySeverity torso = 4;
-  InjurySeverity left_arm = 5;
-  InjurySeverity right_arm = 6;
-  InjurySeverity left_leg = 7;
-  InjurySeverity right_leg = 8;
+  // Unset when unknown: the game does not report injuries, and "none" would read as healthy.
+  optional InjurySeverity head = 3;
+  optional InjurySeverity torso = 4;
+  optional InjurySeverity left_arm = 5;
+  optional InjurySeverity right_arm = 6;
+  optional InjurySeverity left_leg = 7;
+  optional InjurySeverity right_leg = 8;
 }
 
 message ShipHealthState {
   float hull = 1;         // 0..100
-  float armor = 2;        // 0..100
+  optional float armor = 2; // 0..100, unset when unknown (the game does not report it)
   float shield_level = 3; // 0..100 overall
   repeated float shield_faces = 4; // 0..100 each
 }
