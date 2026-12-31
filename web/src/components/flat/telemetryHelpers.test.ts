@@ -46,4 +46,11 @@ test('getPilotDatalinkState transitions online -> offline (>30s) -> expired (>1m
   assert.equal(getPilotDatalinkState(disconnected, t0), 'offline');
   assert.equal(getPilotDatalinkState(disconnected, t0 + DATALINK_OFFLINE_GRACE_MS), 'offline');
   assert.equal(getPilotDatalinkState(disconnected, t0 + DATALINK_OFFLINE_GRACE_MS + 1), 'expired');
+
+  // A late disconnect after telemetry already expired must stay expired (never resurrect)
+  const lateDisconnect = {
+    lastTelemetryAtMs: t0,
+    disconnectedAtMs: t0 + 51 * 60_000,
+  };
+  assert.equal(getPilotDatalinkState(lateDisconnect, t0 + 51 * 60_000), 'expired');
 });

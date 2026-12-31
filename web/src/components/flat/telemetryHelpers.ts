@@ -1,13 +1,16 @@
-import type { PilotState } from '../../store/fleetStore';
+import {
+  DATALINK_EXPIRE_AFTER_MS,
+  DATALINK_OFFLINE_AFTER_MS,
+  DATALINK_OFFLINE_GRACE_MS,
+  type PilotState,
+} from '../../store/fleetStore.ts';
 import type { AlertDto } from '../../types/telemetry';
 
-/** Silence duration before a connected pilot is flagged as DATALINK OFFLINE. */
-export const DATALINK_OFFLINE_AFTER_MS = 30_000;
-/** How long a DATALINK OFFLINE pilot (crash or clean disconnect) stays at the end of the list before disappearing. */
-export const DATALINK_OFFLINE_GRACE_MS = 60_000;
-/** Total silence duration after which a silent connected pilot disappears completely. */
-export const DATALINK_EXPIRE_AFTER_MS =
-  DATALINK_OFFLINE_AFTER_MS + DATALINK_OFFLINE_GRACE_MS;
+export {
+  DATALINK_EXPIRE_AFTER_MS,
+  DATALINK_OFFLINE_AFTER_MS,
+  DATALINK_OFFLINE_GRACE_MS,
+};
 
 export type PilotDatalinkState = 'online' | 'offline' | 'expired';
 
@@ -15,13 +18,13 @@ export function getPilotDatalinkState(
   pilot: Pick<PilotState, 'lastTelemetryAtMs' | 'disconnectedAtMs'>,
   nowMs: number,
 ): PilotDatalinkState {
+  const ageMs = nowMs - pilot.lastTelemetryAtMs;
+  if (ageMs > DATALINK_EXPIRE_AFTER_MS) return 'expired';
   if (pilot.disconnectedAtMs != null) {
     return nowMs - pilot.disconnectedAtMs > DATALINK_OFFLINE_GRACE_MS
       ? 'expired'
       : 'offline';
   }
-  const ageMs = nowMs - pilot.lastTelemetryAtMs;
-  if (ageMs > DATALINK_EXPIRE_AFTER_MS) return 'expired';
   if (ageMs > DATALINK_OFFLINE_AFTER_MS) return 'offline';
   return 'online';
 }
