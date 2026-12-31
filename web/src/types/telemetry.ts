@@ -156,6 +156,14 @@ export interface PilotPresenceDto {
   onlinePilots: number;
 }
 
+export interface SelfPresenceDto {
+  callsign: string;
+}
+
+export interface SelfTelemetrySnapshotDto {
+  pilot: PilotSnapshotDto | null;
+}
+
 export interface ReplayTickDto {
   offsetMs: number;
   durationMs: number;

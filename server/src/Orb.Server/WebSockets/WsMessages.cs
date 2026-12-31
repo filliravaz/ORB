@@ -163,6 +163,12 @@ public sealed record PilotPresenceDto(
     string Callsign,
     int OnlinePilots);
 
+public sealed record SelfPresenceDto(
+    string Callsign);
+
+public sealed record SelfTelemetrySnapshotDto(
+    PilotSnapshotDto? Pilot);
+
 public sealed record ReplayTickDto(
     long OffsetMs,
     long DurationMs,

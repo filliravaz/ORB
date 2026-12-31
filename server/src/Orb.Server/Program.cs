@@ -252,6 +252,7 @@ app.MapGrpcService<RelayGrpcService>();
 app.MapRelayWebSocket();
 app.MapAuthEndpoints();
 app.MapAdminWebSocket();
+app.MapSelfTelemetryWebSocket();
 app.MapRecordingEndpoints();
 app.MapReplayWebSocket();
 

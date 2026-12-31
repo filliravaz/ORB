@@ -234,6 +234,82 @@ public sealed class LiveConnectionTests : IDisposable
         Assert.Equal(WebSocketCloseStatus.MessageTooBig, closeResult!.CloseStatus);
     }
 
+    [Fact]
+    public async Task SelfTelemetryWebSocket_StreamsOnlyOwnRelayData_EndToEnd()
+    {
+        using var httpA = new HttpClient { BaseAddress = new Uri($"http://localhost:{_port}") };
+        using var httpB = new HttpClient { BaseAddress = new Uri($"http://localhost:{_port}") };
+
+        var loginA = await (await httpA.PostAsJsonAsync("/api/dev/login",
+            new { callsign = "MemberAlpha", asAdmin = false, createRelayToken = true })).Content.ReadFromJsonAsync<JsonElement>();
+        var tokenA = loginA.GetProperty("relayToken").GetProperty("rawToken").GetString()!;
+
+        var loginB = await (await httpB.PostAsJsonAsync("/api/dev/login",
+            new { callsign = "MemberBravo", asAdmin = false, createRelayToken = true })).Content.ReadFromJsonAsync<JsonElement>();
+        var tokenB = loginB.GetProperty("relayToken").GetProperty("rawToken").GetString()!;
+
+        var ticketResp = await httpA.PostAsync("/api/me/ws-ticket", null);
+        ticketResp.EnsureSuccessStatusCode();
+        var selfTicket = (await ticketResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ticket").GetString()!;
+
+        using var selfWs = new ClientWebSocket();
+        await selfWs.ConnectAsync(new Uri($"ws://localhost:{_port}/ws/me/telemetry?ticket={selfTicket}"), CancellationToken.None);
+
+        static async Task<JsonElement> RecvJsonAsync(ClientWebSocket ws)
+        {
+            var buf = new byte[64 * 1024];
+            var res = await ws.ReceiveAsync(buf, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(WebSocketMessageType.Text, res.MessageType);
+            return JsonDocument.Parse(buf.AsMemory(0, res.Count)).RootElement.Clone();
+        }
+
+        // Initial snapshot: offline
+        var snap = await RecvJsonAsync(selfWs);
+        Assert.Equal("snapshot", snap.GetProperty("type").GetString());
+        Assert.False(snap.GetProperty("data").TryGetProperty("pilot", out var pilotProp) && pilotProp.ValueKind != JsonValueKind.Null);
+
+        // Both pilots connect to /ws/relay
+        using var relayB = await ConnectRelayWsAsync(tokenB);
+        _ = await ReceiveServerPacketAsync(relayB); // profile
+        await relayB.SendAsync(new ClientPacket
+        {
+            TimestampMs = 1000,
+            Position = new PositionUpdate { Speed = 999, Altitude = 8888 }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        await relayB.SendAsync(new ClientPacket
+        {
+            TimestampMs = 1001,
+            Comms = new FleetComms { Kind = AlertKind.Help, Message = "Bravo SOS", ShipName = "Arrow" }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        using var relayA = await ConnectRelayWsAsync(tokenA);
+        _ = await ReceiveServerPacketAsync(relayA); // profile
+        await relayA.SendAsync(new ClientPacket
+        {
+            TimestampMs = 2000,
+            Position = new PositionUpdate { Speed = 314, Altitude = 1500 }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        // Read messages on MemberAlpha's self-telemetry socket until we see their position update
+        JsonElement? alphaPos = null;
+        for (var i = 0; i < 4; i++)
+        {
+            var msg = await RecvJsonAsync(selfWs);
+            var raw = msg.GetRawText();
+            Assert.DoesNotContain("MemberBravo", raw);
+            Assert.DoesNotContain("Bravo SOS", raw);
+            Assert.DoesNotContain("onlinePilots", raw);
+            if (msg.GetProperty("type").GetString() == "position")
+            {
+                alphaPos = msg;
+                break;
+            }
+        }
+
+        Assert.NotNull(alphaPos);
+        Assert.Equal(314f, alphaPos!.Value.GetProperty("data").GetProperty("speed").GetSingle());
+    }
+
     private async Task<ClientWebSocket> ConnectRelayWsAsync(string token)
     {
         var socket = new ClientWebSocket();

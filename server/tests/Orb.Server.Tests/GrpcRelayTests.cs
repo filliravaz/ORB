@@ -518,6 +518,8 @@ public sealed class GrpcRelayTests
         public Task ForgetUserAsync(Guid userId, CancellationToken ct = default) => Task.CompletedTask;
         public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false) => string.Empty;
         public ValidatedRelayToken? ConsumeWsTicket(string ticket) => null;
+        public string IssueSelfWsTicket(Guid userId, string callsign) => string.Empty;
+        public ValidatedRelayToken? ConsumeSelfWsTicket(string ticket) => null;
     }
 
     private sealed class TestAsyncStreamReader<T>(ChannelReader<T> reader) : IAsyncStreamReader<T>

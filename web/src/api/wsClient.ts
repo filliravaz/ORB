@@ -36,6 +36,13 @@ export async function requestWsTicket(): Promise<string> {
   return res.ticket;
 }
 
+export async function requestSelfWsTicket(): Promise<string> {
+  const res = await apiFetch<WsTicketResponse>('/api/me/ws-ticket', {
+    method: 'POST',
+  });
+  return res.ticket;
+}
+
 function buildWsUrl(path: string, ticket: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = new URL(`${protocol}//${window.location.host}${path}`);
@@ -45,13 +52,20 @@ function buildWsUrl(path: string, ticket: string): string {
 
 export class FleetWsClient {
   private callbacks: FleetWsCallbacks;
+  private wsPath: string;
+  private fetchTicket: () => Promise<string>;
   private socket: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private attempt = 0;
   private stopped = false;
 
-  constructor(callbacks: FleetWsCallbacks) {
+  constructor(
+    callbacks: FleetWsCallbacks,
+    options?: { path?: string; fetchTicket?: () => Promise<string> },
+  ) {
     this.callbacks = callbacks;
+    this.wsPath = options?.path ?? '/ws/fleet';
+    this.fetchTicket = options?.fetchTicket ?? requestWsTicket;
   }
 
   start(): void {
@@ -88,10 +102,10 @@ export class FleetWsClient {
     this.callbacks.onStatusChange('connecting');
 
     try {
-      const ticket = await requestWsTicket();
+      const ticket = await this.fetchTicket();
       if (this.stopped) return;
 
-      const ws = new WebSocket(buildWsUrl('/ws/fleet', ticket));
+      const ws = new WebSocket(buildWsUrl(this.wsPath, ticket));
       this.socket = ws;
 
       ws.onopen = () => {
@@ -139,6 +153,15 @@ export class FleetWsClient {
       this.reconnectTimer = null;
       void this.connect();
     }, baseDelay + jitter);
+  }
+}
+
+export class SelfTelemetryWsClient extends FleetWsClient {
+  constructor(callbacks: FleetWsCallbacks) {
+    super(callbacks, {
+      path: '/ws/me/telemetry',
+      fetchTicket: requestSelfWsTicket,
+    });
   }
 }
 

@@ -652,6 +652,28 @@ public static class AuthEndpoints
             return Results.Ok(new { ticket, expiresInSeconds = 30 });
         }).RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
 
+        // Short-lived WS ticket scoped strictly to the signed-in user's own telemetry stream.
+        app.MapPost("/api/me/ws-ticket", async (
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            ITokenService tokens,
+            CancellationToken ct) =>
+        {
+            if (!TryGetUserId(principal, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null || !user.IsVerified)
+            {
+                return Results.Forbid();
+            }
+
+            var ticket = tokens.IssueSelfWsTicket(user.Id, user.Callsign);
+            return Results.Ok(new { ticket, expiresInSeconds = 30 });
+        }).RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
+
         // Development-only helper to sign in as a seeded Admin and optionally mint a relay token
         // without needing live Discord OAuth credentials.
         if (app.Environment.IsDevelopment())
@@ -791,6 +813,7 @@ public static class AuthEndpoints
         await tokens.ForgetUserAsync(user.Id, CancellationToken.None);
         broadcaster.DisconnectUser(user.Id);
         broadcaster.CloseUserWebSockets(user.Id);
+        broadcaster.CloseUserSelfWebSockets(user.Id);
     }
 
     internal static bool CanWatchFleet(User user) =>

@@ -21,6 +21,7 @@ public sealed class FleetBroadcaster
 {
     private readonly ConcurrentDictionary<Guid, ActiveGrpcClient> _grpcClients = new();
     private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel, Action? OnEnded)> _adminSockets = new();
+    private readonly ConcurrentDictionary<Guid, (Guid UserId, Channel<string> Channel, Action? OnEnded)> _selfSockets = new();
     private readonly ConcurrentDictionary<Guid, Action<WsEnvelope, string>> _recordingTaps = new();
     private readonly ConcurrentDictionary<Guid, byte> _mutedUsers = new();
     private readonly ConcurrentDictionary<Guid, byte> _viewerUsers = new();
@@ -125,6 +126,64 @@ public sealed class FleetBroadcaster
             if (socket.UserId == userId)
             {
                 EndAdminSocket(socket.Channel, socket.OnEnded);
+            }
+        }
+    }
+
+    /// <summary>Subscribes a verified user to receive ONLY their own live telemetry envelopes.</summary>
+    public (Guid SubscriptionId, ChannelReader<string> Reader) SubscribeSelfWebSocket(Guid userId, Action? onEnded = null)
+    {
+        var id = Guid.NewGuid();
+        var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(256)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait // TryWrite returns false when full
+        });
+        _selfSockets[id] = (userId, channel, onEnded);
+        return (id, channel.Reader);
+    }
+
+    public void UnsubscribeSelfWebSocket(Guid subscriptionId)
+    {
+        if (_selfSockets.TryRemove(subscriptionId, out var socket))
+        {
+            socket.Channel.Writer.TryComplete();
+        }
+    }
+
+    /// <summary>Ends the self-telemetry streams of a user whose access was revoked or deleted.</summary>
+    public void CloseUserSelfWebSockets(Guid userId)
+    {
+        foreach (var socket in _selfSockets.Values)
+        {
+            if (socket.UserId == userId)
+            {
+                EndAdminSocket(socket.Channel, socket.OnEnded);
+            }
+        }
+    }
+
+    /// <summary>Sends an envelope exclusively to self-telemetry sockets owned by <paramref name="userId"/>.</summary>
+    public void SendToSelfSubscribers(Guid userId, WsEnvelope envelope)
+    {
+        if (_selfSockets.IsEmpty)
+        {
+            return;
+        }
+
+        string? json = null;
+        foreach (var (subUserId, channel, onEnded) in _selfSockets.Values)
+        {
+            if (subUserId != userId)
+            {
+                continue;
+            }
+
+            json ??= WsJson.Serialize(envelope);
+            if (!channel.Writer.TryWrite(json))
+            {
+                EndAdminSocket(channel, onEnded);
             }
         }
     }

@@ -12,6 +12,7 @@ using Orb.Server.Auth;
 using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.State;
+using Orb.Server.WebSockets;
 using Xunit;
 
 namespace Orb.Server.Tests;
@@ -377,5 +378,109 @@ public sealed class AccessControlTests : IDisposable
         (await ssoAdmin.PatchAsJsonAsync($"/api/users/{memberId}/role", new { role = "Member" }))
             .EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/users")).StatusCode);
+    }
+
+    [Fact]
+    public async Task NonViewer_CanReadOnlyOwnTelemetry_AndNeverFleetOrOtherPilots()
+    {
+        var (admin, _, _) = await LoginAsync("AdminOps", admin: true);
+        var (memberA, memberAId, _) = await LoginAsync("PilotAlpha", admin: false);
+        var (_, memberBId, _) = await LoginAsync("PilotBravo", admin: false);
+
+        var stateStore = _factory.Services.GetRequiredService<FleetStateStore>();
+        var broadcaster = _factory.Services.GetRequiredService<FleetBroadcaster>();
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        // Put both pilots online with position & status, plus a fleet alert and shard
+        stateStore.UpsertPilotConnected(memberAId.ToString(), "PilotAlpha", Guid.NewGuid(), nowMs);
+        stateStore.UpdatePosition(memberAId.ToString(), new PositionDto("PilotAlpha", new Vec3Dto(1, 2, 3), "Stanton", null, 100, 50, 210, false), nowMs);
+        stateStore.UpdateStatus(memberAId.ToString(), new StatusDto("PilotAlpha", "Gladius", "Fighter", "SCM", false, "Seated", "Pilot", 0, "CRU-L1", 50000, null, null, null, null, null, null, "shard-1", "EU-1"), nowMs, out _);
+
+        stateStore.UpsertPilotConnected(memberBId.ToString(), "PilotBravo", Guid.NewGuid(), nowMs);
+        stateStore.UpdatePosition(memberBId.ToString(), new PositionDto("PilotBravo", new Vec3Dto(99, 99, 99), "Pyro", null, 999, 888, 777, false), nowMs);
+        stateStore.UpdateStatus(memberBId.ToString(), new StatusDto("PilotBravo", "Idris", "Capital", "NAV", true, "Seated", "Pilot", 5, "Ruin Station", 999999, null, null, null, null, null, null, "shard-2", "US-1"), nowMs, out _);
+        stateStore.AddAlert("PilotBravo", "Sos", "Secret fleet alert", "Idris", nowMs);
+
+        // Non-viewer is denied full fleet ticket
+        Assert.Equal(HttpStatusCode.Forbidden, (await memberA.PostAsync("/api/ws-ticket", null)).StatusCode);
+
+        // Unauthenticated requests are rejected
+        var anon = NewClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anon.GetAsync("/api/me/telemetry")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsync("/api/me/ws-ticket", null)).StatusCode);
+
+        // REST /api/me/telemetry returns ONLY PilotAlpha's data
+        var restJson = await memberA.GetStringAsync("/api/me/telemetry");
+        Assert.Contains("PilotAlpha", restJson);
+        Assert.Contains("Gladius", restJson);
+        Assert.DoesNotContain("PilotBravo", restJson);
+        Assert.DoesNotContain("Idris", restJson);
+        Assert.DoesNotContain("Secret fleet alert", restJson);
+
+        // Self WS ticket cannot be used on /ws/fleet or /ws/recordings/*/replay
+        async Task<string> SelfTicketAsync() =>
+            (await (await memberA.PostAsync("/api/me/ws-ticket", null)).Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("ticket").GetString()!;
+
+        var fleetRefused = await Assert.ThrowsAnyAsync<Exception>(() =>
+            _factory.Server.CreateWebSocketClient()
+                .ConnectAsync(new Uri($"ws://localhost/ws/fleet?ticket={SelfTicketAsync().GetAwaiter().GetResult()}"), CancellationToken.None));
+        Assert.Contains("403", fleetRefused.Message);
+
+        var replayRefused = await Assert.ThrowsAnyAsync<Exception>(() =>
+            _factory.Server.CreateWebSocketClient()
+                .ConnectAsync(new Uri($"ws://localhost/ws/recordings/{Guid.NewGuid()}/replay?ticket={SelfTicketAsync().GetAwaiter().GetResult()}"), CancellationToken.None));
+        Assert.Contains("403", replayRefused.Message);
+
+        // Connect to /ws/me/telemetry with self ticket
+        using var ws = await _factory.Server.CreateWebSocketClient()
+            .ConnectAsync(new Uri($"ws://localhost/ws/me/telemetry?ticket={await SelfTicketAsync()}"), CancellationToken.None);
+
+        async Task<string> RecvTextAsync()
+        {
+            var buf = new byte[64 * 1024];
+            var res = await ws.ReceiveAsync(buf, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(WebSocketMessageType.Text, res.MessageType);
+            return System.Text.Encoding.UTF8.GetString(buf, 0, res.Count);
+        }
+
+        // First frame is snapshot with ONLY PilotAlpha
+        var snapJson = await RecvTextAsync();
+        Assert.Contains("\"type\":\"snapshot\"", snapJson);
+        Assert.Contains("PilotAlpha", snapJson);
+        Assert.DoesNotContain("PilotBravo", snapJson);
+        Assert.DoesNotContain("Idris", snapJson);
+        Assert.DoesNotContain("Secret fleet alert", snapJson);
+        Assert.DoesNotContain("shards", snapJson);
+
+        // Broadcast PilotBravo's telemetry and fleet-wide messages -> MUST NOT be delivered to memberA
+        broadcaster.SendToSelfSubscribers(memberBId, new WsEnvelope("position", nowMs + 1, memberBId.ToString(),
+            new PositionDto("PilotBravo", new Vec3Dto(500, 500, 500), "Pyro", null, 500, 500, 500, false)));
+        broadcaster.BroadcastToAdmins(new WsEnvelope("alert", nowMs + 2, memberBId.ToString(),
+            new AlertDto("a1", "PilotBravo", "Comms", "Other pilot alert", "Idris", nowMs + 2, [])));
+        broadcaster.BroadcastToAdmins(new WsEnvelope("shards", nowMs + 3, Data: stateStore.GetShardsSnapshot()));
+
+        // Now send PilotAlpha's own position -> this MUST be the very next message received
+        broadcaster.SendToSelfSubscribers(memberAId, new WsEnvelope("position", nowMs + 4, memberAId.ToString(),
+            new PositionDto("PilotAlpha", new Vec3Dto(10, 20, 30), "Stanton", null, 321, 100, 456, false)));
+
+        var nextJson = await RecvTextAsync();
+        Assert.Contains("\"type\":\"position\"", nextJson);
+        Assert.Contains("PilotAlpha", nextJson);
+        Assert.Contains("456", nextJson);
+        Assert.DoesNotContain("PilotBravo", nextJson);
+        Assert.DoesNotContain("Other pilot alert", nextJson);
+
+        // Revoking memberA's access closes their live self-telemetry WebSocket and invalidates pending self tickets
+        var lateSelfTicket = await SelfTicketAsync();
+        (await admin.PostAsync($"/api/users/{memberAId}/revoke-access", null)).EnsureSuccessStatusCode();
+
+        var closeRes = await ws.ReceiveAsync(new byte[4096], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WebSocketMessageType.Close, closeRes.MessageType);
+
+        using var lateWs = await _factory.Server.CreateWebSocketClient()
+            .ConnectAsync(new Uri($"ws://localhost/ws/me/telemetry?ticket={lateSelfTicket}"), CancellationToken.None);
+        var lateFirst = await lateWs.ReceiveAsync(new byte[4096], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WebSocketMessageType.Close, lateFirst.MessageType);
     }
 }
