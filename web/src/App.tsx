@@ -28,6 +28,7 @@ import { TokenManagerModal } from './components/auth/TokenManagerModal';
 import { usePublicRelayAddress } from './components/auth/usePublicRelayAddress';
 import { FlatView } from './components/flat/FlatView';
 import { LegalPage, type LegalDoc } from './components/legal/LegalPage';
+import { SelfTelemetryPanel } from './components/member/SelfTelemetryPanel';
 import { RecordingsDrawer } from './components/replay/RecordingsDrawer';
 import { ReplayScrubberBar } from './components/replay/ReplayScrubberBar';
 import { SetupGuideContent } from './components/setup/SetupGuideContent';
@@ -175,7 +176,7 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
 
   return (
     <main className="flex-1 overflow-y-auto tactical-grid-bg px-4 py-8 sm:py-12">
-      <div className="w-full max-w-2xl mx-auto space-y-4">
+      <div className="w-full max-w-3xl mx-auto space-y-4">
         {/* Hero Card: Quick Token Creation */}
         <section className="glass-panel-elevated rounded-xl p-6 space-y-5">
           <div className="flex items-start justify-between gap-3">
@@ -356,6 +357,9 @@ function MemberPortal({ onOpenTokens }: { onOpenTokens: () => void }) {
             )}
           </div>
         </section>
+
+        {/* Live Self-Telemetry Diagnostic Panel */}
+        <SelfTelemetryPanel />
 
         {/* Full Animated Desktop Client & SC Telemetry Setup Guide */}
         <section className="glass-panel rounded-xl p-5 sm:p-6 space-y-5">

@@ -54,6 +54,10 @@ public interface ITokenService
     string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false);
 
     ValidatedRelayToken? ConsumeWsTicket(string ticket);
+
+    string IssueSelfWsTicket(Guid userId, string callsign);
+
+    ValidatedRelayToken? ConsumeSelfWsTicket(string ticket);
 }
 
 public sealed class TokenService(
@@ -64,6 +68,7 @@ public sealed class TokenService(
     private const string TokenPrefixMarker = "orb_live_";
     private const string CacheKeyPrefix = "relay_tok:";
     private const string WsTicketPrefix = "ws_ticket:";
+    private const string SelfWsTicketPrefix = "self_ws_ticket:";
 
     public async Task<CreatedRelayToken> CreateTokenAsync(
         Guid userId,
@@ -226,6 +231,31 @@ public sealed class TokenService(
         }
 
         var key = $"{WsTicketPrefix}{ticket}";
+        if (cache.TryGetValue(key, out ValidatedRelayToken? value))
+        {
+            cache.Remove(key);
+            return value;
+        }
+
+        return null;
+    }
+
+    public string IssueSelfWsTicket(Guid userId, string callsign)
+    {
+        var ticket = Base64UrlEncode(RandomNumberGenerator.GetBytes(24));
+        var value = new ValidatedRelayToken(Guid.Empty, userId, callsign, UserRole.Member, CanViewTelemetry: false);
+        cache.Set($"{SelfWsTicketPrefix}{ticket}", value, TimeSpan.FromSeconds(30));
+        return ticket;
+    }
+
+    public ValidatedRelayToken? ConsumeSelfWsTicket(string ticket)
+    {
+        if (string.IsNullOrWhiteSpace(ticket))
+        {
+            return null;
+        }
+
+        var key = $"{SelfWsTicketPrefix}{ticket}";
         if (cache.TryGetValue(key, out ValidatedRelayToken? value))
         {
             cache.Remove(key);

@@ -68,7 +68,7 @@ interface PilotVisualEntry {
 
 export function getInjuredLimbs(health: ActorHealthDto | null): string[] {
   if (!health) return [];
-  const limbs: [string, string][] = [
+  const limbs: [string, string | null | undefined][] = [
     ['HD', health.head],
     ['TR', health.torso],
     ['LA', health.leftArm],
@@ -639,7 +639,9 @@ export class SquadOverlayLayer {
 
     const hp = pilot.status?.actorHealth?.health;
     const hpText = typeof hp === 'number' ? `${Math.round(hp)}%` : '--%';
-    const elevText = `${entry.smoothedPos.y >= 0 ? '+' : ''}${entry.smoothedPos.y.toFixed(1)}m`;
+    const elevText = entry.approximate
+      ? 'approx.'
+      : `${entry.smoothedPos.y >= 0 ? '+' : ''}${entry.smoothedPos.y.toFixed(1)}m`;
     const injuredLimbs = getInjuredLimbs(pilot.status?.actorHealth ?? null);
 
     let badgeText = '';
@@ -655,7 +657,7 @@ export class SquadOverlayLayer {
     if (tagKey !== entry.lastRenderedTagKey) {
       entry.lastRenderedTagKey = tagKey;
       entry.callsignEl.textContent = pilot.callsign;
-      entry.metaEl.textContent = `HP ${hpText} · ${elevText}${entry.approximate ? ' · approx.' : ''}`;
+      entry.metaEl.textContent = `HP ${hpText} · ${elevText}`;
 
       if (badgeText) {
         entry.badgeEl.textContent = badgeText;

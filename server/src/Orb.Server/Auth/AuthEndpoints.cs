@@ -10,6 +10,7 @@ using Orb.Server.Data;
 using Orb.Server.Data.Entities;
 using Orb.Server.Grpc;
 using Orb.Server.State;
+using Orb.Server.WebSockets;
 
 namespace Orb.Server.Auth;
 
@@ -585,6 +586,7 @@ public static class AuthEndpoints
             UpdatePilotProfileRequest req,
             OrbDbContext db,
             FleetBroadcaster broadcaster,
+            FleetStateStore stateStore,
             CancellationToken ct) =>
         {
             if (req.PositionHz is not (null or (>= 0.1f and <= 30f))
@@ -619,12 +621,13 @@ public static class AuthEndpoints
             await db.SaveChangesAsync(ct);
 
             // Live re-push to any connected stream for this pilot (revision bump)
-            broadcaster.PushToUser(
-                userId,
-                RelayGrpcService.BuildProfilePacket(
-                    profile,
-                    user.Callsign,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            broadcaster.PushToUser(userId, RelayGrpcService.BuildProfilePacket(profile, user.Callsign, ts));
+            var feedProfile = FeedProfileDto.From(profile);
+            stateStore.SetPilotProfile(userId.ToString(), feedProfile);
+            var envelope = new WsEnvelope("profile", ts, userId.ToString(), feedProfile);
+            broadcaster.BroadcastToAdmins(envelope);
+            broadcaster.SendToSelfSubscribers(userId, envelope);
 
             return Results.Ok(ToProfileDto(profile));
         });
@@ -649,6 +652,28 @@ public static class AuthEndpoints
             }
 
             var ticket = tokens.IssueWsTicket(user.Id, user.Callsign, user.Role, user.CanViewTelemetry);
+            return Results.Ok(new { ticket, expiresInSeconds = 30 });
+        }).RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
+
+        // Short-lived WS ticket scoped strictly to the signed-in user's own telemetry stream.
+        app.MapPost("/api/me/ws-ticket", async (
+            ClaimsPrincipal principal,
+            OrbDbContext db,
+            ITokenService tokens,
+            CancellationToken ct) =>
+        {
+            if (!TryGetUserId(principal, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null || !user.IsVerified)
+            {
+                return Results.Forbid();
+            }
+
+            var ticket = tokens.IssueSelfWsTicket(user.Id, user.Callsign);
             return Results.Ok(new { ticket, expiresInSeconds = 30 });
         }).RequireAuthorization("VerifiedUser").RequireRateLimiting("api");
 
@@ -791,6 +816,7 @@ public static class AuthEndpoints
         await tokens.ForgetUserAsync(user.Id, CancellationToken.None);
         broadcaster.DisconnectUser(user.Id);
         broadcaster.CloseUserWebSockets(user.Id);
+        broadcaster.CloseUserSelfWebSockets(user.Id);
     }
 
     internal static bool CanWatchFleet(User user) =>

@@ -1,14 +1,9 @@
 import {
-  AlertTriangle,
   Box,
   Compass,
-  Coins,
-  Crosshair,
   EyeOff,
-  Fuel,
   Gauge,
   HeartPulse,
-  Info,
   Server,
   Shield,
   UserCheck,
@@ -31,13 +26,18 @@ const SQUAD_ROLE_PRESETS = [
   'Engineer',
 ] as const;
 import {
-  ammoLevelMeta,
   clampPercent,
   formatRelativeTime,
-  integrityBarClass,
-  isAnnunciatorActive,
+  getShieldLevel,
   isPilotOnFoot,
 } from './telemetryHelpers';
+import {
+  AmmoSection,
+  AnnunciatorsSection,
+  BalanceCoordsSection,
+  ExtraTelemetrySection,
+  FuelSection,
+} from './TelemetrySections';
 import {
   ActorBodyDiagram,
   AttitudeHeadingWidget,
@@ -47,9 +47,14 @@ import {
 interface InspectorTabProps {
   pilot: PilotState | null;
   datalinkOffline?: boolean;
+  feedNotice?: string | null;
 }
 
-export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabProps) {
+export function InspectorTab({
+  pilot,
+  datalinkOffline = false,
+  feedNotice = null,
+}: InspectorTabProps) {
   const { setActiveView, openPoiInDetailedView, assetCatalog } = useViewStore();
   const squadRoles = useFleetStore((s) => s.squadRoles);
   const setSquadRole = useFleetStore((s) => s.setSquadRole);
@@ -74,13 +79,11 @@ export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabPro
   const st = pilot.status;
   const pos = pilot.position;
   const ship = st?.shipHealth ?? null;
+  const shieldLevel = getShieldLevel(ship);
   const actor = st?.actorHealth ?? null;
   const fuel = st?.fuel ?? null;
   const ammo = st?.ammo ?? null;
   const ann = st?.annunciators ?? null;
-  const extraEntries = st?.extra
-    ? Object.entries(st.extra).sort(([a], [b]) => a.localeCompare(b))
-    : [];
   const isOnFoot = isPilotOnFoot(pilot);
   const showVehicleSections = !isOnFoot;
   const assignedRole =
@@ -116,32 +119,6 @@ export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabPro
     }
   };
 
-  const annunciatorItems = ann
-    ? [
-        { label: 'PWR', val: ann.pwr },
-        { label: 'WPN', val: ann.wpn },
-        { label: 'THR', val: ann.thr },
-        { label: 'SHLD', val: ann.shld },
-        { label: 'COOL', val: ann.cool },
-        { label: 'QDRV', val: ann.qdrv },
-        { label: 'RADR', val: ann.radr },
-        { label: 'PROX', val: ann.prox },
-        { label: 'HIT', val: ann.hit },
-        { label: 'MISL', val: ann.misl },
-      ]
-    : [];
-
-  const threatPills: { label: string; major: boolean }[] = [];
-  if (ann?.missileIncoming) {
-    threatPills.push({ label: 'MISSILE INCOMING', major: true });
-  }
-  if (ann?.missileLock) {
-    threatPills.push({ label: 'MISSILE LOCK', major: true });
-  }
-  if (ann?.radarLock) {
-    threatPills.push({ label: 'RADAR LOCK', major: false });
-  }
-
   return (
     <div className="p-4 space-y-4 overflow-y-auto h-full">
       {datalinkOffline && (
@@ -157,6 +134,12 @@ export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabPro
               last seen {formatRelativeTime(pilot.lastTelemetryAtMs)}
             </span>
           </div>
+        </div>
+      )}
+
+      {!datalinkOffline && feedNotice && (
+        <div className="rounded-lg bg-amber-500/12 border border-amber-400/40 px-3 py-2 text-[11px] mono-telemetry text-amber-200">
+          {feedNotice}
         </div>
       )}
 
@@ -351,7 +334,7 @@ export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabPro
             Shields & hull
           </span>
           <span className="mono-telemetry text-[11px] text-[#f1f5f9]">
-            {ship ? `${Math.round(clampPercent(ship.shieldLevel))}% avg` : '—'}
+            {shieldLevel !== null ? `${Math.round(shieldLevel)}% avg` : '—'}
           </span>
         </div>
 
@@ -387,217 +370,20 @@ export function InspectorTab({ pilot, datalinkOffline = false }: InspectorTabPro
         </>
       )}
 
-      {/* Propellant / Fuel Gauges (only when seated in a vehicle) */}
-      {showVehicleSections && fuel && (
-        <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
-            <Fuel className="w-3.5 h-3.5 text-[#64748b]" />
-            Propellant reserves
-          </div>
-          <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 text-[11px] mono-telemetry">
-            {[
-              { label: 'H2', val: fuel.hydrogen, nominal: 'bg-sky-400' },
-              { label: 'QT', val: fuel.quantum, nominal: 'bg-amber-400' },
-              { label: 'BST', val: fuel.boostReserves, nominal: 'bg-sky-400' },
-            ].map((item) => (
-              <div key={item.label} className="space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-[#64748b]">{item.label}</span>
-                  <span className="text-[#f1f5f9] font-medium">
-                    {item.val === null ? '—' : `${Math.round(clampPercent(item.val))}%`}
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-[#171a22] overflow-hidden border border-white/[0.08]">
-                  <div
-                    className={`h-full transition-[width] duration-300 ${integrityBarClass(clampPercent(item.val), item.nominal)}`}
-                    style={{ width: `${clampPercent(item.val)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Ordnance & Countermeasures (Vehicle only) */}
-      {showVehicleSections && (
-      <section className="space-y-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
-          <Crosshair className="w-3.5 h-3.5 text-[#64748b]" />
-          Ammo & countermeasures
-        </div>
-
-        {ammo ? (
-          (() => {
-            const ammoBuckets = [
-              { label: 'ALL', val: ammo.overall },
-              { label: 'GUN', val: ammo.guns },
-              { label: 'MSL', val: ammo.missiles },
-              { label: 'TRP', val: ammo.torpedoes },
-              { label: 'BMB', val: ammo.bombs },
-            ];
-            const hasWeaponAmmo = ammoBuckets.some(
-              (b) => ammoLevelMeta(b.val).label !== '—',
-            );
-            return (
-          <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-2 text-[11px] mono-telemetry">
-            {hasWeaponAmmo && (
-            <div className="grid grid-cols-5 gap-1 text-center">
-              {ammoBuckets.map((item) => {
-                const meta = ammoLevelMeta(item.val);
-                return (
-                  <div
-                    key={item.label}
-                    title={`${item.label}: ${item.val || 'Unknown'}`}
-                    className="rounded bg-[#171a22] border border-white/[0.08] py-1 px-1 space-y-1"
-                  >
-                    <div className="text-[11px] text-[#64748b]">{item.label}</div>
-                    <div className={`font-medium truncate ${meta.textClass}`}>
-                      {meta.label}
-                    </div>
-                    <div className="h-1 w-full rounded-full bg-[#0e1015] overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-300 ${meta.barClass}`}
-                        style={{ width: `${meta.pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            )}
-            <div className={`grid grid-cols-2 gap-2${hasWeaponAmmo ? ' pt-2 border-t border-white/[0.08]' : ''}`}>
-              <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
-                <span className="text-[#64748b]">Decoys</span>
-                <span className="text-[#f1f5f9] font-medium text-xs">
-                  {ammo.decoyCount}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-1">
-                <span className="text-[#64748b]">Noise</span>
-                <span className="text-[#f1f5f9] font-medium text-xs">
-                  {ammo.noiseCount}
-                </span>
-              </div>
-            </div>
-          </div>
-            );
-          })()
-        ) : (
-          <div className="text-[11px] text-[#64748b] rounded-md border border-white/[0.08] px-3 py-2">
-            No ammo telemetry reported
-          </div>
-        )}
-      </section>
-      )}
-
-      {/* Annunciator Matrix (VehicleAnnunciator — only exists on VehicleState, never on ActorFrame) */}
-      {showVehicleSections && (annunciatorItems.length > 0 || threatPills.length > 0) && (
-        <section className="space-y-2">
-          <div className="text-xs font-medium text-[#94a3b8]">
-            Annunciator matrix
-          </div>
-
-          {threatPills.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {threatPills.map((t) => (
-                <span
-                  key={t.label}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium mono-telemetry ${
-                    t.major
-                      ? 'bg-red-500/20 text-red-200 border-red-500/60 animate-pulse'
-                      : 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                  }`}
-                >
-                  <AlertTriangle className="w-3 h-3" />
-                  {t.label}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {annunciatorItems.length > 0 && (
-            <div className="grid grid-cols-5 gap-1">
-              {annunciatorItems.map((item) => {
-                const state = isAnnunciatorActive(item.val);
-                const statusTag =
-                  state === 'major' ? 'MAJ' : state === 'minor' ? 'MIN' : 'OK';
-                return (
-                  <div
-                    key={item.label}
-                    title={`${item.label}: ${item.val || 'Nominal'}`}
-                    className={`rounded border px-1 py-1 text-center mono-telemetry flex flex-col items-center gap-0.5 ${
-                      state === 'major'
-                        ? 'bg-red-500/20 text-red-200 border-red-500/60'
-                        : state === 'minor'
-                          ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                          : 'bg-[#0e1015] text-[#64748b] border-white/[0.08]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          state === 'major'
-                            ? 'bg-red-400'
-                            : state === 'minor'
-                              ? 'bg-amber-400'
-                              : 'bg-emerald-500/60'
-                        }`}
-                      />
-                      <span className="text-[11px] font-medium">{item.label}</span>
-                    </div>
-                    <span className="text-[11px] opacity-80">{statusTag}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+      {/* Propellant, Ordnance & Annunciators (Vehicle only) */}
+      {showVehicleSections && fuel && <FuelSection fuel={fuel} />}
+      {showVehicleSections && <AmmoSection ammo={ammo} showEmpty />}
+      {showVehicleSections && <AnnunciatorsSection annunciators={ann} />}
 
       {/* UEC & Coordinates */}
-      <section className="rounded-lg bg-[#0e1015] border border-white/[0.08] p-3 space-y-1 text-[11px] mono-telemetry">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-[#64748b]">
-            <Coins className="w-3.5 h-3.5" />
-            aUEC balance
-          </span>
-          <span className="font-medium text-[#f1f5f9]">
-            {typeof st?.uecBalance === 'number'
-              ? `${st.uecBalance.toLocaleString()} aUEC`
-              : '—'}
-          </span>
-        </div>
-        {pos?.coords && (
-          <div className="text-[11px] text-[#64748b] pt-1 border-t border-white/[0.08] break-all">
-            XYZ: {pos.coords.x.toFixed(1)}, {pos.coords.y.toFixed(1)},{' '}
-            {pos.coords.z.toFixed(1)}
-          </div>
-        )}
-      </section>
+      <BalanceCoordsSection
+        uecBalance={st?.uecBalance}
+        coords={pos?.coords}
+        profile={pilot.profile}
+      />
 
       {/* Extra Metadata */}
-      {extraEntries.length > 0 && (
-        <section className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#94a3b8]">
-            <Info className="w-3.5 h-3.5 text-[#64748b]" />
-            Extra telemetry
-          </div>
-          <div className="rounded-lg bg-[#0e1015] border border-white/[0.08] divide-y divide-white/[0.08] text-[11px]">
-            {extraEntries.map(([k, v]) => (
-              <div
-                key={k}
-                className="flex items-center justify-between gap-2 px-3 py-1.5"
-              >
-                <span className="text-[#64748b] truncate">{k}</span>
-                <span className="mono-telemetry text-[#f1f5f9] text-right break-all">
-                  {v}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <ExtraTelemetrySection extra={st?.extra} />
     </div>
   );
 }

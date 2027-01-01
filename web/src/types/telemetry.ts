@@ -27,17 +27,19 @@ export interface PositionDto {
 export interface ActorHealthDto {
   health: number;
   oxygen: number;
-  head: string;
-  torso: string;
-  leftArm: string;
-  rightArm: string;
-  leftLeg: string;
-  rightLeg: string;
+  /** Limbs are absent when unknown: the game does not report injuries. */
+  head?: string | null;
+  torso?: string | null;
+  leftArm?: string | null;
+  rightArm?: string | null;
+  leftLeg?: string | null;
+  rightLeg?: string | null;
 }
 
 export interface ShipHealthDto {
   hull: number;
-  armor: number;
+  /** Absent when unknown: the game does not report it. */
+  armor?: number | null;
   shieldLevel: number;
   shieldFaces: number[];
 }
@@ -70,8 +72,8 @@ export interface AmmoDto {
 
 export interface FuelDto {
   hydrogen: number;
-  /** null when the game does not report it. */
-  quantum: number | null;
+  /** Absent when the game does not report it: the server leaves null values out. */
+  quantum?: number | null;
   boostReserves: number;
 }
 
@@ -125,6 +127,7 @@ export interface PilotSnapshotDto {
   lastSeenMs: number;
   position: PositionDto | null;
   status: StatusDto | null;
+  profile?: FeedProfileDto | null;
 }
 
 export interface ShardDto {
@@ -156,6 +159,19 @@ export interface PilotPresenceDto {
   onlinePilots: number;
 }
 
+export interface SelfPresenceDto {
+  callsign: string;
+}
+
+/** What the pilot's client is told to send. */
+export type FeedProfileDto = Omit<PilotProfileDto, 'userId' | 'revision'>;
+
+export interface SelfTelemetrySnapshotDto {
+  /** Absent when the client is offline: the server leaves null values out. */
+  pilot?: PilotSnapshotDto | null;
+  profile?: FeedProfileDto;
+}
+
 export interface ReplayTickDto {
   offsetMs: number;
   durationMs: number;
@@ -175,6 +191,7 @@ export type WsMessageType =
   | 'shards'
   | 'excludedPilots'
   | 'commsPolicy'
+  | 'profile'
   | 'replayTick';
 
 export interface WsEnvelope<T = unknown> {

@@ -9,10 +9,13 @@ import {
   formatAltitude,
   formatHeading,
   formatSpeed,
+  getShieldFaces,
+  getShieldLevel,
   integrityColor,
   limbSvgStyle,
   normalizeHeading,
   shieldFaceStroke,
+  type ShieldFace,
 } from './telemetryHelpers';
 
 /* -------------------------------------------------------------------------- */
@@ -92,17 +95,19 @@ export function RingGauge({
 /* -------------------------------------------------------------------------- */
 
 interface MiniShieldIconProps {
-  faces: number[] | undefined | null;
-  avgLevel: number | undefined | null;
+  ship: ShipHealthDto | undefined | null;
 }
 
-export function MiniShieldIcon({ faces, avgLevel }: MiniShieldIconProps) {
-  const hasFaces = Array.isArray(faces) && faces.length >= 4;
-  const fallback = typeof avgLevel === 'number' ? clampPercent(avgLevel) : 0;
-  const fore = hasFaces ? clampPercent(faces[0]) : fallback;
-  const aft = hasFaces ? clampPercent(faces[1]) : fallback;
-  const port = hasFaces ? clampPercent(faces[2]) : fallback;
-  const stbd = hasFaces ? clampPercent(faces[3]) : fallback;
+export function MiniShieldIcon({ ship }: MiniShieldIconProps) {
+  const faces = getShieldFaces(ship);
+  const level = getShieldLevel(ship) ?? 0;
+  // A side without a face of its own shows the overall level.
+  const face = (key: ShieldFace['key']) =>
+    faces.find((f) => f.key === key)?.pct ?? level;
+  const fore = face('FORE');
+  const aft = face('AFT');
+  const port = face('PORT');
+  const stbd = face('STBD');
 
   const arcOpacity = (pct: number) => Math.max(0.18, pct / 100);
 
@@ -204,6 +209,19 @@ export function MiniBodyIcon({ actor }: MiniBodyIconProps) {
 /*                              ShieldSchematic                               */
 /* -------------------------------------------------------------------------- */
 
+const SHIELD_LABELS: Partial<
+  Record<
+    ShieldFace['key'],
+    { x: number; y: number; anchor: 'start' | 'middle' | 'end'; prefix: string }
+  >
+> = {
+  ALL: { x: 80, y: 12, anchor: 'middle', prefix: '' },
+  FORE: { x: 80, y: 12, anchor: 'middle', prefix: 'F ' },
+  AFT: { x: 80, y: 155, anchor: 'middle', prefix: 'A ' },
+  PORT: { x: 2, y: 83, anchor: 'start', prefix: '' },
+  STBD: { x: 158, y: 83, anchor: 'end', prefix: '' },
+};
+
 interface ShieldSchematicProps {
   ship: ShipHealthDto;
 }
@@ -227,19 +245,13 @@ function arcPath(
 }
 
 export function ShieldSchematic({ ship }: ShieldSchematicProps) {
-  const faces = ship.shieldFaces ?? [];
-  const fore = clampPercent(faces[0]);
-  const aft = clampPercent(faces[1]);
-  const port = clampPercent(faces[2]);
-  const stbd = clampPercent(faces[3]);
-  const hasTop = faces.length > 4;
-  const hasBottom = faces.length > 5;
-  const top = hasTop ? clampPercent(faces[4]) : null;
-  const bottom = hasBottom ? clampPercent(faces[5]) : null;
+  const faces = getShieldFaces(ship);
+  const top = faces.find((f) => f.key === 'TOP')?.pct ?? null;
+  const bottom = faces.find((f) => f.key === 'BOT')?.pct ?? null;
 
   const hullPct = clampPercent(ship.hull);
-  const armorPct = clampPercent(ship.armor);
-  const avgPct = clampPercent(ship.shieldLevel);
+  const armorPct = typeof ship.armor === 'number' ? clampPercent(ship.armor) : null;
+  const avgPct = getShieldLevel(ship);
 
   const cx = 80;
   const cy = 80;
@@ -247,12 +259,24 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
   const armorR = 42;
   const hullR = 32;
 
-  const quads = [
-    { key: 'FORE', val: fore, start: -38, end: 38, lx: 80, ly: 13 },
-    { key: 'STBD', val: stbd, start: 52, end: 128, lx: 150, ly: 83 },
-    { key: 'AFT', val: aft, start: 142, end: 218, lx: 80, ly: 152 },
-    { key: 'PORT', val: port, start: 232, end: 308, lx: 10, ly: 83 },
-  ];
+  // A bubble shield is one ring, a front/back shield two halves, otherwise four quadrants.
+  const wide = faces.length === 2;
+  const arcs = faces.flatMap((f) => {
+    switch (f.key) {
+      case 'ALL':
+        return [{ ...f, start: -179.9, end: 179.9 }];
+      case 'FORE':
+        return [{ ...f, start: wide ? -84 : -38, end: wide ? 84 : 38 }];
+      case 'AFT':
+        return [{ ...f, start: wide ? 96 : 142, end: wide ? 264 : 218 }];
+      case 'STBD':
+        return [{ ...f, start: 52, end: 128 }];
+      case 'PORT':
+        return [{ ...f, start: 232, end: 308 }];
+      default:
+        return [];
+    }
+  });
 
   const armorCircum = 2 * Math.PI * armorR;
   const hullCircum = 2 * Math.PI * hullR;
@@ -289,10 +313,10 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             strokeWidth="5"
           />
 
-          {/* 4 Shield Quadrant Arcs (background track + active arc) */}
-          {quads.map((q) => {
-            const stroke = shieldFaceStroke(q.val);
-            const active = q.val > 0;
+          {/* Shield arcs of the faces this ship has (background track + active arc) */}
+          {arcs.map((q) => {
+            const stroke = shieldFaceStroke(q.pct);
+            const active = q.pct > 0;
             return (
               <g key={q.key}>
                 <path
@@ -307,7 +331,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
                     d={arcPath(cx, cy, outerR, q.start, q.end)}
                     fill="none"
                     stroke={stroke}
-                    strokeOpacity={Math.max(0.28, q.val / 100)}
+                    strokeOpacity={Math.max(0.28, q.pct / 100)}
                     strokeWidth="8"
                     strokeLinecap="round"
                     className="transition-[stroke-dashoffset] duration-300"
@@ -318,7 +342,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
           })}
 
           {/* Armor Inner Ring */}
-          <circle
+          {armorPct !== null && <circle
             cx={cx}
             cy={cy}
             r={armorR}
@@ -330,7 +354,7 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             strokeDashoffset={armorCircum - (armorPct / 100) * armorCircum}
             transform={`rotate(-90 ${cx} ${cy})`}
             className="transition-[stroke-dashoffset] duration-300"
-          />
+          />}
 
           {/* Hull Core Ring */}
           <circle
@@ -355,39 +379,22 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             strokeWidth="0.8"
           />
 
-          {/* Quadrant Value Labels */}
-          <text
-            x={80}
-            y={12}
-            textAnchor="middle"
-            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
-          >
-            F {Math.round(fore)}%
-          </text>
-          <text
-            x={80}
-            y={155}
-            textAnchor="middle"
-            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
-          >
-            A {Math.round(aft)}%
-          </text>
-          <text
-            x={2}
-            y={83}
-            textAnchor="start"
-            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
-          >
-            {Math.round(port)}%
-          </text>
-          <text
-            x={158}
-            y={83}
-            textAnchor="end"
-            className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
-          >
-            {Math.round(stbd)}%
-          </text>
+          {/* Face Value Labels */}
+          {arcs.map((q) => {
+            const label = SHIELD_LABELS[q.key];
+            return label ? (
+              <text
+                key={q.key}
+                x={label.x}
+                y={label.y}
+                textAnchor={label.anchor}
+                className="fill-[#f1f5f9] text-[10px] font-medium mono-telemetry"
+              >
+                {label.prefix}
+                {Math.round(q.pct)}%
+              </text>
+            ) : null;
+          })}
         </svg>
       </div>
 
@@ -417,14 +424,16 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
         <div className="space-y-1">
           <div className="flex justify-between">
             <span className="text-[#64748b]">Armor</span>
-            <span className="font-medium text-amber-300">
-              {Math.round(armorPct)}%
+            <span
+              className={`font-medium ${armorPct === null ? 'text-[#64748b]' : 'text-amber-300'}`}
+            >
+              {armorPct === null ? 'Not available' : `${Math.round(armorPct)}%`}
             </span>
           </div>
           <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full bg-amber-400 transition-[width] duration-300"
-              style={{ width: `${armorPct}%` }}
+              style={{ width: `${armorPct ?? 0}%` }}
             />
           </div>
         </div>
@@ -434,23 +443,23 @@ export function ShieldSchematic({ ship }: ShieldSchematicProps) {
             <span className="text-[#64748b]">Shield avg</span>
             <span
               className="font-medium"
-              style={{ color: shieldFaceStroke(avgPct) }}
+              style={{ color: avgPct === null ? '#64748b' : shieldFaceStroke(avgPct) }}
             >
-              {Math.round(avgPct)}%
+              {avgPct === null ? 'No shields' : `${Math.round(avgPct)}%`}
             </span>
           </div>
           <div className="h-1.5 rounded-full bg-[#171a22] overflow-hidden">
             <div
               className="h-full transition-[width] duration-300"
               style={{
-                width: `${avgPct}%`,
-                backgroundColor: shieldFaceStroke(avgPct),
+                width: `${avgPct ?? 0}%`,
+                backgroundColor: shieldFaceStroke(avgPct ?? 0),
               }}
             />
           </div>
         </div>
 
-        {(hasTop || hasBottom) && (
+        {(top !== null || bottom !== null) && (
           <div className="grid grid-cols-2 gap-1 pt-2 border-t border-white/[0.08]">
             <div className="rounded bg-[#171a22] border border-white/[0.08] px-2 py-1 text-center">
               <div className="text-[11px] text-[#64748b]">Top</div>
@@ -661,6 +670,13 @@ export function AttitudeHeadingWidget({
 /*                             ActorBodyDiagram                               */
 /* -------------------------------------------------------------------------- */
 
+const UNKNOWN_LIMB_STYLE: ReturnType<typeof limbSvgStyle> = {
+  fill: 'rgba(148, 163, 184, 0.12)',
+  stroke: 'rgba(148, 163, 184, 0.5)',
+  label: '—',
+  textClass: 'text-[#64748b]',
+};
+
 interface ActorBodyDiagramProps {
   actor: ActorHealthDto;
 }
@@ -678,8 +694,9 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
     { key: 'R-LEG', label: 'R.Leg', raw: actor.rightLeg },
   ].map((z) => {
     const sev = classifyLimbSeverity(z.raw);
-    return { ...z, sev, style: limbSvgStyle(sev) };
+    return { ...z, sev, style: z.raw ? limbSvgStyle(sev) : UNKNOWN_LIMB_STYLE };
   });
+  const injuriesKnown = zones.some((z) => z.raw);
 
   const byKey = Object.fromEntries(zones.map((z) => [z.key, z]));
 
@@ -702,7 +719,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey.HEAD.style.stroke}
           strokeWidth="1.5"
         >
-          <title>Head: {actor.head || 'Nominal'}</title>
+          <title>Head: {actor.head || 'Not available'}</title>
         </circle>
         {/* Torso */}
         <rect
@@ -715,7 +732,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey.TORSO.style.stroke}
           strokeWidth="1.5"
         >
-          <title>Torso: {actor.torso || 'Nominal'}</title>
+          <title>Torso: {actor.torso || 'Not available'}</title>
         </rect>
         {/* Left Arm */}
         <rect
@@ -728,7 +745,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey['L-ARM'].style.stroke}
           strokeWidth="1.5"
         >
-          <title>Left Arm: {actor.leftArm || 'Nominal'}</title>
+          <title>Left Arm: {actor.leftArm || 'Not available'}</title>
         </rect>
         {/* Right Arm */}
         <rect
@@ -741,7 +758,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey['R-ARM'].style.stroke}
           strokeWidth="1.5"
         >
-          <title>Right Arm: {actor.rightArm || 'Nominal'}</title>
+          <title>Right Arm: {actor.rightArm || 'Not available'}</title>
         </rect>
         {/* Left Leg */}
         <rect
@@ -754,7 +771,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey['L-LEG'].style.stroke}
           strokeWidth="1.5"
         >
-          <title>Left Leg: {actor.leftLeg || 'Nominal'}</title>
+          <title>Left Leg: {actor.leftLeg || 'Not available'}</title>
         </rect>
         {/* Right Leg */}
         <rect
@@ -767,7 +784,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           stroke={byKey['R-LEG'].style.stroke}
           strokeWidth="1.5"
         >
-          <title>Right Leg: {actor.rightLeg || 'Nominal'}</title>
+          <title>Right Leg: {actor.rightLeg || 'Not available'}</title>
         </rect>
       </svg>
 
@@ -809,11 +826,17 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
           </div>
         </div>
 
+        {!injuriesKnown && (
+          <div className="pt-2 border-t border-white/[0.08] text-[#64748b]">
+            Injuries: not available
+          </div>
+        )}
+        {injuriesKnown && (
         <div className="grid grid-cols-2 gap-1 pt-2 border-t border-white/[0.08]">
           {zones.map((z) => (
             <div
               key={z.key}
-              title={`${z.label}: ${z.raw || 'Nominal'}`}
+              title={`${z.label}: ${z.raw || 'Not available'}`}
               className="flex items-center justify-between rounded bg-[#171a22] border border-white/[0.08] px-2 py-0.5"
             >
               <span className="text-[#64748b]">{z.label}</span>
@@ -823,6 +846,7 @@ export function ActorBodyDiagram({ actor }: ActorBodyDiagramProps) {
             </div>
           ))}
         </div>
+        )}
       </div>
     </div>
   );

@@ -234,6 +234,125 @@ public sealed class LiveConnectionTests : IDisposable
         Assert.Equal(WebSocketCloseStatus.MessageTooBig, closeResult!.CloseStatus);
     }
 
+    [Fact]
+    public async Task SelfTelemetryWebSocket_StreamsOnlyOwnRelayData_EndToEnd()
+    {
+        using var httpA = new HttpClient { BaseAddress = new Uri($"http://localhost:{_port}") };
+        using var httpB = new HttpClient { BaseAddress = new Uri($"http://localhost:{_port}") };
+
+        var loginA = await (await httpA.PostAsJsonAsync("/api/dev/login",
+            new { callsign = "MemberAlpha", asAdmin = false, createRelayToken = true })).Content.ReadFromJsonAsync<JsonElement>();
+        var tokenA = loginA.GetProperty("relayToken").GetProperty("rawToken").GetString()!;
+
+        var loginB = await (await httpB.PostAsJsonAsync("/api/dev/login",
+            new { callsign = "MemberBravo", asAdmin = false, createRelayToken = true })).Content.ReadFromJsonAsync<JsonElement>();
+        var tokenB = loginB.GetProperty("relayToken").GetProperty("rawToken").GetString()!;
+
+        var ticketResp = await httpA.PostAsync("/api/me/ws-ticket", null);
+        ticketResp.EnsureSuccessStatusCode();
+        var selfTicket = (await ticketResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ticket").GetString()!;
+
+        using var selfWs = new ClientWebSocket();
+        await selfWs.ConnectAsync(new Uri($"ws://localhost:{_port}/ws/me/telemetry?ticket={selfTicket}"), CancellationToken.None);
+
+        static async Task<JsonElement> RecvJsonAsync(ClientWebSocket ws)
+        {
+            var buf = new byte[64 * 1024];
+            var res = await ws.ReceiveAsync(buf, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(WebSocketMessageType.Text, res.MessageType);
+            return JsonDocument.Parse(buf.AsMemory(0, res.Count)).RootElement.Clone();
+        }
+
+        // Initial snapshot: offline
+        var snap = await RecvJsonAsync(selfWs);
+        Assert.Equal("snapshot", snap.GetProperty("type").GetString());
+        Assert.False(snap.GetProperty("data").TryGetProperty("pilot", out var pilotProp) && pilotProp.ValueKind != JsonValueKind.Null);
+
+        // Both pilots connect to /ws/relay
+        using var relayB = await ConnectRelayWsAsync(tokenB);
+        _ = await ReceiveServerPacketAsync(relayB); // profile
+        await relayB.SendAsync(new ClientPacket
+        {
+            TimestampMs = 1000,
+            Position = new PositionUpdate { Speed = 999, Altitude = 8888 }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        await relayB.SendAsync(new ClientPacket
+        {
+            TimestampMs = 1001,
+            Comms = new FleetComms { Kind = AlertKind.Help, Message = "Bravo SOS", ShipName = "Arrow" }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        using var relayA = await ConnectRelayWsAsync(tokenA);
+        _ = await ReceiveServerPacketAsync(relayA); // profile
+        await relayA.SendAsync(new ClientPacket
+        {
+            TimestampMs = 2000,
+            Position = new PositionUpdate { Speed = 314, Altitude = 1500 }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        // Read messages on MemberAlpha's self-telemetry socket until we see their position update
+        JsonElement? alphaPos = null;
+        for (var i = 0; i < 4; i++)
+        {
+            var msg = await RecvJsonAsync(selfWs);
+            var raw = msg.GetRawText();
+            Assert.DoesNotContain("MemberBravo", raw);
+            Assert.DoesNotContain("Bravo SOS", raw);
+            Assert.DoesNotContain("onlinePilots", raw);
+            if (msg.GetProperty("type").GetString() == "position")
+            {
+                alphaPos = msg;
+                break;
+            }
+        }
+
+        Assert.NotNull(alphaPos);
+        Assert.Equal(314f, alphaPos!.Value.GetProperty("data").GetProperty("speed").GetSingle());
+
+        // Every status value the web shows must survive the server, and what the client leaves unset must stay absent
+        await relayA.SendAsync(new ClientPacket
+        {
+            TimestampMs = 2001,
+            Status = new StatusUpdate
+            {
+                ShipName = "Gladius",
+                ActorHealth = new ActorHealthState { Health = 60, Oxygen = 90 },
+                ShipHealth = new ShipHealthState { Hull = 95, ShieldLevel = 80, ShieldFaces = { 80, 0 } },
+                Fuel = new FuelState { Hydrogen = 50 },
+                Extra =
+                {
+                    ["hunger"] = "80%",
+                    ["thirst"] = "70%",
+                    ["intoxication"] = "Mild",
+                    ["g_force"] = "1.2 G (peak 6.0 G)",
+                    ["weapons_ready"] = "1 of 2"
+                }
+            }
+        }.ToByteArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+        var statusMsg = await RecvJsonAsync(selfWs);
+        Assert.Equal("status", statusMsg.GetProperty("type").GetString());
+
+        // The fleet snapshot carries the same status as the live message
+        var fleetPilot = JsonDocument.Parse(WsJson.Serialize(
+            _factory.Services.GetRequiredService<FleetStateStore>().GetPilotSnapshot(loginA.GetProperty("user").GetProperty("id").GetString()!)))
+            .RootElement;
+        foreach (var status in new[] { statusMsg.GetProperty("data"), fleetPilot.GetProperty("status") })
+        {
+            var ship = status.GetProperty("shipHealth");
+            Assert.Equal([80f, 0f], ship.GetProperty("shieldFaces").EnumerateArray().Select(f => f.GetSingle()));
+            Assert.False(ship.TryGetProperty("armor", out _));
+            Assert.False(status.GetProperty("actorHealth").TryGetProperty("head", out _));
+            Assert.False(status.GetProperty("fuel").TryGetProperty("quantum", out _));
+            var extra = status.GetProperty("extra");
+            Assert.Equal("80%", extra.GetProperty("hunger").GetString());
+            Assert.Equal("70%", extra.GetProperty("thirst").GetString());
+            Assert.Equal("Mild", extra.GetProperty("intoxication").GetString());
+            Assert.Equal("1.2 G (peak 6.0 G)", extra.GetProperty("g_force").GetString());
+            Assert.Equal("1 of 2", extra.GetProperty("weapons_ready").GetString());
+        }
+        Assert.Equal(5f, fleetPilot.GetProperty("profile").GetProperty("positionHz").GetSingle());
+    }
+
     private async Task<ClientWebSocket> ConnectRelayWsAsync(string token)
     {
         var socket = new ClientWebSocket();

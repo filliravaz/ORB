@@ -37,6 +37,7 @@ import { PilotCard } from './PilotCard';
 import {
   computeFleetSummary,
   deriveCriticalAlerts,
+  getFeedNotice,
   getPilotDatalinkState,
   isCriticalPilot,
   isPilotOnFoot,
@@ -86,7 +87,10 @@ export function FlatView() {
   const [sortBy, setSortBy] = useState<FleetSort>('severity');
   const [rightTab, setRightTab] = useState<TacticalTab>('inspector');
   const [showExcludedDrawer, setShowExcludedDrawer] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [clockMs, setNowMs] = useState(() => Date.now());
+  // While our own link is down, pilots keep their last known state: the silence is not theirs.
+  const linkDownAtMs = useFleetStore((s) => s.linkDownAtMs);
+  const nowMs = linkDownAtMs ?? clockMs;
   const tabRefs = useRef<Partial<Record<TacticalTab, HTMLButtonElement | null>>>(
     {},
   );
@@ -323,6 +327,15 @@ export function FlatView() {
     <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 tactical-grid-bg overflow-hidden">
       {/* Left/Main Area: Status Counters + Toolbar + High-Density Pilot Grid */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2.5">
+        {replayMode === 'live' && linkDownAtMs !== null && allPilots.length > 0 && (
+          <div
+            role="status"
+            className="rounded-lg bg-amber-500/12 border border-amber-400/40 px-3 py-2 text-[11px] font-medium text-amber-200 shrink-0"
+          >
+            This page lost its link to the ORB server — showing the last received fleet data
+          </div>
+        )}
+
         {/* Compact Status Counters Row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
           {/* Online KPI */}
@@ -725,6 +738,9 @@ export function FlatView() {
                     replayMode === 'live' &&
                     getPilotDatalinkState(primary, nowMs) === 'offline'
                   }
+                  feedNotice={
+                    replayMode === 'live' ? getFeedNotice(primary, nowMs) : null
+                  }
                   selected={selectedPilotId === primary.pilotId}
                   selectedPilotId={selectedPilotId}
                   onSelect={() => {
@@ -827,6 +843,11 @@ export function FlatView() {
             <InspectorTab
               pilot={selectedPilot}
               datalinkOffline={selectedPilotOffline}
+              feedNotice={
+                selectedPilot && replayMode === 'live'
+                  ? getFeedNotice(selectedPilot, nowMs)
+                  : null
+              }
             />
           )}
           {rightTab === 'comms' && (

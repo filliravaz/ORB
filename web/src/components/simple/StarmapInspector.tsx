@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Box, Crosshair, MapPin, Navigation, Radio, ShieldAlert, X } from 'lucide-react';
 import type { StarmapLayerToggles } from '../../map/simple/StarmapEngine';
 import type { PilotState } from '../../store/fleetStore';
+import { getShieldLevel } from '../flat/telemetryHelpers';
 import { POI_TYPE_INFO, poiTypeOf } from '../../map/shared/poiTaxonomy';
 import type { CelestialBodyData, PoiSummaryData } from '../../types/assets';
 import { poiFacts, type PoiCatalogInfo } from './starmapPoi';
@@ -331,6 +332,7 @@ function PilotCard({
   onClear: () => void;
 }) {
   const cs = pilot.status?.crimeStat ?? 0;
+  const shieldLevel = getShieldLevel(pilot.status?.shipHealth);
   const alert = isSos || cs > 0;
   return (
     <>
@@ -358,7 +360,7 @@ function PilotCard({
           label="Hull / shield"
           value={
             pilot.status?.shipHealth
-              ? `${Math.round(pilot.status.shipHealth.hull)}% / ${Math.round(pilot.status.shipHealth.shieldLevel)}%`
+              ? `${Math.round(pilot.status.shipHealth.hull)}% / ${shieldLevel === null ? '—' : `${Math.round(shieldLevel)}%`}`
               : '—'
           }
         />

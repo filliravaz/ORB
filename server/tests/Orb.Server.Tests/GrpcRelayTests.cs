@@ -104,7 +104,8 @@ public sealed class GrpcRelayTests
                 Callsign = "Maverick",
                 ShipName = "Gladius",
                 ShipClass = "AEGS_Gladius",
-                ShipHealth = new ShipHealthState { Hull = 95, Armor = 80, ShieldLevel = 100 },
+                ActorHealth = new ActorHealthState { Health = 60, Oxygen = 90, Torso = InjurySeverity.None },
+                ShipHealth = new ShipHealthState { Hull = 95, ShieldLevel = 100 },
                 Ammo = new AmmoState { Overall = AmmoLevel.Medium, DecoyCount = 10, NoiseCount = 3 },
                 Fuel = new FuelState { Hydrogen = 0.9f, Quantum = 0.7f }
             }
@@ -121,6 +122,11 @@ public sealed class GrpcRelayTests
         }
         var pilot = Assert.Single(snapshot.Pilots);
         Assert.Equal("Maverick", pilot.Callsign);
+        // What the client leaves unset stays unknown instead of reading as 0% armor or a healthy limb
+        Assert.Null(pilot.Status!.ShipHealth!.Armor);
+        Assert.Null(pilot.Status.ActorHealth!.Head);
+        Assert.Equal("None", pilot.Status.ActorHealth.Torso);
+        Assert.NotNull(pilot.Profile);
         Assert.Equal("Maverick", pilot.Position?.Callsign);
         Assert.NotNull(pilot.Position);
         Assert.Equal(300f, pilot.Position!.Speed);
@@ -518,6 +524,8 @@ public sealed class GrpcRelayTests
         public Task ForgetUserAsync(Guid userId, CancellationToken ct = default) => Task.CompletedTask;
         public string IssueWsTicket(Guid userId, string callsign, UserRole role, bool canViewTelemetry = false) => string.Empty;
         public ValidatedRelayToken? ConsumeWsTicket(string ticket) => null;
+        public string IssueSelfWsTicket(Guid userId, string callsign) => string.Empty;
+        public ValidatedRelayToken? ConsumeSelfWsTicket(string ticket) => null;
     }
 
     private sealed class TestAsyncStreamReader<T>(ChannelReader<T> reader) : IAsyncStreamReader<T>

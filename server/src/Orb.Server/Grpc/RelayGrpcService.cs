@@ -110,11 +110,14 @@ public sealed class RelayGrpcService(
             client.OutboundChannel.Writer.TryWrite(BuildProfilePacket(profile, auth.Callsign, nowMs));
 
             // Replace any stale stream from the same pilot so its cleanup cannot evict this connection
+            var feedProfile = FeedProfileDto.From(profile);
             stateStore.UpsertPilotConnected(pilotId, auth.Callsign, client.ConnectionId, nowMs);
+            stateStore.SetPilotProfile(pilotId, feedProfile);
             broadcaster.DisconnectUser(auth.UserId, client.ConnectionId);
             logger.LogInformation("Pilot {Callsign} ({PilotId}) connected to {Transport} relay", auth.Callsign, pilotId, transport);
 
-            BroadcastPresence("pilotOnline", pilotId, auth.Callsign, nowMs);
+            BroadcastPresence("pilotOnline", auth.UserId, pilotId, auth.Callsign, nowMs);
+            broadcaster.BroadcastToAdmins(new WsEnvelope("profile", nowMs, pilotId, feedProfile));
             client.OutboundChannel.Writer.TryWrite(new ServerPacket
             {
                 TimestampMs = (ulong)nowMs,
@@ -162,15 +165,15 @@ public sealed class RelayGrpcService(
                 switch (pkt.PayloadCase)
                 {
                     case ClientPacket.PayloadOneofCase.Position:
-                        HandlePosition(pilotId, auth.Callsign, pkt.Position, receivedMs);
+                        HandlePosition(auth.UserId, pilotId, auth.Callsign, pkt.Position, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Status:
-                        HandleStatus(pilotId, auth.Callsign, pkt.Status, receivedMs);
+                        HandleStatus(auth.UserId, pilotId, auth.Callsign, pkt.Status, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Event:
-                        HandleDiscreteEvent(pilotId, auth.Callsign, pkt.Event, receivedMs);
+                        HandleDiscreteEvent(auth.UserId, pilotId, auth.Callsign, pkt.Event, receivedMs);
                         break;
 
                     case ClientPacket.PayloadOneofCase.Comms:
@@ -205,7 +208,7 @@ public sealed class RelayGrpcService(
             if (stateStore.RemovePilotIfConnection(pilotId, client.ConnectionId, out _, out var shardsChanged))
             {
                 var offMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                BroadcastPresence("pilotOffline", pilotId, auth.Callsign, offMs);
+                BroadcastPresence("pilotOffline", auth.UserId, pilotId, auth.Callsign, offMs);
                 if (shardsChanged)
                 {
                     broadcaster.BroadcastToAdmins(new WsEnvelope("shards", offMs, Data: stateStore.GetShardsSnapshot()));
@@ -231,7 +234,7 @@ public sealed class RelayGrpcService(
         return RelayEndReason.Normal;
     }
 
-    private void HandlePosition(string pilotId, string callsign, PositionUpdate pos, long ts)
+    private void HandlePosition(Guid userId, string pilotId, string callsign, PositionUpdate pos, long ts)
     {
         var dto = new PositionDto(
             Callsign: callsign,
@@ -252,28 +255,30 @@ public sealed class RelayGrpcService(
             IsLanded: pos.IsLanded);
 
         stateStore.UpdatePosition(pilotId, dto, ts);
-        broadcaster.BroadcastToAdmins(new WsEnvelope("position", ts, pilotId, dto));
+        var envelope = new WsEnvelope("position", ts, pilotId, dto);
+        broadcaster.BroadcastToAdmins(envelope);
+        broadcaster.SendToSelfSubscribers(userId, envelope);
     }
 
-    private void HandleStatus(string pilotId, string callsign, StatusUpdate st, long ts)
+    private void HandleStatus(Guid userId, string pilotId, string callsign, StatusUpdate st, long ts)
     {
         ActorHealthDto? actorHealth = st.ActorHealth is null
             ? null
             : new ActorHealthDto(
                 st.ActorHealth.Health,
                 st.ActorHealth.Oxygen,
-                st.ActorHealth.Head.ToString(),
-                st.ActorHealth.Torso.ToString(),
-                st.ActorHealth.LeftArm.ToString(),
-                st.ActorHealth.RightArm.ToString(),
-                st.ActorHealth.LeftLeg.ToString(),
-                st.ActorHealth.RightLeg.ToString());
+                st.ActorHealth.HasHead ? st.ActorHealth.Head.ToString() : null,
+                st.ActorHealth.HasTorso ? st.ActorHealth.Torso.ToString() : null,
+                st.ActorHealth.HasLeftArm ? st.ActorHealth.LeftArm.ToString() : null,
+                st.ActorHealth.HasRightArm ? st.ActorHealth.RightArm.ToString() : null,
+                st.ActorHealth.HasLeftLeg ? st.ActorHealth.LeftLeg.ToString() : null,
+                st.ActorHealth.HasRightLeg ? st.ActorHealth.RightLeg.ToString() : null);
 
         ShipHealthDto? shipHealth = st.ShipHealth is null
             ? null
             : new ShipHealthDto(
                 st.ShipHealth.Hull,
-                st.ShipHealth.Armor,
+                st.ShipHealth.HasArmor ? st.ShipHealth.Armor : null,
                 st.ShipHealth.ShieldLevel,
                 st.ShipHealth.ShieldFaces.ToArray());
 
@@ -332,7 +337,9 @@ public sealed class RelayGrpcService(
             ShardName: string.IsNullOrWhiteSpace(st.ShardName) ? null : st.ShardName);
 
         stateStore.UpdateStatus(pilotId, dto, ts, out var shardsChanged);
-        broadcaster.BroadcastToAdmins(new WsEnvelope("status", ts, pilotId, dto));
+        var envelope = new WsEnvelope("status", ts, pilotId, dto);
+        broadcaster.BroadcastToAdmins(envelope);
+        broadcaster.SendToSelfSubscribers(userId, envelope);
         if (shardsChanged)
         {
             broadcaster.BroadcastToAdmins(new WsEnvelope("shards", ts, Data: stateStore.GetShardsSnapshot()));
@@ -340,10 +347,12 @@ public sealed class RelayGrpcService(
         }
     }
 
-    private void HandleDiscreteEvent(string pilotId, string callsign, DiscreteEvent ev, long ts)
+    private void HandleDiscreteEvent(Guid userId, string pilotId, string callsign, DiscreteEvent ev, long ts)
     {
         var dto = new DiscreteEventDto(callsign, ev.Kind.ToString(), ev.Detail);
-        broadcaster.BroadcastToAdmins(new WsEnvelope("event", ts, pilotId, dto));
+        var envelope = new WsEnvelope("event", ts, pilotId, dto);
+        broadcaster.BroadcastToAdmins(envelope);
+        broadcaster.SendToSelfSubscribers(userId, envelope);
     }
 
     /// <summary>
@@ -443,10 +452,11 @@ public sealed class RelayGrpcService(
 
     private static string Truncate(string text) => text.Length <= MaxAlertChars ? text : text[..MaxAlertChars];
 
-    private void BroadcastPresence(string type, string pilotId, string callsign, long ts)
+    private void BroadcastPresence(string type, Guid userId, string pilotId, string callsign, long ts)
     {
         var online = stateStore.OnlinePilotCount;
         broadcaster.BroadcastToAdmins(new WsEnvelope(type, ts, pilotId, new PilotPresenceDto(callsign, online)));
+        broadcaster.SendToSelfSubscribers(userId, new WsEnvelope(type, ts, pilotId, new SelfPresenceDto(callsign)));
         broadcaster.BroadcastToGrpcClients(new ServerPacket
         {
             TimestampMs = (ulong)ts,

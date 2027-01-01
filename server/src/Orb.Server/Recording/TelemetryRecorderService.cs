@@ -140,8 +140,8 @@ public sealed class TelemetryRecorderService(
         // Register non-blocking tap on broadcaster
         var tapId = broadcaster.RegisterRecordingTap((envelope, json) =>
         {
-            // Live UI-only exclusion list broadcasts are not part of recorded telemetry.
-            if (envelope.Type == "excludedPilots")
+            // Live UI-only broadcasts are not part of recorded telemetry.
+            if (envelope.Type is "excludedPilots" or "profile")
             {
                 return;
             }
